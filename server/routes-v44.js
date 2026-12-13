@@ -252,6 +252,9 @@ module.exports = function registerV44Routes(app, deps) {
     if (!order || !hasStrictTrackingToken(req, order)) {
       return res.status(403).json({ error: 'Không có quyền gửi yêu cầu đổi thưởng cho đơn này.', code: 'FORBIDDEN' });
     }
+    if (order.dispute && order.dispute.status === 'OPEN') {
+      return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
+    }
     if (order.status !== 'COMPLETED') {
       return res.status(400).json({ error: 'Chỉ gửi yêu cầu đổi thưởng sau khi đơn hàng hoàn tất.', code: 'ORDER_NOT_COMPLETED' });
     }
@@ -335,6 +338,10 @@ module.exports = function registerV44Routes(app, deps) {
     const db = req.db;
     const claim = (db.prizeClaims || []).find((c) => c.id === req.params.id && c.shopId === req.shop.id);
     if (!claim) return res.status(404).json({ error: 'Không tìm thấy yêu cầu đổi thưởng.' });
+    const claimOrder = (db.orders || []).find((o) => o.id === claim.orderId);
+    if (claimOrder && claimOrder.dispute && claimOrder.dispute.status === 'OPEN') {
+      return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
+    }
     const next = String((req.body && req.body.status) || '').toUpperCase();
     if (!(promo.PRIZE_TRANSITIONS[claim.status] || []).includes(next)) {
       return res.status(400).json({

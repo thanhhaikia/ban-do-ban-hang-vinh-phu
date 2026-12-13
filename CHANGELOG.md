@@ -2,6 +2,17 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.8 — Sổ đối soát chuyển khoản (P0 của C) và các P1 của C, D ở v4.6.7
+- **Sổ đối soát chuyển khoản** (`server/utils/recon.js`): mỗi khoản tiền trên sao kê là một dòng `{mã GD, số tiền}` của đơn. Khách chuyển nhiều lần thì cộng dồn; chuyển thừa thì hoàn được phần thừa (tổng tối đa gấp đôi giá trị đơn để chặn gõ nhầm). Admin ghi nhận ở API `POST /api/admin/payments/:kind/:id/bank-receipts` hoặc nút "+ Chuyển khoản trên sao kê" trong mục khiếu nại.
+- **Mã giao dịch**: NFKC, bỏ khoảng trắng/ký tự vô hình, viết hoa, chỉ nhận A-Z 0-9 . _ / - (4–80 ký tự, chặn ký tự Unicode giả dạng). Mã đã ghi ở bất kỳ đơn nào, kể cả chính đơn đó, đều bị từ chối. Mã cũ cũng được chuẩn hóa trước khi so.
+- **Dữ liệu cũ**: số tiền đối soát trước đây được giới hạn theo giá trị đơn và chuyển vào sổ khi ghi thêm giao dịch.
+- **Dữ liệu trả cho khách và shop**: bỏ toàn bộ `bankReceipts`, `paymentRefs`, `verifiedReceivedAmount`, `receiptHashes`; lịch sử hoàn tiền chỉ còn số tiền và thời gian.
+- **Shop bị khóa**: đăng nhập và `/api/auth/me` cũng chỉ trả id, tên, trạng thái, lý do.
+- **Khiếu nại**: kiểm tra đơn có khiếu nại sau khi xác thực và kiểm quyền sở hữu, không lộ trạng thái cho người lạ. Đổi thưởng (khách gửi, shop duyệt) bị khóa khi đơn có khiếu nại.
+- **AI**: quyết toán mã giữ chỗ lạ, số token hỏng/âm hoặc mã giữ chỗ hỏng thì tự ngắt AI trả phí.
+- **Khóa**: file ghi tên tiến trình giữ khóa tạo bằng O_EXCL.
+- QA: 163/163.
+
 ## v4.6.7 — Sửa 2 P0 còn lại của C và một số P1 của D ở v4.6.6
 - **Ảnh hóa đơn chạy song song**: kiểm tra lại SHA-256 trên dữ liệu mới nhất ngay trước khi lưu. Hai lần tải cùng một ảnh đồng thời thì chỉ một lần được nhận (test 160).
 - **Đối soát chuyển khoản**: tiền đi qua ngân hàng (VietQR, chuyển khoản khi nhận) dù đã ghi `PAID` vẫn phải nhập số tiền thực nhận trên sao kê và mã giao dịch trước khi hoàn. Chỉ tiền mặt COD mới tính đủ theo tổng đơn (test 161). Trang Admin hỏi đối soát theo cờ `needsReconciliation`.

@@ -79,7 +79,7 @@ function acquireLock(dbPath, label) {
   heldLocks.add(ldb);
   const tag = `${process.pid}:${label}`;
   const tmp = `${lockPath(dbPath)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-  fs.writeFileSync(tmp, tag, { mode: 0o600 });
+  fs.writeFileSync(tmp, tag, { mode: 0o600, flag: 'wx' });
   fs.renameSync(tmp, lockPath(dbPath));
   let held = true;
   return () => {

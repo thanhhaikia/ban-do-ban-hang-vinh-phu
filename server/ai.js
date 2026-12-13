@@ -386,7 +386,7 @@ function budgetState(db) {
   if (st.day !== d) Object.assign(st, { day: d, daySpentNano: 0, alerts: {} });
   if (st.month !== m) Object.assign(st, { month: m, monthSpentNano: 0, monthAlerts: {} });
   // corrupted / legacy counters must never make the budget look unspent: fail closed
-  for (const k of ['daySpentNano', 'monthSpentNano']) if (!Number.isFinite(Number(st[k])) || Number(st[k]) < 0) st[k] = Number.MAX_SAFE_INTEGER;
+  for (const k of ['daySpentNano', 'monthSpentNano']) if (typeof st[k] !== 'number' || !Number.isFinite(st[k]) || st[k] < 0) st[k] = Number.MAX_SAFE_INTEGER;
   st.reserved = st.reserved || {};
   const t = Date.now();
   for (const [id, x] of Object.entries(st.expired || {})) if (t - x.at > 35 * 86400000) delete st.expired[id];
@@ -436,9 +436,18 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   if (st.settled[id]) return { cost: 0, crossed: [] };
   st.settled[id] = Date.now();
   const r = st.reserved[id];
-  const max = r ? r.nano : 0;
-  delete st.reserved[id];
   const exp0 = !r && st.expired ? st.expired[id] : null;
+  // fail closed on anything we cannot account for: unknown reservation, corrupted reservation or usage
+  const okNum = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const badUsage = usage && !['input', 'output'].every((k) => okNum(Number(usage[k]))) ;
+  const badResv = r && !okNum(r.nano);
+  if ((!r && !exp0) || badUsage || badResv) {
+    status = !r && !exp0 ? 'UNKNOWN_RESERVATION' : badUsage ? 'BAD_USAGE' : 'BAD_RESERVATION';
+    st.halted = { at: new Date().toISOString(), reason: status };
+    if (badUsage) usage = null;
+  }
+  const max = r && okNum(r.nano) ? r.nano : 0;
+  delete st.reserved[id];
   const snap = (r && r.price) || (exp0 && exp0.price);
   const cost = usage ? costNano(snap ? { ...cfg, ...snap } : cfg, usage) : charge === 'max' ? max : 0;
   // charge the day/month the call was reserved in (a call can straddle midnight);

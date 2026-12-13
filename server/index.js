@@ -532,7 +532,7 @@ function computeOrderFingerprint({
 }
 
 function sanitizeOrderForTracking(order) {
-  const { trackingToken, idempotencyKey, idempotencyFingerprint, paymentRefs, verifiedReceivedAmount, ...safe } = order;
+  const { trackingToken, idempotencyKey, idempotencyFingerprint, ...safe } = require('./utils/recon').stripRecon(order);
   const safeShop =
     safe.shop && !order.vietqrUnlocked
       ? {
@@ -798,10 +798,7 @@ app.post('/api/auth/login', shopLoginLimiter, (req, res) => {
     saveDb(db);
   }
   const token = createToken(shop.id, getAuthSecret(), shop.tokenVersion);
-  const formattedShop = formatShopPublic(shop, db.products, {
-    includeProducts: true,
-    includeInactiveProducts: true
-  });
+  const formattedShop = shopSelfView(shop, db.products);
 
   return res.json({
     token,
@@ -810,7 +807,16 @@ app.post('/api/auth/login', shopLoginLimiter, (req, res) => {
   });
 });
 
+// suspended / rejected shops only get their id, name and status (no products, bank or contact data)
+function shopSelfView(shop, products) {
+  if (['suspended', 'rejected'].includes(shop.verificationStatus)) {
+    return { id: shop.id, name: shop.name, verificationStatus: shop.verificationStatus, verificationNote: shop.verificationNote || '' };
+  }
+  return formatShopPublic(shop, products, { includeProducts: true, includeInactiveProducts: true });
+}
+
 app.get('/api/auth/me', requireMemberShop, (req, res) => {
+  if (['suspended', 'rejected'].includes(req.shop.verificationStatus)) return res.json({ shop: shopSelfView(req.shop) });
   const formattedShop = formatShopPublic(req.shop, req.db.products, {
     includeProducts: true,
     includeInactiveProducts: true
@@ -819,10 +825,7 @@ app.get('/api/auth/me', requireMemberShop, (req, res) => {
 });
 
 app.get('/api/shops/me', requireMemberShop, (req, res) => {
-  if (['suspended', 'rejected'].includes(req.shop.verificationStatus)) {
-    const s = req.shop;
-    return res.json({ shop: { id: s.id, name: s.name, verificationStatus: s.verificationStatus, verificationNote: s.verificationNote || s.verificationReason || '' } });
-  }
+  if (['suspended', 'rejected'].includes(req.shop.verificationStatus)) return res.json({ shop: shopSelfView(req.shop) });
   const formattedShop = formatShopPublic(req.shop, req.db.products, {
     includeProducts: true,
     includeInactiveProducts: true
@@ -2022,7 +2025,6 @@ app.get('/api/orders/:orderCode', orderLookupLimiter, (req, res) => {
 app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
-  if (order && order.dispute && order.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
   if (!order) {
     return res
       .status(404)
@@ -2034,6 +2036,7 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
       code: 'TRACKING_AUTH_REQUIRED'
     });
   }
+  if (order.dispute && order.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
   if (order.paymentMethod === 'CASH_COD') {
     return res.status(400).json({
       error: 'Đơn hàng thanh toán tiền mặt (COD) không hỗ trợ xác nhận chuyển khoản VietQR.',
@@ -2099,7 +2102,6 @@ function handleUpdateOrderStatus(req, res) {
   const db = req.db;
   const shop = req.shop;
   const order = findOrderByCodeOrId(db, req.params.id);
-  if (order && order.dispute && order.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
 
   if (!order) {
     return res.status(404).json({ error: 'Không tìm thấy đơn hàng cần cập nhật.' });
@@ -2109,6 +2111,7 @@ function handleUpdateOrderStatus(req, res) {
       .status(403)
       .json({ error: 'Bạn không có quyền cập nhật đơn hàng của cửa hàng khác.' });
   }
+  if (order.dispute && order.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
 
   const body = req.body || {};
   let nextStatusToApply = null;

@@ -676,16 +676,30 @@
           ? `<table class="table" style="width:100%;font-size:13px;"><thead><tr><th>Đơn</th><th>Shop</th><th>Tiền</th><th>Khiếu nại</th><th>Kết quả</th></tr></thead><tbody>${disputes
               .map((d) => `<tr><td>${d.kind === 'errand' ? 'Mua hộ' : 'Đơn'} #${escA(d.code)}<br><small>${escA(d.status)} · ${escA(d.paymentStatus || '')}${d.customerConfirmedAt ? ' · khách đã nhận' : ''}</small></td><td>${escA(d.shopName)}</td><td>${vnd(d.totalAmount)}</td><td><b>${escA(d.dispute.type)}</b> ${escA(d.dispute.reason)}<br><small>${new Date(d.dispute.openedAt).toLocaleString('vi-VN')}</small></td><td>${
                 d.dispute.status === 'OPEN'
-                  ? `<button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|REFUNDED">Hoàn tiền</button> <button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|RESOLVED">Đã giải quyết</button> <button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|REJECTED">Từ chối</button>`
+                  ? `<button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|REFUNDED">Hoàn tiền</button> <button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|RESOLVED">Đã giải quyết</button> <button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|REJECTED">Từ chối</button>${d.paymentMethod !== 'CASH_COD' ? ` <button class="btn btn-sm" data-bank="${d.kind}|${d.id}">+ Chuyển khoản trên sao kê</button>` : ''}<br><small>Đã đối soát: ${vnd(d.receivedTotal || 0)}</small>`
                   : `${escA(d.dispute.resolution)}${d.dispute.refundAmount ? ' ' + vnd(d.dispute.refundAmount) : ''}<br><small>${escA(d.dispute.note)}</small>`
               }</td></tr>`)
               .join('')}</tbody></table>`
           : '<div style="font-size:13px;color:#64748b;">Chưa có khiếu nại nào.</div>';
+        box.querySelectorAll('[data-bank]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            const [kind, id] = b.dataset.bank.split('|');
+            const amount = Number(prompt('Số tiền của giao dịch này trên sao kê (đ):', '0'));
+            const paymentRef = prompt('Mã giao dịch ngân hàng (chữ A-Z, số, . _ / -):', '');
+            if (!amount || !paymentRef) return;
+            try {
+              await adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/bank-receipts`, { method: 'POST', body: JSON.stringify({ amount, paymentRef, note: prompt('Ghi chú (tùy chọn):', '') || '' }) });
+              loadDisputes();
+            } catch (err) {
+              alert(err.message);
+            }
+          })
+        );
         box.querySelectorAll('[data-dsp]').forEach((b) =>
           b.addEventListener('click', async () => {
             const [kind, id, resolution] = b.dataset.dsp.split('|');
             const row = disputes.find((x) => x.id === id);
-            const refundAmount = resolution === 'REFUNDED' ? Number(prompt(`Số tiền đã hoàn cho khách (đ), tối đa ${vnd(row.totalAmount - row.refundedAmount)}:`, '0')) : 0;
+            const refundAmount = resolution === 'REFUNDED' ? Number(prompt(`Số tiền đã hoàn cho khách (đ), tối đa ${vnd(Math.max(row.receivedTotal || 0, 0) - row.refundedAmount)} (tiền đã đối soát trừ phần đã hoàn; chưa đối soát thì nhập ở bước sau):`, '0')) : 0;
             const paymentVerified = resolution === 'REFUNDED' && row.needsReconciliation ? confirm('Tiền chuyển khoản/chưa ghi nhận thu tiền: phải đối chiếu sao kê. Bạn đã thấy khoản tiền này trên sao kê?') : false;
             const receivedAmount = paymentVerified ? Number(prompt('Số tiền thực nhận trên sao kê (đ):', String(row.totalAmount))) : undefined;
             const paymentRef = paymentVerified ? prompt('Mã giao dịch ngân hàng:', '') : undefined;

@@ -160,7 +160,7 @@ async function reencodeReceipt(raw) {
 }
 
 function publicErrand(e, { forShop = false } = {}) {
-  const { trackingToken, receiptImage, idempotencyKey, idempotencyKeyHash, receiptHashes, paymentRefs, ...rest } = e;
+  const { trackingToken, receiptImage, idempotencyKey, idempotencyKeyHash, ...rest } = require('./utils/recon').stripRecon(e);
   const out = { ...rest, ...totals(e), hasReceiptImage: Boolean(receiptImage) };
   if (!forShop) {
     delete out.customerPhone;

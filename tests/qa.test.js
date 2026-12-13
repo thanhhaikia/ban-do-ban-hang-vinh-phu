@@ -1823,11 +1823,39 @@ function assert(cond, msg) {
     const anonStatus = await req('/api/orders/' + tCode + '/status', { method: 'PATCH', body: JSON.stringify({ status: 'CANCELLED' }) });
     assert(tPaid && tRow.needsReconciliation === true && tNoRef.data.code === 'REFUND_RECEIPT_REQUIRED' && anonStatus.status === 401, '161. A transfer marked PAID still needs the bank statement amount + reference before a refund; dispute state is not revealed before authentication');
 
+    // V4.6.8
+    const mOrd = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000096', 1);
+    const mCode = mOrd.data.order.orderCode;
+    const mId = mOrd.data.order.id;
+    const mTotal = mOrd.data.order.totalAmount;
+    const mHalf = Math.floor(mTotal / 2);
+    const brUrl = '/api/admin/payments/order/' + mId + '/bank-receipts';
+    const r1 = await post(brUrl, { amount: mHalf, paymentRef: 'ft multi 1' }, admH);
+    const r2 = await post(brUrl, { amount: mTotal - mHalf + 20000, paymentRef: 'FT-MULTI-2' }, admH);
+    const rDup = await post(brUrl, { amount: 1000, paymentRef: 'FTMULTI1' }, admH);
+    const rHomo = await post(brUrl, { amount: 1000, paymentRef: 'FT\u2010MULTI\u20103' }, admH);
+    const rHuge = await post(brUrl, { amount: mTotal * 2, paymentRef: 'FT-MULTI-4' }, admH);
+    await post('/api/orders/' + mCode + '/dispute', { type: 'PAYMENT', reason: 'Chuyển hai lần, bị thừa tiền' }, { 'x-tracking-token': mOrd.data.trackingToken });
+    const mRow = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === mCode);
+    const mRefund = await req('/api/admin/disputes/order/' + mRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: mRow.dispute.id, resolution: 'REFUNDED', refundAmount: mTotal + 20000, paymentVerified: true, note: 'Hoàn toàn bộ gồm phần chuyển thừa' }) });
+    const mView = await req('/api/orders/' + mCode, { headers: { 'x-tracking-token': mOrd.data.trackingToken } });
+    assert(r1.status === 201 && r2.data.receivedTotal === mTotal + 20000 && rDup.data.code === 'PAYMENT_REF_USED' && rHomo.data.code === 'PAYMENT_REF_INVALID' && rHuge.data.code === 'RECEIPT_TOTAL_TOO_HIGH' && mRefund.status === 200 && mView.status === 200 && !/FTMULTI|FT-MULTI|bankReceipts|verifiedReceivedAmount|paymentRef/.test(JSON.stringify(mView.data)), '162. Several transfers and overpayment are summed per order and refundable; refs are canonical, unique and ASCII-only; customers never see them');
+
+    const scratch = { meta: {} };
+    ai.settleBudget(scratch, { inputPricePerM: 1, outputPricePerM: 1 }, 'no-such-reservation', { input: 10, output: 10 });
+    const anonTransfer = await post('/api/orders/' + tCode + '/confirm-transfer', {});
+    await req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'suspended', reason: 'QA V4.6.8' }) });
+    const susLogin = await post('/api/auth/login', { login: '0905777044', password: 'Matkhau-v44shop' });
+    const susAuthMe = await req('/api/auth/me', { headers: v44H });
+    await req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'approved' }) });
+    const minimal = (x) => x && !x.products && !x.bankAccountNo && !x.phone;
+    assert(scratch.meta.aiBudget.halted && scratch.meta.aiBudget.halted.reason === 'UNKNOWN_RESERVATION' && anonTransfer.data.code === 'TRACKING_AUTH_REQUIRED' && (susLogin.status === 403 || minimal(susLogin.data.shop)) && minimal(susAuthMe.data.shop), '163. Unknown AI reservation halts paid AI; dispute state hidden before auth; a suspended shop only gets a minimal profile from login and /api/auth/me');
+
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
-    const EXPECTED_ASSERTS = 161;
+    const EXPECTED_ASSERTS = 163;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
