@@ -85,6 +85,14 @@ function addReceipt(rec, orderValue, receipt, meta, confirm = false) {
 
 // Shop marks a transfer order PAID: its receipts (net of refunds) must cover the order value.
 // returns { error, status } or { receipts } (to be added after all other validation)
+const goodsRefunded = (rec) => (rec.refunds || []).reduce((s, r) => s + (Number.isSafeInteger(r.goodsAmount) ? r.goodsAmount : Number(r.amount) || 0), 0);
+// one formula for what the customer still owes (QR and the shop's PAID gate): refunded goods are no longer owed, refunded money is owed again
+function amountDue(rec, orderValue, { all = false, extra = 0 } = {}) {
+  const net = receivedTotal(rec, orderValue, { all }) + extra - (Number(rec.refundedAmount) || 0);
+  const owed = Math.max(0, orderValue - goodsRefunded(rec));
+  return { owed, net, due: Math.max(0, owed - net) };
+}
+
 function payGate(db, rec, orderValue, body) {
   if (isCashMethod(rec)) return { receipts: [] };
   const b = body || {};
@@ -98,13 +106,13 @@ function payGate(db, rec, orderValue, body) {
     if (chk.error) return chk;
     pending.push(chk.receipt);
   }
-  const net = receivedTotal(rec, orderValue, { all: true }) + pending.reduce((s, p) => s + p.amount, 0) - (Number(rec.refundedAmount) || 0);
-  if (net < orderValue) {
+  const { owed, net } = amountDue(rec, orderValue, { all: true, extra: pending.reduce((s, p) => s + p.amount, 0) });
+  if (net < owed) {
     return {
       status: 400,
       error: {
         error: pending.length || net > 0
-          ? `Sao kê mới ghi nhận ${Math.max(0, net).toLocaleString('vi-VN')}đ, còn thiếu ${(orderValue - net).toLocaleString('vi-VN')}đ. Nhập đủ các giao dịch khách đã chuyển.`
+          ? `Sao kê mới ghi nhận ${Math.max(0, net).toLocaleString('vi-VN')}đ, còn thiếu ${(owed - net).toLocaleString('vi-VN')}đ. Nhập đủ các giao dịch khách đã chuyển.`
           : 'Đơn chuyển khoản: nhập số tiền và mã giao dịch trên sao kê ngân hàng của shop trước khi xác nhận đã thu tiền.',
         code: pending.length || net > 0 ? 'PAYMENT_SHORT' : 'PAYMENT_RECEIPT_REQUIRED'
       }
@@ -149,4 +157,4 @@ function stripDeep(v, depth) {
 }
 const stripRecon = (rec) => stripDeep(rec, 0);
 
-module.exports = { parseAmount, canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, rejectReceipt, declaredReceipts, netReceived, overpaid, stripRecon, isCashMethod };
+module.exports = { parseAmount, amountDue, goodsRefunded, canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, rejectReceipt, declaredReceipts, netReceived, overpaid, stripRecon, isCashMethod };

@@ -2481,7 +2481,7 @@
     const card = `
       <div class="vietqr-card">
         <div class="vietqr-header-badge">⚡ MÃ THANH TOÁN ĐỘNG VIETQR (NAPAS 247)</div>
-        ${partial ? `<div class="alert alert-error" style="margin:6px 0;">Đã nhận: <strong>${formatVnd(Number(order.totalAmount) - Number(qr.amount))}</strong> · Còn thiếu: <strong>${formatVnd(qr.amount)}</strong>. Chỉ chuyển số còn thiếu.</div>` : ''}
+        ${partial && order.paymentDue ? `<div class="alert alert-error" style="margin:6px 0;">Đã nhận: <strong>${formatVnd(order.paymentDue.paid)}</strong> · Còn thiếu: <strong>${formatVnd(order.paymentDue.due)}</strong>. Chỉ chuyển số còn thiếu.</div>` : ''}
         <div style="font-size:12.5px;color:#1e3a8a;">Mở ứng dụng Ngân hàng bất kỳ để quét — Tự động điền đúng số tiền & nội dung mã đơn</div>
 
         <div class="vietqr-img-frame">

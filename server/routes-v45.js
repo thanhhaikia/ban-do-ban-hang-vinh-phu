@@ -785,7 +785,9 @@ module.exports = function registerV45Routes(app, deps) {
     if (parsed.some((a) => a === null)) return res.status(400).json({ error: 'Số tiền thực tế không hợp lệ.', code: 'ERRAND_RECEIPT_INVALID' });
     const actualGoods = parsed.reduce((s, a) => s + a, 0);
     const versionBefore = e.quoteVersion;
-    const refundedBefore = Number(e.refundedAmount) || 0;
+    // everything the receipt depends on; any change while the photo is processed rejects it
+    const sig = (x) => JSON.stringify([x.status, x.quoteVersion, Number(x.refundedAmount) || 0, x.paymentStatus || '', x.dispute ? x.dispute.status : '', x.items, x.acceptedQuote || null, x.serviceFee, x.shippingFee]);
+    const sigBefore = sig(e);
     const tvBefore = Number(req.shop.tokenVersion) || 0;
     if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
     const accepted = e.acceptedQuote || totals(e);
@@ -831,7 +833,7 @@ module.exports = function registerV45Routes(app, deps) {
       receiptJobs++;
       try {
         receiptImage = await reencodeReceipt(raw);
-        if (receiptHook) await receiptHook(e.id);
+        if (receiptHook && process.env.NODE_ENV === 'test') await receiptHook(e.id);
       } catch (err) {
         return res.status(400).json({ error: 'Không đọc được ảnh hóa đơn, vui lòng chụp lại.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
       } finally {
@@ -841,16 +843,16 @@ module.exports = function registerV45Routes(app, deps) {
       // re-read it from the current database and compare with the version captured before the await
       targetDb = loadDb();
       target = (targetDb.errands || []).find((x) => x.id === e.id && x.shopId === req.shop.id);
-      if (!target || target.status !== 'BUYING' || target.quoteVersion !== versionBefore || (Number(target.refundedAmount) || 0) !== refundedBefore) {
+      if (target && target.paymentStatus === 'REFUNDED') {
+        return res.status(409).json({ error: 'Đơn vừa được hoàn tiền toàn bộ: không ghi hóa đơn nữa.', code: 'ORDER_REFUNDED' });
+      }
+      if (!target || target.status !== 'BUYING' || target.quoteVersion !== versionBefore || sig(target) !== sigBefore) {
         return res.status(409).json({ error: 'Đơn đã thay đổi, vui lòng tải lại.', code: 'ERRAND_CHANGED' });
       }
       // the shop may have been suspended by Admin while the photo was processed
       const liveShop = (targetDb.shops || []).find((s) => s.id === req.shop.id);
       if (!liveShop || liveShop.active === false || ['suspended', 'rejected'].includes(liveShop.verificationStatus)) {
         return res.status(403).json({ error: 'Cửa hàng đang bị tạm khóa, không thể cập nhật đơn.', code: 'SHOP_SUSPENDED' });
-      }
-      if (target.paymentStatus === 'REFUNDED') {
-        return res.status(409).json({ error: 'Đơn vừa được hoàn tiền toàn bộ: không ghi hóa đơn nữa.', code: 'ORDER_REFUNDED' });
       }
       if (target.dispute && target.dispute.status === 'OPEN') {
         return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });

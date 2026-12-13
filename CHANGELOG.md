@@ -2,6 +2,30 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.16 — Công nợ thống nhất, QR dựng lại an toàn, nhập tiền chặt, quyền file dữ liệu (P1 của C và D ở v4.6.15)
+- **Công nợ**: `recon.amountDue()` dùng chung cho QR và bước shop xác nhận PAID.
+  - Tiền hàng đã hoàn thì khách không còn nợ; tiền đã hoàn trả lại khách thì tính lại thành nợ.
+  - Theo dõi đơn trả thêm `paymentDue {owed, paid, due}`.
+- **QR**:
+  - Máy chủ ngừng trả QR khi khách đã báo chuyển khoản (`CUSTOMER_MARKED_PAID`).
+  - QR dựng lại từ số tài khoản và mã ngân hàng đã kiểm tra (không sửa URL bằng regex). Dữ liệu ngân hàng sai thì không có ảnh QR.
+- **/admin, ô nhập tiền hoàn**:
+  - Chỉ nhận chữ số liền hoặc có dấu nghìn (`30000`, `30.000`). Nhập khác thì báo lỗi, không tự đoán.
+  - Hiện số tiền đã định dạng để Admin xác nhận trước khi gửi.
+- **/admin, lưu ý định hoàn tiền**: ý định lưu dạng băm (không còn ghi chú dạng rõ), hết hạn sau 24 giờ, xóa khi đăng xuất.
+- **Máy chủ**:
+  - Xác nhận nghi trùng phải gửi đúng `twinId` của khoản hoàn nghi trùng.
+  - Dấu nội dung kiểu v4.6.14 vẫn gửi lại được.
+  - `IDEMPOTENCY_KEY_MISMATCH` thì bỏ ý định và báo Admin kiểm tra tay.
+- **Đi chợ hộ**:
+  - Sau khi xử lý ảnh, so toàn bộ trạng thái liên quan (trạng thái, báo giá, món, phí, hoàn tiền, khiếu nại).
+  - Hook giả lập race bị khóa cả lúc gọi.
+- **Dữ liệu**:
+  - Khi chạy production, thư mục DB là symlink, cho mọi người ghi hoặc thuộc user khác thì máy chủ từ chối chạy.
+  - File DB/WAL/SHM được đặt quyền 0600.
+  - File sao lưu được tạo sẵn với quyền 0600 trước khi ghi dữ liệu.
+- QA: 171/171.
+
 ## v4.6.15 — Vòng đời ý định hoàn tiền, QR chỉ trừ tiền đã xác minh (P0 của D, P1 của C/D ở v4.6.14)
 - **Gửi lại yêu cầu hoàn tiền** (cùng `idempotencyKey`): xử lý trước mọi kiểm tra mới (kể cả khi khách vừa mở khiếu nại) và trả đúng kết quả lúc ghi lần đầu.
   - Dấu nội dung được chuẩn hóa: số tiền theo giá trị số (`030000` = `30000`), lý do gộp khoảng trắng.

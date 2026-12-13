@@ -536,10 +536,9 @@ function sanitizeOrderForTracking(order) {
   // the QR / full account is only shown while the customer still has to pay
   const total = Number(order.totalAmount) || 0;
   // what is still owed: only Admin-verified money counts as paid; refunded goods are no longer owed, refunded money is owed again
-  const goodsRefunded = (order.refunds || []).reduce((s, r) => s + (Number.isSafeInteger(r.goodsAmount) ? r.goodsAmount : Number(r.amount) || 0), 0);
-  const netPaid = require('./utils/recon').receivedTotal(order, total) - (Number(order.refundedAmount) || 0);
-  const due = Math.max(0, total - goodsRefunded - netPaid);
-  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED'].includes(order.paymentStatus) && order.status !== 'CANCELLED' && due > 0;
+  const { owed, net: netPaid, due } = require('./utils/recon').amountDue(order, total);
+  // after the customer reported the transfer the server stops handing out the QR (an old tab cannot pay twice)
+  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED', 'CUSTOMER_MARKED_PAID'].includes(order.paymentStatus) && order.status !== 'CANCELLED' && due > 0;
   const safeShop =
     safe.shop && !payable
       ? {
@@ -551,7 +550,8 @@ function sanitizeOrderForTracking(order) {
   return {
     ...safe,
     shop: safeShop,
-    vietqr: payable && order.vietqr ? qrWithAmount(order.vietqr, due) : null
+    vietqr: payable && order.vietqr ? qrWithAmount(order.vietqr, due, order.orderCode) : null,
+    paymentDue: payable ? { owed, paid: Math.max(0, netPaid), due } : null
   };
 }
 

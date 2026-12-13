@@ -2059,7 +2059,8 @@ function assert(cond, msg) {
       assert(
         raceRf.status === 409 && raceRf.data.code === 'ORDER_REFUNDED' && !r9After.receiptImage &&
           qr7 && qr7.amount === t7 - 10000 && (qr7.qrImageUrl === null || qr7.qrImageUrl.includes('amount=' + (t7 - 10000) + '&')) &&
-          require('../server/utils/vietqr').withAmount({ amount: 5, qrImageUrl: 'https://q/x.png?amount=5&addInfo=A' }, 3).qrImageUrl === 'https://q/x.png?amount=3&addInfo=A' &&
+          require('../server/utils/vietqr').withAmount({ bankBin: '970436', accountNo: '0123456789', accountName: 'NGUYEN A', transferContent: 'A' }, 3, 'A').qrImageUrl.includes('amount=3&addInfo=A') &&
+          require('../server/utils/vietqr').withAmount({ bankBin: '97', accountNo: 'x' }, 3, 'A').qrImageUrl === null &&
           fpMismatch.status === 409 && fpMismatch.data.code === 'IDEMPOTENCY_KEY_MISMATCH',
         '169. Admin refund while the receipt photo is processed: receipt rejected (ORDER_REFUNDED); VietQR re-priced to the amount still due after a partial transfer; same idempotency key with a different refund is rejected (409)'
       );
@@ -2075,7 +2076,8 @@ function assert(cond, msg) {
       const f1 = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa', ...k8a }, admH);
       const f1norm = await post(u8, { amount: '010000', note: '  Hoàn   tiền thừa ', ...k8a }, admH);
       const twinB = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa lần 2', ...k8b }, admH);
-      const twinOk = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa lần 2', confirmDuplicate: true, ...k8b }, admH);
+      const twinBool = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa lần 2', confirmDuplicate: true, ...k8b }, admH);
+      const twinOk = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa lần 2', confirmDuplicate: twinB.data.twinId, ...k8b }, admH);
       await post('/api/orders/' + o8.data.order.orderCode + '/dispute', { type: 'PAYMENT', reason: 'Chưa nhận đủ tiền hoàn' }, { 'x-tracking-token': o8.data.trackingToken });
       const replayInDispute = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa lần 2', ...k8b }, admH);
       const newInDispute = await post(u8, { amount: 5000, note: 'Hoàn tiền thừa lần 3', refundType: 'OVERPAY', idempotencyKey: 'test170-cccc' }, admH);
@@ -2098,17 +2100,39 @@ function assert(cond, msg) {
       process.env.NODE_ENV = 'test';
       assert(
         f1.status === 201 && f1norm.status === 200 && f1norm.data.idempotent === true && f1norm.data.refundedAmount === 10000 &&
-          twinB.status === 409 && twinB.data.code === 'REFUND_DUPLICATE_SUSPECT' && twinOk.status === 201 && twinOk.data.refundedAmount === 20000 &&
+          twinB.status === 409 && twinB.data.code === 'REFUND_DUPLICATE_SUSPECT' && twinBool.data.code === 'REFUND_DUPLICATE_SUSPECT' && twinOk.status === 201 && twinOk.data.refundedAmount === 20000 &&
           replayInDispute.status === 200 && replayInDispute.data.idempotent === true && replayInDispute.data.refundedAmount === 20000 && newInDispute.data.code === 'DISPUTE_OPEN' &&
           legacyReplay.status === 409 && legacyReplay.data.code === 'IDEMPOTENCY_KEY_MISMATCH' && qr9 && qr9.amount === o9.data.order.totalAmount && hookGated,
         '170. Refund replays are normalised (amount / spaces) and answered with the original result before any new check (even with a dispute opened since); the same amount under another key needs confirmDuplicate; legacy rows without a fingerprint never replay; the QR ignores unverified (DECLARED) money; the race hook only works under NODE_ENV=test'
+      );
+      // 171: no QR once the customer reported the transfer, net paid / due returned, one owed formula for QR and PAID gate, v4.6.14 fingerprints still replay
+      const o10 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000088', 1);
+      const tok10 = { 'x-tracking-token': o10.data.trackingToken };
+      await post('/api/orders/' + o10.data.order.orderCode + '/confirm-transfer', {}, tok10);
+      const v10 = (await req('/api/orders/' + o10.data.order.orderCode, { headers: tok10 })).data;
+      const v7 = (await req('/api/orders/' + o7.data.order.orderCode, { headers: { 'x-tracking-token': o7.data.trackingToken } })).data;
+      const due7 = (v7.order || v7).paymentDue;
+      const pgRec = { paymentMethod: 'VIETQR_NOW', bankReceipts: [{ ref: 'FT171X', amount: 50000, status: 'VERIFIED', by: 'admin' }], refunds: [{ amount: 30000, goodsAmount: 30000, overpayAmount: 0 }], refundedAmount: 30000 };
+      const pgDue = recon.amountDue(pgRec, 100000).due;
+      const pgOk = recon.payGate(store.loadDb(), pgRec, 100000, { receipts: [{ amount: 50000, paymentRef: 'FT171PG' }] });
+      const pgShort = recon.payGate(store.loadDb(), pgRec, 100000, { receipts: [{ amount: 49999, paymentRef: 'FT171PG2' }] });
+      const fpOld = require('crypto').createHash('sha256').update(JSON.stringify(['7000', 'OVERPAY', 'Hoàn tiền cũ v1'])).digest('hex').slice(0, 32);
+      const vdb = store.loadDb();
+      vdb.orders.find((x) => x.id === id8).refunds.push({ id: 'rf_legacyv1', amount: 7000, goodsAmount: 0, overpayAmount: 7000, idempotencyKey: 'test171-v1v1', idempotencyFingerprint: fpOld, at: new Date(Date.now() - 3600e3).toISOString() });
+      store.saveDb(vdb);
+      const v1Replay = await post(u8, { amount: '7000', note: 'Hoàn tiền cũ v1', refundType: 'OVERPAY', idempotencyKey: 'test171-v1v1' }, admH);
+      assert(
+        pick(v10) === null && (v10.order || v10).paymentDue === null && due7 && due7.paid === 10000 && due7.due === t7 - 10000 &&
+          pgDue === 50000 && !pgOk.error && pgShort.error && pgShort.error.code === 'PAYMENT_SHORT' &&
+          v1Replay.status === 200 && v1Replay.data.idempotent === true,
+        '171. No QR from the server once the customer reported the transfer; tracking returns net paid / still due; QR and the PAID gate share one owed formula (refunded goods no longer owed); v4.6.14 fingerprints still replay'
       );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 170;
+    const EXPECTED_ASSERTS = 171;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

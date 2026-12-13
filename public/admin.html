@@ -371,12 +371,27 @@
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
     const fmtMoney = (n) => new Intl.NumberFormat('vi-VN').format(Number(n) || 0) + 'đ';
 
+    function refundIntentHash(str) {
+      let h1 = 0x811c9dc5, h2 = 0x01000193;
+      for (let i = 0; i < str.length; i++) {
+        h1 = Math.imul(h1 ^ str.charCodeAt(i), 16777619) >>> 0;
+        h2 = Math.imul(h2 + str.charCodeAt(i), 2246822519) >>> 0;
+      }
+      return h1.toString(36) + h2.toString(36);
+    }
+    function loadRefundIntents() {
+      const all = JSON.parse(localStorage.getItem('refundIntents') || '{}');
+      const fresh = {};
+      for (const [k, v] of Object.entries(all)) if (v && v.key && Date.now() - v.at < 24 * 3600 * 1000) fresh[k] = v;
+      return fresh;
+    }
+
     async function adminFetch(url, opts = {}) {
       const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
       if (adminToken) headers.Authorization = 'Bearer ' + adminToken;
       const res = await fetch(url, { ...opts, headers });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw Object.assign(new Error(data.error || 'Lỗi máy chủ (' + res.status + ')'), { status: res.status, code: data.code });
+      if (!res.ok) throw Object.assign(new Error(data.error || 'Lỗi máy chủ (' + res.status + ')'), { status: res.status, code: data.code, twinId: data.twinId });
       return data;
     }
 
@@ -594,6 +609,7 @@
     });
 
     document.getElementById('btnAdminLogout').addEventListener('click', () => {
+      localStorage.removeItem('refundIntents');
       adminToken = '';
       localStorage.removeItem(TOKEN_KEY);
       showLogin();
@@ -733,21 +749,27 @@
         box.querySelectorAll('[data-rfx]').forEach((b) =>
           b.addEventListener('click', async () => {
             const [kind, id, refundType, max] = b.dataset.rfx.split('|');
-            const amount = prompt(`${refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : 'Hoàn tiền hàng'}: số tiền (tối đa ${vnd(Number(max))}):`, max);
-            if (!amount) return;
+            const raw = prompt(`${refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : 'Hoàn tiền hàng'}: số tiền (tối đa ${vnd(Number(max))}), chỉ chữ số, ví dụ 30000 hoặc 30.000:`, max);
+            if (!raw) return;
+            // plain digits, or digits grouped by thousands ("30.000" / "30,000"); anything else is refused, never guessed
+            const s = raw.replace(/\s/g, '');
+            const amount = /^\d{1,3}([.,]\d{3})+$/.test(s) ? s.replace(/[.,]/g, '') : /^\d+$/.test(s) ? s : '';
+            if (!amount || Number(amount) <= 0) return alert('Số tiền không hợp lệ. Chỉ nhập chữ số, ví dụ 30000.');
+            if (!confirm(`Xác nhận hoàn ${vnd(Number(amount))}?`)) return;
             const note = prompt('Lý do hoàn tiền (khách và shop sẽ thấy):', refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : '');
             if (!note) return;
             // one key per refund intent, kept until the server gives a definite answer: a retry after a lost response cannot refund twice
             // same normalisation as the server: "030000" = "30000", spaces in the note collapsed
-            const amt = String(Number.parseInt(amount.trim(), 10));
+            const amt = String(Number(amount));
             const cleanNote = note.trim().replace(/\s+/g, ' ');
-            const intent = `${kind}|${id}|${refundType}|${amt}|${cleanNote}`;
-            const pending = JSON.parse(localStorage.getItem('refundIntents') || '{}');
-            const idempotencyKey = pending[intent] || `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-            pending[intent] = idempotencyKey;
+            // stored as a hash (no note text in localStorage), expires after 24 h, cleared on logout
+            const intent = refundIntentHash(`${kind}|${id}|${refundType}|${amt}|${cleanNote}`);
+            const pending = loadRefundIntents();
+            const idempotencyKey = (pending[intent] && pending[intent].key) || `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+            pending[intent] = { key: idempotencyKey, at: Date.now() };
             localStorage.setItem('refundIntents', JSON.stringify(pending));
             const settle = () => {
-              const p = JSON.parse(localStorage.getItem('refundIntents') || '{}');
+              const p = loadRefundIntents();
               delete p[intent];
               localStorage.setItem('refundIntents', JSON.stringify(p));
             };
@@ -759,14 +781,15 @@
                 out = await send(false);
               } catch (err) {
                 if (err.code !== 'REFUND_DUPLICATE_SUSPECT' || !confirm(err.message + '\n\nVẫn hoàn thêm lần nữa?')) throw err;
-                out = await send(true);
+                out = await send(err.twinId);
               }
               settle();
               alert(out.idempotent ? 'Lần hoàn này đã được ghi trước đó (không ghi thêm).' : `Đã ghi hoàn ${vnd(out.refund.amount)}.`);
             } catch (err) {
               // only a validation answer (nothing was written) ends the intent; session expiry, conflicts, rate limits,
               // server errors and network failures keep the key so the retry is recognised as the same refund
-              const definite = [400, 404, 422].includes(err.status) || err.code === 'REFUND_DUPLICATE_SUSPECT';
+              // a key the server says belongs to another refund is dropped after a manual check message
+              const definite = [400, 404, 422].includes(err.status) || ['REFUND_DUPLICATE_SUSPECT', 'IDEMPOTENCY_KEY_MISMATCH'].includes(err.code);
               if (definite) settle();
               alert(definite ? err.message : 'Mất kết nối: chưa rõ đã ghi hay chưa. Tải lại danh sách rồi bấm lại đúng số tiền và lý do, hệ thống sẽ không ghi trùng.');
             }

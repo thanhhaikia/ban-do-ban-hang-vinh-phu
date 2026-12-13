@@ -184,6 +184,8 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = path.join(dir, `db-${stamp}.sqlite`);
   const src = new Database(dbPath, { readonly: true, fileMustExist: true });
+  // created owner-only before any byte is written (no window where a copy is world-readable)
+  fs.closeSync(fs.openSync(dest, 'wx', 0o600));
   try {
     await src.backup(dest);
   } finally {

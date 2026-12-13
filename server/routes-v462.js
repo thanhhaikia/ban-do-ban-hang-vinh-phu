@@ -348,10 +348,13 @@ module.exports = function registerV462Routes(app, deps) {
     const idem = String(b.idempotencyKey || '');
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(idem)) return res.status(400).json({ error: 'Thiếu mã chống gửi trùng (idempotencyKey).', code: 'IDEMPOTENCY_KEY_REQUIRED' });
     // normalised content: "030000" and "30000", or extra spaces in the note, are the same refund
-    const fingerprint = crypto.createHash('sha256').update(JSON.stringify([recon.parseAmount(b.amount), b.refundType, note])).digest('hex').slice(0, 32);
+    const fp = (v) => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 32);
+    const fingerprint = fp([recon.parseAmount(b.amount), b.refundType, note]);
+    // v4.6.14 rows were fingerprinted from the raw amount string and un-collapsed note
+    const fingerprintV1 = fp([String(b.amount).trim(), b.refundType, clean(b.note, 300)]);
     // a replay is answered before any new business check (dispute opened since, etc.), with the original result
     const prev = refundRows(rec).find((r) => r.idempotencyKey === idem);
-    if (prev && prev.idempotencyFingerprint !== fingerprint) {
+    if (prev && prev.idempotencyFingerprint !== fingerprint && prev.idempotencyFingerprint !== fingerprintV1) {
       return res.status(409).json({ error: 'Mã chống gửi trùng này đã dùng cho một lần hoàn khác (số tiền / loại / lý do khác). Tải lại danh sách rồi thử lại.', code: 'IDEMPOTENCY_KEY_MISMATCH' });
     }
     if (prev) return res.json({ refund: { id: prev.id, amount: prev.amount, goodsAmount: prev.goodsAmount, overpayAmount: prev.overpayAmount }, ...(prev.result || {}), idempotent: true });
@@ -359,8 +362,9 @@ module.exports = function registerV462Routes(app, deps) {
     if (note.length < 5) return res.status(400).json({ error: 'Ghi lý do hoàn tiền (từ 5 ký tự).', code: 'REFUND_NOTE_REQUIRED' });
     // the same amount refunded on this record a few minutes ago under another key (other tab / device / lost key): ask before paying twice
     const twin = refundRows(rec).find((r) => r.amount === recon.parseAmount(b.amount) && Date.now() - Date.parse(r.at) < 30 * 60 * 1000);
-    if (twin && b.confirmDuplicate !== true) {
-      return res.status(409).json({ error: `Đơn này vừa được hoàn ${twin.amount.toLocaleString('vi-VN')}đ lúc ${new Date(twin.at).toLocaleTimeString('vi-VN')}. Kiểm tra sao kê; nếu đúng là cần hoàn thêm, xác nhận hoàn lần nữa.`, code: 'REFUND_DUPLICATE_SUSPECT', at: twin.at });
+    // the confirmation must name the exact refund it was shown, not just say yes
+    if (twin && b.confirmDuplicate !== twin.id) {
+      return res.status(409).json({ twinId: twin.id, error: `Đơn này vừa được hoàn ${twin.amount.toLocaleString('vi-VN')}đ lúc ${new Date(twin.at).toLocaleTimeString('vi-VN')}. Kiểm tra sao kê; nếu đúng là cần hoàn thêm, xác nhận hoàn lần nữa.`, code: 'REFUND_DUPLICATE_SUSPECT', at: twin.at });
     }
     const type = b.refundType === 'GOODS' ? 'GOODS' : b.refundType === 'OVERPAY' ? 'OVERPAY' : null;
     if (!type) return res.status(400).json({ error: 'Chọn loại hoàn: OVERPAY (tiền chuyển thừa) hoặc GOODS (tiền hàng).', code: 'REFUND_TYPE_REQUIRED' });

@@ -35,11 +35,12 @@ function buildVietQr(shop, totalAmount, orderCode) {
 }
 
 // same QR, re-priced (e.g. to what the customer still owes after a partial transfer)
-function withAmount(qr, amount) {
+// rebuilt from the validated bank fields of the order's snapshot, never by editing the stored URL
+function withAmount(qr, amount, orderCode) {
   if (!qr) return qr;
-  const amt = Math.max(0, Math.round(Number(amount) || 0));
-  const url = qr.qrImageUrl ? qr.qrImageUrl.replace(/([?&]amount=)\d+/, `$1${amt}`) : qr.qrImageUrl;
-  return { ...qr, amount: amt, qrImageUrl: url, imageUrl: url };
+  const ok = /^\d{6}$/.test(String(qr.bankBin || '')) && /^\d{4,20}$/.test(String(qr.accountNo || ''));
+  const out = buildVietQr({ bankBin: qr.bankBin, bankShortName: qr.bankShortName, bankAccountNo: qr.accountNo, bankAccountName: qr.accountName }, amount, orderCode || qr.transferContent || '');
+  return ok ? out : { ...out, qrImageUrl: null, imageUrl: null };
 }
 
 module.exports = {
