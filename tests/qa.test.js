@@ -412,7 +412,8 @@ function assert(cond, msg) {
       headers: { Authorization: 'Bearer ' + s22Login.data.token },
       body: JSON.stringify({
         price: 15000,
-        unitOptions: 'trái:15000, chục 10:135000, bao 30:380000'
+        unitOptions: 'trái:15000, chục 10:135000, bao 30:380000',
+        expectedUpdatedAt: require('../server/store').loadDb().products.find((x) => x.id === 'prod-22-duabd').updatedAt || null
       })
     });
     const baoOpt = editProd.data.product.unitOptions.find((u) => u.unit === 'bao 30');
@@ -2257,7 +2258,7 @@ function assert(cond, msg) {
       const still = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid);
       const noVersion = await patchB([{ id: pid, stockQty: 5 }]);
       const contradiction = await patchB([{ id: pid, stockQty: 0, inStock: true, expectedStockVersion: still.attention.stockVersion }]);
-      const priceOnly = await patchB([{ id: pid, price: still.price + 1000 }]);
+      const priceOnly = await patchB([{ id: pid, price: still.price + 1000, expectedUpdatedAt: still.updatedAt || null }]);
       const fresh = await patchB([{ id: pid, stockQty: still.stockQty + 10, expectedStockVersion: still.attention.stockVersion }]);
       const stockOk =
         sold.status === 201 && nowP.stockQty === seen.stockQty - 1 && nowP.attention.stockVersion > seen.attention.stockVersion &&
@@ -2304,26 +2305,73 @@ function assert(cond, msg) {
       const oldForm = await putP({ name: fa175.name, price: fa175.price + 1000, unit: fa175.unit, expectedUpdatedAt: fa175.updatedAt });
       const newAtZero = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Hang thu 175', price: 5000, unit: 'cái', stockQty: 0, inStock: true }) });
       const reTok = { 'x-tracking-token': sold175.data.trackingToken || (sold175.data.order && sold175.data.order.trackingToken) };
-      const rePrice = await patchB([{ id: pid, price: fa175.price + 500 }]);
+      const rePrice = await patchB([{ id: pid, price: fa175.price + 500, expectedUpdatedAt: require('../server/store').loadDb().products.find((x) => x.id === pid).updatedAt || null }]);
+      const ordersBefore176 = require('../server/store').loadDb().orders.length;
       const re1 = await req('/api/orders/' + sold175.data.order.orderCode + '/reorder', { headers: reTok });
       const reNoTok = await req('/api/orders/' + sold175.data.order.orderCode + '/reorder');
-      const ordersBefore176 = require('../server/store').loadDb().orders.length;
+      const reNoOrder = await req('/api/orders/VP-NOSUCH1/reorder', { headers: reTok });
       const za175 = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid2);
       await patchB([{ id: pid2, stockQty: 0, expectedStockVersion: za175.attention.stockVersion }]);
-      const onAtZero = await req('/api/shops/me/products/' + pid2 + '/toggle-stock', { method: 'PATCH', headers: v44H, body: JSON.stringify({ inStock: true }) });
+      const onAtZero = await req('/api/shops/me/products/' + pid2 + '/toggle-stock', { method: 'PATCH', headers: v44H, body: JSON.stringify({ inStock: true, expectedStockVersion: (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid2).attention.stockVersion }) });
       const zb175 = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid2);
       await patchB([{ id: pid2, stockQty: za175.stockQty, expectedStockVersion: zb175.attention.stockVersion }]);
       assert(
         sold175.status === 201 && staleForm.status === 409 && staleForm.data.code === 'STOCK_CONFLICT' && staleForm.data.product.stockQty === fa175.stockQty - 1 && noVerForm.status === 409 &&
-          fb175.stockQty === fa175.stockQty - 1 && okForm.status === 200 && okForm.data.product.stockQty === fb175.stockQty + 3 && onAtZero.status === 400 && onAtZero.data.code === 'STOCK_EMPTY' && zb175.inStock === false && re1.status === 200 && re1.data.lines.length === 1 && re1.data.lines[0].quantity === 1 && re1.data.lines[0].status === 'PRICE_CHANGED' && rePrice.status === 200 && re1.data.lines[0].oldUnitPrice === fa175.price && re1.data.lines[0].newUnitPrice === fa175.price + 500 && re1.data.shop.products.some((x) => x.id === pid) && reNoTok.status === 403 && require('../server/store').loadDb().orders.length === ordersBefore176 && oldForm.status === 409 && oldForm.data.code === 'PRODUCT_CONFLICT' && newAtZero.status === 201 && newAtZero.data.product.inStock === false,
+          fb175.stockQty === fa175.stockQty - 1 && okForm.status === 200 && okForm.data.product.stockQty === fb175.stockQty + 3 && onAtZero.status === 400 && onAtZero.data.code === 'STOCK_EMPTY' && zb175.inStock === false && re1.status === 200 && re1.data.lines.length === 1 && re1.data.lines[0].quantity === 1 && re1.data.lines[0].status === 'PRICE_CHANGED' && rePrice.status === 200 && re1.data.lines[0].oldUnitPrice === fa175.price && re1.data.lines[0].newUnitPrice === fa175.price + 500 && re1.data.shop.products.some((x) => x.id === pid) && reNoTok.status === 404 && reNoOrder.status === 404 && reNoTok.data.error === reNoOrder.data.error && require('../server/store').loadDb().orders.length === ordersBefore176 && oldForm.status === 409 && oldForm.data.code === 'PRODUCT_CONFLICT' && newAtZero.status === 201 && newAtZero.data.product.inStock === false,
         '175. V4.7.2: the product form (PUT) cannot overwrite stock deducted by an order (STOCK_CONFLICT with the real stock), with or without a version; one-touch "in stock" is refused at stock 0; V4.7.3: a form opened before another edit gets PRODUCT_CONFLICT, a new product with stock 0 is never in stock; reorder returns today\'s price and stock for the device that placed the order only, without creating an order' + JSON.stringify([sold175.status, staleForm.status, staleForm.data.code, noVerForm.status, okForm.status, onAtZero.status, zb175.inStock])
+      );
+      // 176: V4.7.4 toggle with target state + version, price edits need expectedUpdatedAt, server-owned price clock, no default stock, reorder wholesale by orderable quantity, checkout re-confirms a changed total
+      const prods176 = async () => (await req('/api/shops/me/products', { headers: v44H })).data.products;
+      const tog = (id, body) => req('/api/shops/me/products/' + id + '/toggle-stock', { method: 'PATCH', headers: v44H, body: JSON.stringify(body) });
+      const t0 = (await prods176()).find((x) => x.id === pid2);
+      const togBare = await tog(pid2, {});
+      const togStr = await tog(pid2, { inStock: 'false', expectedStockVersion: t0.attention.stockVersion });
+      const togStale = await tog(pid2, { inStock: false, expectedStockVersion: t0.attention.stockVersion - 1 });
+      const togOk = await tog(pid2, { inStock: false, expectedStockVersion: t0.attention.stockVersion });
+      const togOld = await tog(pid2, { inStock: true, expectedStockVersion: t0.attention.stockVersion });
+      const t1 = (await prods176()).find((x) => x.id === pid2);
+      await tog(pid2, { inStock: true, expectedStockVersion: t1.attention.stockVersion });
+      const togAudit = store.loadDb().auditLogs.some((a) => a.action === 'PRODUCT_STOCK_TOGGLED' && a.shopId === v44Shop && a.actor.startsWith('shop:'));
+      const toggleOk = togBare.status === 400 && togStr.status === 400 && togStale.status === 409 && togStale.data.code === 'STOCK_CONFLICT' && togOk.status === 200 && togOk.data.product.inStock === false && togOld.status === 409 && t1.inStock === false && togAudit;
+      const put2 = (body) => req('/api/shops/me/products/' + pid2, { method: 'PUT', headers: v44H, body: JSON.stringify(body) });
+      const u0 = (await prods176()).find((x) => x.id === pid2);
+      const putNoAt = await put2({ name: u0.name, price: u0.price + 500, unit: u0.unit });
+      const bulkNoAt = await patchB([{ id: pid2, price: u0.price + 500 }]);
+      const bulkConfNoAt = await patchB([{ id: pid2, priceConfirmed: true }]);
+      const putSame = await put2({ name: u0.name, price: u0.price, unit: u0.unit, priceUpdatedAt: '2001-01-01T00:00:00.000Z', expectedUpdatedAt: u0.updatedAt });
+      const u1 = (await prods176()).find((x) => x.id === pid2);
+      const putStock = await put2({ name: u0.name, price: u0.price, unit: u0.unit, stockQty: u0.stockQty + 1, expectedStockVersion: u1.attention.stockVersion, expectedUpdatedAt: u1.updatedAt });
+      const u2 = store.loadDb().products.find((x) => x.id === pid2);
+      const u1raw = putSame.data.product || {};
+      const putOk = putNoAt.status === 400 && putNoAt.data.code === 'EXPECTED_UPDATED_AT_REQUIRED' && bulkNoAt.status === 400 && bulkConfNoAt.status === 400 && u1.price === u0.price && putSame.status === 200 && u1.updatedAt === u0.updatedAt && u1.attention.stockVersion === u0.attention.stockVersion && u1raw.priceUpdatedAt !== '2001-01-01T00:00:00.000Z' && putStock.status === 200 && u2.stockVersion === u0.attention.stockVersion + 1 && u2.priceUpdatedAt === u1raw.priceUpdatedAt && store.loadDb().auditLogs.some((a) => a.action === 'PRODUCT_UPDATED' && a.shopId === v44Shop);
+      const noStockNew = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Khong ton 176', price: 5000, unit: 'cái' }) });
+      const tplList176 = await req('/api/catalog-templates');
+      const tplId176 = ((tplList176.data.templates || tplList176.data || [])[0] || {}).id;
+      const noStockTpl = await req('/api/shops/me/products/from-template', { method: 'POST', headers: v44H, body: JSON.stringify({ templateId: tplId176, price: 20000 }) });
+      const noDefault = noStockNew.status === 400 && noStockNew.data.code === 'STOCK_REQUIRED' && !!tplId176 && noStockTpl.status === 400 && noStockTpl.data.code === 'STOCK_REQUIRED';
+      const w176 = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Si le 176', price: 10000, wholesalePrice: 8000, wholesaleMinQty: 5, unit: 'gói', stockQty: 10 }) });
+      const wid = w176.data.product.id;
+      const wOrd = await mkOrder({ items: [{ productId: wid, quantity: 6 }] }, '0911000176', 6);
+      const w1 = (await prods176()).find((x) => x.id === wid);
+      await patchB([{ id: wid, stockQty: 3, expectedStockVersion: w1.attention.stockVersion }]);
+      const wRe = await req('/api/orders/' + wOrd.data.order.orderCode + '/reorder', { headers: { 'x-tracking-token': wOrd.data.trackingToken || wOrd.data.order.trackingToken } });
+      const wl = (wRe.data.lines || [])[0] || {};
+      const wholesaleOk = wOrd.status === 201 && wOrd.data.order.items[0].unitPrice === 8000 && wRe.status === 200 && wl.status === 'REDUCED' && wl.quantity === 3 && wl.newUnitPrice === 10000 && wl.priceChanged === true;
+      const before176 = store.loadDb().orders.length;
+      const moved = await mkOrder({ items: [{ productId: wid, quantity: 2 }], expectedSubtotal: 16000 }, '0911000177', 2);
+      const afterMoved = store.loadDb().orders.length;
+      const agreed = await mkOrder({ items: [{ productId: wid, quantity: 2 }], expectedSubtotal: 20000 }, '0911000177', 2);
+      const totalOk = moved.status === 409 && moved.data.code === 'SUBTOTAL_CHANGED' && moved.data.subtotal === 20000 && afterMoved === before176 && agreed.status === 201;
+      assert(
+        toggleOk && putOk && noDefault && wholesaleOk && totalOk,
+        '176. V4.7.4: one-touch stock needs a boolean target + current stock version (old tab refused, audited); price edits need expectedUpdatedAt (form and quick update); an untouched save moves no version or clock and the client cannot set the price clock; new products need a stock number; reorder prices by the quantity still orderable; checkout refuses a total the customer has not seen' + JSON.stringify([toggleOk, putOk, noDefault, wholesaleOk, totalOk])
       );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 175;
+    const EXPECTED_ASSERTS = 176;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

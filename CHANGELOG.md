@@ -2,6 +2,22 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.4
+
+Sửa các lỗi nhỏ C và D nêu ở V4.7.3.
+
+- **Bật/tắt "Còn hàng" một chạm**: gửi trạng thái muốn đổi và phiên bản tồn kho đang xem. Tab cũ bấm sau khi mặt hàng đã thay đổi thì nhận 409 `STOCK_CONFLICT`, không đảo ngược thay đổi mới; bảng tự nạp lại số thật.
+- **Đổi giá phải kèm `expectedUpdatedAt`**: form sửa mặt hàng (đổi giá, tên, đơn vị, giá sỉ) và cập nhật nhanh (đổi giá, "Giá vẫn đúng") thiếu trường này thì bị từ chối.
+- **Đồng hồ giá do máy chủ giữ**: bỏ qua `priceUpdatedAt` client gửi. Lưu form mà không đổi gì thì không tăng phiên bản tồn kho, không đổi `updatedAt`, không làm mới ngày cập nhật giá.
+- **Nhật ký thao tác**: sửa mặt hàng, bật/tắt còn hàng, cập nhật nhanh đều ghi ai sửa và giá / tồn kho cũ → mới.
+- **Bỏ tồn kho mặc định 50**: tạo mặt hàng (form và từ mẫu) phải nhập số tồn kho (`STOCK_REQUIRED`); mặt hàng cũ thiếu số tồn mở form ra ô trống.
+- **Đặt lại đơn cũ**: giá sỉ tính theo số lượng còn đặt được. Mã đơn sai và mã theo dõi sai trả cùng một lỗi 404. So mã theo dõi bằng phép so thời gian cố định.
+- **Giá đổi khi hàng đang trong giỏ**: khách bấm đặt mà tiền hàng khác số đang hiện thì không tạo đơn (409 `SUBTOTAL_CHANGED`), giỏ nạp lại giá mới và khách bấm đặt lần nữa.
+- **Thông tin shop công khai**: bỏ `tokenVersion`, `verificationNote`, `mustChangePassword`.
+- QA 176/176.
+
+Chưa làm: giới hạn thời hạn mã theo dõi đơn, gộp dòng trùng khi đặt lại, bản nháp theo người dùng và hạn dùng, chặn thư mục sao lưu trùng nhau, kiểm tra dữ liệu tồn kho cũ, liên kết hộp thư Admin mở đúng đơn, QR cho đơn đã hoàn tất chuyển thiếu, đo KPI trên điện thoại thật.
+
 ## V4.7.3
 
 Sửa lỗi C nêu ở V4.7.2 và thêm "Đặt lại đơn này" cho khách.

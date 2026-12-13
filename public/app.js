@@ -2076,6 +2076,26 @@
     }
   }
 
+  // the shop changed prices while the goods sat in the cart: rebuild the cart from today's prices so the customer sees the new total
+  async function reloadCartPrices() {
+    const old = state.cart.items.slice();
+    const shopId = state.cart.shopId;
+    if (!shopId || !old.length) return;
+    try {
+      const detail = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}`);
+      const prods = Array.isArray(detail.products) ? detail.products : (detail.shop && detail.shop.products) || [];
+      state.cart = { shopId: null, shopSnapshot: null, items: [] };
+      for (const it of old) {
+        const product = prods.find((p) => p.id === it.productId);
+        if (!product || !addProductToCart(detail.shop, product, it.quantity, it.selectedUnit, { silent: true, forceSwitchShop: true })) continue;
+        const now = state.cart.items.find((x) => x.key === it.key) || state.cart.items[state.cart.items.length - 1];
+        if (now && it.note) now.note = it.note;
+      }
+      persistAndRefreshCartBadges();
+      renderCheckoutCart();
+    } catch (_) {}
+  }
+
   function openCheckoutModal() {
     document.getElementById('checkoutFormView').classList.remove('hidden');
     document.getElementById('checkoutSuccessView').classList.add('hidden');
@@ -2384,6 +2404,7 @@
         customerLng: state.customerLoc.lng,
         note,
         paymentMethod,
+        expectedSubtotal: computeCartSubtotal(),
         items: state.cart.items.map((it) => ({
           productId: it.productId,
           quantity: it.quantity,
@@ -2448,12 +2469,16 @@
       state.lastCreatedOrder = order;
       renderOrderSuccessScreen(order);
       showToast(`Đặt hàng thành công! Mã đơn: ${order.orderCode}`);
+      submitBtn.textContent = prevText;
     } catch (err) {
+      const moved = err.payload && err.payload.code === 'SUBTOTAL_CHANGED';
+      // the button keeps its old label unless the cart was just re-priced
+      submitBtn.textContent = prevText;
+      if (moved) await reloadCartPrices();
       errBox.textContent = err.message;
       errBox.classList.remove('hidden');
     } finally {
       submitBtn.disabled = false;
-      submitBtn.textContent = prevText;
     }
   }
 
@@ -3380,7 +3405,7 @@
       document.getElementById('prodPrice').value = product.price ?? '';
       document.getElementById('prodWholesalePrice').value = product.wholesalePrice ?? '';
       document.getElementById('prodWholesaleMinQty').value = product.wholesaleMinQty ?? '';
-      document.getElementById('prodStockQty').value = product.stockQty ?? 50;
+      document.getElementById('prodStockQty').value = product.stockQty ?? '';
       document.getElementById('prodStockQty').dataset.stockVersion = String(Number(product.stockVersion) || 0);
       document.getElementById('prodStockQty').dataset.updatedAt = product.updatedAt || '';
       document.getElementById('prodKeywords').value = product.keywords || '';
@@ -3399,7 +3424,7 @@
       form.reset();
       document.getElementById('prodIdInput').value = '';
       document.getElementById('prodCategory').value = state.merchantShop?.category || 'tap_hoa';
-      document.getElementById('prodStockQty').value = '50';
+      document.getElementById('prodStockQty').value = '';
       document.getElementById('prodInStock').checked = true;
     }
     document.getElementById('prodName').focus();
@@ -3432,7 +3457,7 @@
       wholesaleMinQty: document.getElementById('prodWholesaleMinQty').value.trim()
         ? Number(document.getElementById('prodWholesaleMinQty').value)
         : null,
-      stockQty: Number(document.getElementById('prodStockQty').value) || 0,
+      stockQty: document.getElementById('prodStockQty').value.trim(),
       keywords: document.getElementById('prodKeywords').value.trim(),
       spec: document.getElementById('prodSpec').value.trim(),
       deliveryNote: document.getElementById('prodDeliveryNote').value.trim(),
@@ -4296,9 +4321,11 @@
       if (!btn || !state.merchantToken) return;
       const pid = btn.getAttribute('data-toggle-stock');
       try {
+        const cur = ((state.merchantShop && state.merchantShop.products) || []).find((p) => p.id === pid) || {};
         await apiRequest(`/api/shops/me/products/${encodeURIComponent(pid)}/toggle-stock`, {
           method: 'PATCH',
-          auth: true
+          auth: true,
+          body: { inStock: cur.inStock === false, expectedStockVersion: Number(cur.stockVersion) || 0 }
         });
         const me = await apiRequest('/api/shops/me', { auth: true });
         state.merchantShop = me.shop;
@@ -4307,6 +4334,11 @@
         showToast('Đã đổi trạng thái còn/hết hàng!');
       } catch (err) {
         showToast(err.message, 'error');
+        // show what the product really looks like now
+        try {
+          state.merchantShop = (await apiRequest('/api/shops/me', { auth: true })).shop;
+          renderMerchantDashboard();
+        } catch (_) {}
       }
     });
 
@@ -4391,11 +4423,18 @@
         showToast('Giá bán không hợp lệ.', 'error');
         return;
       }
+      const stockStr = prompt(`Hiện có bao nhiêu ${tpl.baseUnit} "${tpl.name}"? (nhập 0 nếu đang hết hàng)`, '');
+      if (stockStr === null) return;
+      const stockQty = Number(stockStr);
+      if (!stockStr.trim() || !Number.isFinite(stockQty) || stockQty < 0) {
+        showToast('Số tồn kho không hợp lệ.', 'error');
+        return;
+      }
       try {
         const res = await apiRequest('/api/shops/me/products/from-template', {
           method: 'POST',
           auth: true,
-          body: { templateId: tpl.id, price }
+          body: { templateId: tpl.id, price, stockQty }
         });
         state.merchantShop = res.shop;
         renderMerchantDashboard();

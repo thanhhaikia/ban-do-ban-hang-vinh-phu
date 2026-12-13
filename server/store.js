@@ -311,7 +311,7 @@ function normalizeProductInput(input, shopId, shopCategory, existingProduct = nu
       ? Math.max(0, roundDecimal(Number(input.stockQty) || 0, 4))
       : base.stockQty !== undefined
         ? Math.max(0, roundDecimal(Number(base.stockQty) || 0, 4))
-        : 50;
+        : 0;
 
   let inStock;
   if (input.inStock !== undefined) {
@@ -347,11 +347,10 @@ function normalizeProductInput(input, shopId, shopCategory, existingProduct = nu
   const priceChanged =
     !existingProduct ||
     price !== Math.round(Number(base.price) || 0) ||
-    input.unitOptions !== undefined;
+    JSON.stringify(unitOptions || []) !== JSON.stringify(base.unitOptions || []);
+  // the server keeps the price clock: a client cannot set it
   const priceUpdatedAt =
-    input.priceUpdatedAt !== undefined && String(input.priceUpdatedAt).trim()
-      ? String(input.priceUpdatedAt).trim()
-      : priceChanged
+    priceChanged
         ? now
         : base.priceUpdatedAt || base.updatedAt || base.createdAt || now;
 
@@ -517,11 +516,11 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
     includeInactiveProducts = false
   } = options;
 
-  const { passwordHash, demoPasswordHint, ...rawSafe } = shop;
+  const { passwordHash, demoPasswordHint, tokenVersion: _tv, ...rawSafe } = shop;
   const safeShop = includeInactiveProducts
     ? rawSafe
     : (() => {
-        const { businessCode, pendingBankChange, ...pubOnly } = rawSafe;
+        const { businessCode, pendingBankChange, tokenVersion, verificationNote, mustChangePassword, ...pubOnly } = rawSafe;
         return {
           ...pubOnly,
           bankAccountNo: maskBankAccountPublic(pubOnly.bankAccountNo)

@@ -184,8 +184,10 @@ function isOrderAccessAuthorized(req, order) {
       (req.body && req.body.trackingToken) ||
       ''
   ).trim();
-  if (order.trackingToken && suppliedToken && suppliedToken === order.trackingToken) {
-    return true;
+  if (order.trackingToken && suppliedToken) {
+    const a = crypto.createHash('sha256').update(suppliedToken).digest();
+    const b = crypto.createHash('sha256').update(String(order.trackingToken)).digest();
+    if (crypto.timingSafeEqual(a, b)) return true;
   }
   return false;
 }
@@ -1175,6 +1177,9 @@ app.post('/api/shops/me/products/from-template', requireMemberShop, (req, res) =
     if (found) customCategoryName = found.name;
   }
 
+  if (body.stockQty === undefined || body.stockQty === '' || !(Number(body.stockQty) >= 0)) {
+    return res.status(400).json({ error: 'Vui lòng nhập số tồn kho hiện có (nhập 0 nếu đang hết hàng).', code: 'STOCK_REQUIRED' });
+  }
   const product = normalizeProductInput(
     {
       templateId: tpl.id,
@@ -1190,7 +1195,7 @@ app.post('/api/shops/me/products/from-template', requireMemberShop, (req, res) =
       baseUnit: tpl.baseUnit,
       unitOptions,
       price: basePrice,
-      stockQty: body.stockQty !== undefined ? Number(body.stockQty) : 50,
+      stockQty: Number(body.stockQty),
       inStock: body.inStock !== false,
       spec: body.spec || '',
       deliveryNote: body.deliveryNote || ''
@@ -1280,6 +1285,8 @@ app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
     const touchesStock = next.stockQty !== undefined || next.inStock !== undefined;
     // stock edits must say which stock they were looking at
     if (touchesStock && !Number.isInteger(item.expectedStockVersion)) errors.push({ id, field: 'expectedStockVersion' });
+    // a price edit or "giá vẫn đúng" must say which version of the product it was looking at
+    if ((next.price !== undefined || item.priceConfirmed === true) && typeof item.expectedUpdatedAt !== 'string' && item.expectedUpdatedAt !== null) errors.push({ id, field: 'expectedUpdatedAt' });
     const finalQty = next.stockQty !== undefined ? next.stockQty : prod.stockQty;
     if (next.inStock === true && typeof finalQty === 'number' && finalQty <= 0) errors.push({ id, field: 'inStock' });
     if (
@@ -1293,7 +1300,9 @@ app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
   if (errors.length) return res.status(400).json({ error: 'Có dòng không hợp lệ (giá là số nguyên đồng, tồn kho là số không âm). Chưa lưu dòng nào.', code: 'BULK_INVALID', errors });
   if (conflicts.length) return res.status(409).json({ error: `Tồn kho hoặc giá vừa thay đổi (có đơn mới hoặc sửa ở máy khác): ${conflicts.map((c) => c.name).slice(0, 5).join(', ')}. Tải lại rồi sửa tiếp. Chưa lưu dòng nào.`, code: 'BULK_CONFLICT', conflicts });
   const now = new Date().toISOString();
+  const auditLines = [];
   for (const { prod, next, priceConfirmed } of plan) {
+    const was = { price: prod.price, stockQty: prod.stockQty, inStock: prod.inStock !== false };
     if (next.price !== undefined && next.price !== prod.price) {
       prod.price = next.price;
       prod.priceUpdatedAt = now;
@@ -1316,9 +1325,14 @@ app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
     if (next.inStock !== undefined) prod.inStock = next.inStock;
     if (next.stockQty !== undefined || next.inStock !== undefined) bumpStock(prod);
     prod.updatedAt = now;
+    const diff = [];
+    if (prod.price !== was.price) diff.push(`giá ${was.price}→${prod.price}`);
+    if (prod.stockQty !== was.stockQty) diff.push(`tồn ${was.stockQty}→${prod.stockQty}`);
+    if ((prod.inStock !== false) !== was.inStock) diff.push(prod.inStock !== false ? 'bật còn hàng' : 'tắt còn hàng');
+    if (diff.length) auditLines.push(`${prod.name}: ${diff.join(', ')}`);
   }
   shop.updatedAt = now;
-  recordAuditLog(db, { actor: 'shop', action: 'PRODUCTS_BULK_UPDATED', shopId: shop.id, detail: `${plan.length} mặt hàng` });
+  recordAuditLog(db, { actor: `shop:${shop.phone || shop.id}`, action: 'PRODUCTS_BULK_UPDATED', shopId: shop.id, shopName: shop.shopName, detail: `${plan.length} mặt hàng. ${auditLines.slice(0, 20).join('; ')}`.slice(0, 1500) });
   saveDb(db);
   const packWarnings = plan.filter(({ prod }) => prod.packPricesToCheck).map(({ prod }) => ({ id: prod.id, name: prod.name, units: packUnits(prod).map((u) => ({ unit: u.unit, price: u.price })) }));
   return res.json({ ok: true, updatedCount: plan.length, packWarnings, products: plan.map(({ prod }) => ({ ...prod, attention: productAttention(prod) })) });
@@ -1333,14 +1347,29 @@ app.patch('/api/shops/me/products/:productId/toggle-stock', requireMemberShop, (
   if (!prod) {
     return res.status(404).json({ error: 'Không tìm thấy mặt hàng cần đổi trạng thái.' });
   }
-  const turnOn = req.body && req.body.inStock !== undefined ? Boolean(req.body.inStock) : !prod.inStock;
+  const body = req.body || {};
+  // the client says which state it wants and which stock it was looking at: an old tab can no longer flip a newer change back
+  if (typeof body.inStock !== 'boolean' || !Number.isInteger(body.expectedStockVersion)) {
+    return res.status(400).json({ error: 'Thiếu trạng thái cần đổi hoặc phiên bản tồn kho. Tải lại trang rồi thử lại.', code: 'TOGGLE_INVALID' });
+  }
+  if (body.expectedStockVersion !== (Number(prod.stockVersion) || 0)) {
+    return res.status(409).json({
+      error: `Mặt hàng vừa thay đổi (có đơn mới hoặc sửa ở máy khác): hiện còn ${prod.stockQty}, đang ${prod.inStock !== false ? 'Còn hàng' : 'Hết hàng'}. Xem lại rồi bấm lần nữa.`,
+      code: 'STOCK_CONFLICT',
+      product: { id: prod.id, stockQty: prod.stockQty, inStock: prod.inStock !== false, stockVersion: Number(prod.stockVersion) || 0 }
+    });
+  }
+  const turnOn = body.inStock;
   if (turnOn && typeof prod.stockQty === 'number' && prod.stockQty <= 0) {
     return res.status(400).json({ error: 'Tồn kho đang là 0: nhập số tồn kho trước khi bật "Còn hàng".', code: 'STOCK_EMPTY' });
   }
-  prod.inStock = turnOn;
-  bumpStock(prod);
-  prod.updatedAt = new Date().toISOString();
-  saveDb(db);
+  if (turnOn !== (prod.inStock !== false)) {
+    prod.inStock = turnOn;
+    bumpStock(prod);
+    prod.updatedAt = new Date().toISOString();
+    recordAuditLog(db, { actor: `shop:${shop.phone || shop.id}`, action: 'PRODUCT_STOCK_TOGGLED', shopId: shop.id, shopName: shop.shopName, detail: `${prod.name}: ${turnOn ? 'Còn hàng' : 'Hết hàng'} (tồn ${prod.stockQty})` });
+    saveDb(db);
+  }
   return res.json({ product: prod });
 });
 
@@ -1364,6 +1393,10 @@ app.post('/api/shops/me/products', requireMemberShop, (req, res) => {
   }
   if (body.price === undefined || body.price === '' || Number(body.price) < 0) {
     return res.status(400).json({ error: 'Vui lòng nhập giá bán hợp lệ (>= 0).' });
+  }
+
+  if (body.stockQty === undefined || body.stockQty === '' || !(Number(body.stockQty) >= 0)) {
+    return res.status(400).json({ error: 'Vui lòng nhập số tồn kho hiện có (nhập 0 nếu đang hết hàng).', code: 'STOCK_REQUIRED' });
   }
 
   const product = normalizeProductInput(body, shop.id, shop.category, null);
@@ -1425,9 +1458,24 @@ app.put('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
       product: { id: before.id, price: before.price, updatedAt: before.updatedAt || null }
     });
   }
+  const infoChanged = updated.price !== before.price || updated.name !== before.name || updated.unit !== before.unit || JSON.stringify(updated.unitOptions || []) !== JSON.stringify(before.unitOptions || []) || (updated.wholesalePrice || null) !== (before.wholesalePrice || null);
+  if (infoChanged && body.expectedUpdatedAt === undefined) {
+    return res.status(400).json({ error: 'Thiếu thời điểm sửa gần nhất của mặt hàng. Tải lại trang, mở lại form rồi sửa tiếp.', code: 'EXPECTED_UPDATED_AT_REQUIRED' });
+  }
   // fields the form does not carry; the full form also covers pack prices, so that flag is cleared
-  if (db.products[idx].lowStockAt !== undefined) updated.lowStockAt = db.products[idx].lowStockAt;
-  updated.stockVersion = (Number(db.products[idx].stockVersion) || 0) + 1;
+  if (before.lowStockAt !== undefined) updated.lowStockAt = before.lowStockAt;
+  // versions and timestamps move only when something really changed, so an untouched save does not make other drafts look stale
+  updated.stockVersion = beforeVersion + (stockChanged ? 1 : 0);
+  const untouched = !before.packPricesToCheck && Object.keys(updated).every((k) => ['updatedAt', 'priceUpdatedAt', 'stockVersion', 'lowStockAt'].includes(k) || JSON.stringify(updated[k]) === JSON.stringify(before[k]));
+  if (untouched) {
+    updated.updatedAt = before.updatedAt;
+  } else {
+    const diff = [];
+    if (updated.price !== before.price) diff.push(`giá ${before.price}→${updated.price}`);
+    if (updated.stockQty !== before.stockQty) diff.push(`tồn ${before.stockQty}→${updated.stockQty}`);
+    if ((updated.inStock !== false) !== (before.inStock !== false)) diff.push(updated.inStock !== false ? 'bật còn hàng' : 'tắt còn hàng');
+    recordAuditLog(db, { actor: `shop:${shop.phone || shop.id}`, action: 'PRODUCT_UPDATED', shopId: shop.id, shopName: shop.shopName, detail: `${updated.name}: ${diff.join(', ') || 'sửa thông tin'}` });
+  }
   db.products[idx] = updated;
   shop.updatedAt = new Date().toISOString();
   saveDb(db);
@@ -1924,6 +1972,14 @@ app.post('/api/orders', orderCreateLimiter, (req, res) => {
     });
   }
 
+  // the customer agreed to the goods total shown in the cart: if prices moved since, show the new total before creating the order
+  if (body.quoteOnly !== true && body.expectedSubtotal !== undefined && Number(body.expectedSubtotal) !== subtotal) {
+    return res.status(409).json({
+      error: `Giá vừa thay đổi: tiền hàng hiện là ${subtotal.toLocaleString('vi-VN')}đ (giỏ của bạn đang ghi ${(Number(body.expectedSubtotal) || 0).toLocaleString('vi-VN')}đ). Xem lại giỏ hàng rồi bấm đặt lần nữa.`,
+      code: 'SUBTOTAL_CHANGED',
+      subtotal
+    });
+  }
   const exactDist = haversineKm(custLat, custLng, shop.lat, shop.lng);
   const shipping = computeShipping(shop, exactDist, subtotal);
   if (!shipping.canDeliverToCustomer) {
@@ -2139,9 +2195,9 @@ app.get('/api/orders/:orderCode', orderLookupLimiter, (req, res) => {
 app.get('/api/orders/:orderCode/reorder', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
-  if (!order) return res.status(404).json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
-  if (!isOrderAccessAuthorized(req, order)) {
-    return res.status(403).json({ error: 'Chỉ thiết bị đã đặt đơn này mới đặt lại được.', code: 'TRACKING_AUTH_REQUIRED' });
+  // one answer for "no such order" and "not your order": the route does not reveal which order codes exist
+  if (!order || !isOrderAccessAuthorized(req, order)) {
+    return res.status(404).json({ error: 'Không tìm thấy đơn hàng này trên thiết bị của bạn. Chỉ thiết bị đã đặt đơn mới đặt lại được.', code: 'ORDER_NOT_FOUND' });
   }
   const shop = db.shops.find((s) => s.id === order.shopId && isShopPubliclyVisible(s));
   if (!shop) return res.status(409).json({ error: 'Cửa hàng của đơn này hiện không còn nhận đơn trên bản đồ.', code: 'SHOP_UNAVAILABLE' });
@@ -2172,13 +2228,14 @@ app.get('/api/orders/:orderCode/reorder', orderLookupLimiter, (req, res) => {
       factor = Number.isFinite(f) && f > 0 ? roundStock(f) : 1;
     } else {
       line.unit = product.unit;
-      if (product.wholesalePrice && product.wholesaleMinQty && line.wantedQty >= Number(product.wholesaleMinQty)) price = Number(product.wholesalePrice);
     }
-    line.newUnitPrice = price;
     if (!left.has(product.id)) left.set(product.id, product.inStock === false ? 0 : typeof product.stockQty === 'number' ? roundStock(product.stockQty) : Infinity);
     const can = Math.max(0, Math.min(line.wantedQty, Math.floor((left.get(product.id) + 1e-9) / factor)));
     left.set(product.id, left.get(product.id) - can * factor);
     line.quantity = can;
+    // wholesale price follows the quantity that can actually be ordered now, as checkout does
+    if (line.unit === product.unit && factor === 1 && product.wholesalePrice && product.wholesaleMinQty && can >= Number(product.wholesaleMinQty)) price = Number(product.wholesalePrice);
+    line.newUnitPrice = price;
     if (can <= 0) line.status = 'OUT_OF_STOCK';
     else if (can < line.wantedQty) line.status = 'REDUCED';
     else if (price !== line.oldUnitPrice) line.status = 'PRICE_CHANGED';
