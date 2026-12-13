@@ -1417,7 +1417,14 @@ app.put('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
       product: { id: before.id, stockQty: before.stockQty, inStock: before.inStock !== false, stockVersion: beforeVersion }
     });
   }
-  if (updated.inStock !== false && typeof updated.stockQty === 'number' && updated.stockQty <= 0) updated.inStock = false;
+  // a form opened before the price was changed elsewhere (quick update, another device) must not put the old price back
+  if (body.expectedUpdatedAt !== undefined && (body.expectedUpdatedAt || null) !== (before.updatedAt || null)) {
+    return res.status(409).json({
+      error: 'Mặt hàng vừa được sửa ở nơi khác (giá hoặc thông tin đã đổi). Đóng form, mở lại để xem số mới rồi sửa tiếp.',
+      code: 'PRODUCT_CONFLICT',
+      product: { id: before.id, price: before.price, updatedAt: before.updatedAt || null }
+    });
+  }
   // fields the form does not carry; the full form also covers pack prices, so that flag is cleared
   if (db.products[idx].lowStockAt !== undefined) updated.lowStockAt = db.products[idx].lowStockAt;
   updated.stockVersion = (Number(db.products[idx].stockVersion) || 0) + 1;
@@ -2124,6 +2131,67 @@ app.get('/api/orders/:orderCode', orderLookupLimiter, (req, res) => {
     order: safeOrder,
     shop: safeOrder.shop,
     vietqr: safeOrder.vietqr
+  });
+});
+
+// V4.7.3 "Đặt lại đơn này": compares an old order with today's price, stock and units.
+// Read-only: the customer still reviews the cart and places the order.
+app.get('/api/orders/:orderCode/reorder', orderLookupLimiter, (req, res) => {
+  const db = loadDb();
+  const order = findOrderByCodeOrId(db, req.params.orderCode);
+  if (!order) return res.status(404).json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
+  if (!isOrderAccessAuthorized(req, order)) {
+    return res.status(403).json({ error: 'Chỉ thiết bị đã đặt đơn này mới đặt lại được.', code: 'TRACKING_AUTH_REQUIRED' });
+  }
+  const shop = db.shops.find((s) => s.id === order.shopId && isShopPubliclyVisible(s));
+  if (!shop) return res.status(409).json({ error: 'Cửa hàng của đơn này hiện không còn nhận đơn trên bản đồ.', code: 'SHOP_UNAVAILABLE' });
+  const lat = Number(order.customerLat);
+  const lng = Number(order.customerLng);
+  const formatted = formatShopPublic(shop, db.products, {
+    refLat: isValidLatLng(lat, lng) ? lat : CENTER.lat,
+    refLng: isValidLatLng(lat, lng) ? lng : CENTER.lng,
+    includeProducts: true,
+    includeInactiveProducts: false
+  });
+  const left = new Map();
+  const lines = (order.items || []).map((it) => {
+    const line = { productId: it.productId, name: it.name, unit: it.selectedUnit || it.unit, wantedQty: Number(it.quantity) || 0, quantity: 0, oldUnitPrice: Number(it.unitPrice) || 0, newUnitPrice: null, note: it.customerNote || '', status: 'OK' };
+    const product = db.products.find((x) => x.id === it.productId && x.shopId === shop.id);
+    if (!product) return { ...line, status: 'REMOVED' };
+    line.name = product.name;
+    if (product.inStock === false || (typeof product.stockQty === 'number' && product.stockQty <= 0)) return { ...line, status: 'OUT_OF_STOCK' };
+    if (!(formatted.products || []).some((x) => x.id === it.productId)) return { ...line, status: 'REMOVED' };
+    let factor = 1;
+    let price = Number(product.price) || 0;
+    if (String(line.unit || '').toLowerCase() !== String(product.unit || '').toLowerCase()) {
+      const opt = (product.unitOptions || []).find((u) => u && String(u.unit || '').toLowerCase() === String(line.unit || '').toLowerCase());
+      if (!opt) return { ...line, status: 'UNIT_REMOVED' };
+      line.unit = opt.unit;
+      price = Number(opt.price) || price;
+      const f = Number(opt.conversionFactor);
+      factor = Number.isFinite(f) && f > 0 ? roundStock(f) : 1;
+    } else {
+      line.unit = product.unit;
+      if (product.wholesalePrice && product.wholesaleMinQty && line.wantedQty >= Number(product.wholesaleMinQty)) price = Number(product.wholesalePrice);
+    }
+    line.newUnitPrice = price;
+    if (!left.has(product.id)) left.set(product.id, product.inStock === false ? 0 : typeof product.stockQty === 'number' ? roundStock(product.stockQty) : Infinity);
+    const can = Math.max(0, Math.min(line.wantedQty, Math.floor((left.get(product.id) + 1e-9) / factor)));
+    left.set(product.id, left.get(product.id) - can * factor);
+    line.quantity = can;
+    if (can <= 0) line.status = 'OUT_OF_STOCK';
+    else if (can < line.wantedQty) line.status = 'REDUCED';
+    else if (price !== line.oldUnitPrice) line.status = 'PRICE_CHANGED';
+    line.priceChanged = can > 0 && price !== line.oldUnitPrice;
+    return line;
+  });
+  return res.json({
+    orderCode: order.orderCode,
+    shop: formatted,
+    lines,
+    available: lines.filter((l) => l.quantity > 0).length,
+    changed: lines.filter((l) => l.status !== 'OK').length,
+    oldShippingFee: Number(order.shippingFee) || 0
   });
 });
 

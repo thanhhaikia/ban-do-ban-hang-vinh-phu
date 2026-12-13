@@ -2915,6 +2915,7 @@
 
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:${showQrSection ? '14px' : '0'};">
           <button type="button" class="btn btn-sm btn-primary" id="btnTrackDrawRoute">🗺️ Xem đường giao trên bản đồ</button>
+          ${(state.recentOrders || []).some((o) => o.orderCode === order.orderCode && o.trackingToken) ? '<button type="button" class="btn btn-sm btn-primary" id="trackOrderReorder">🔁 Đặt lại đơn này</button>' : ''}
           <button type="button" class="btn btn-sm btn-outline" id="btnTrackRefresh">🔄 Cập nhật trạng thái mới nhất</button>
         </div>
 
@@ -2956,7 +2957,57 @@
       const d = askDispute();
       if (d) orderAction('dispute', d);
     });
+    const reBtn = document.getElementById('trackOrderReorder');
+    if (reBtn) reBtn.addEventListener('click', () => reorderFromOrder(order.orderCode, trackTok, reBtn));
     renderTrackPrizeClaims(order);
+  }
+
+  // "Đặt lại đơn này": fills the cart with what is still sold, at today's prices; the customer still confirms the order
+  async function reorderFromOrder(orderCode, trackTok, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const data = await apiRequest(`/api/orders/${encodeURIComponent(orderCode)}/reorder`, { headers: { 'x-tracking-token': trackTok || '' } });
+      const ok = data.lines.filter((l) => l.quantity > 0);
+      const notes = data.lines
+        .map((l) => {
+          if (l.status === 'REMOVED') return `✗ ${l.name}: shop không còn bán`;
+          if (l.status === 'UNIT_REMOVED') return `✗ ${l.name}: không còn bán theo "${l.unit}"`;
+          if (l.status === 'OUT_OF_STOCK') return `✗ ${l.name}: hết hàng`;
+          const price = l.priceChanged ? `, giá ${formatVnd(l.oldUnitPrice)} → ${formatVnd(l.newUnitPrice)}/${l.unit}` : '';
+          if (l.status === 'REDUCED') return `! ${l.name}: chỉ còn ${l.quantity}/${l.wantedQty} ${l.unit}${price}`;
+          if (l.priceChanged) return `! ${l.name}: ${price.slice(2)}`;
+          return '';
+        })
+        .filter(Boolean);
+      if (!ok.length) {
+        window.alert(`Không đặt lại được đơn ${orderCode}:\n${notes.join('\n')}`);
+        return;
+      }
+      const other = state.cart.items.length && state.cart.shopId !== data.shop.id;
+      const same = state.cart.items.length && state.cart.shopId === data.shop.id;
+      const lead = notes.length ? `So với đơn cũ có thay đổi:\n${notes.join('\n')}\n\n` : '';
+      const tail = other
+        ? `Giỏ hàng đang có hàng của "${state.cart.shopSnapshot?.shopName || 'shop khác'}" sẽ bị thay bằng ${ok.length} mặt hàng này. Tiếp tục?`
+        : same
+          ? `Giỏ hàng hiện tại của shop này sẽ được thay bằng ${ok.length} mặt hàng của đơn cũ. Tiếp tục?`
+          : `Đưa ${ok.length} mặt hàng vào giỏ để bạn xem lại trước khi đặt?`;
+      if ((notes.length || other || same) && !window.confirm(lead + tail)) return;
+      state.cart = { shopId: null, shopSnapshot: null, items: [] };
+      for (const l of ok) {
+        const product = (data.shop.products || []).find((x) => x.id === l.productId);
+        if (!product || !addProductToCart(data.shop, product, l.quantity, l.unit, { silent: true, forceSwitchShop: true })) continue;
+        const item = state.cart.items.find((it) => it.productId === l.productId && String(it.selectedUnit).toLowerCase() === String(l.unit).toLowerCase());
+        if (item && l.note) item.note = l.note;
+      }
+      persistAndRefreshCartBadges();
+      closeModal('trackingModalBackdrop');
+      openCheckoutModal();
+      showToast(`Đã đưa ${ok.length} mặt hàng của đơn ${orderCode} vào giỏ. Kiểm tra giá, phí giao rồi bấm đặt hàng.`);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -3331,6 +3382,7 @@
       document.getElementById('prodWholesaleMinQty').value = product.wholesaleMinQty ?? '';
       document.getElementById('prodStockQty').value = product.stockQty ?? 50;
       document.getElementById('prodStockQty').dataset.stockVersion = String(Number(product.stockVersion) || 0);
+      document.getElementById('prodStockQty').dataset.updatedAt = product.updatedAt || '';
       document.getElementById('prodKeywords').value = product.keywords || '';
       document.getElementById('prodSpec').value = product.spec || '';
       document.getElementById('prodDeliveryNote').value = product.deliveryNote || '';
@@ -3400,7 +3452,10 @@
         : { hasPrize: false },
       inStock: document.getElementById('prodInStock').checked
     };
-    if (prodId) payload.expectedStockVersion = Number(document.getElementById('prodStockQty').dataset.stockVersion) || 0;
+    if (prodId) {
+      payload.expectedStockVersion = Number(document.getElementById('prodStockQty').dataset.stockVersion) || 0;
+      payload.expectedUpdatedAt = document.getElementById('prodStockQty').dataset.updatedAt || null;
+    }
 
     try {
       const res = prodId

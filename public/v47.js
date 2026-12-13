@@ -76,19 +76,14 @@
   // what the shop was looking at when it started typing: a draft is only valid against these
   const baseOf = (p) => ({ v: (p.attention || {}).stockVersion || 0, u: p.updatedAt || null });
   const editOf = (p) => (edits[p.id] = edits[p.id] || { base: baseOf(p) });
-  // drafts restored after a reload, or kept through a conflict, may be older than the product: flag them once
-  const flagStale = () => {
-    let n = 0;
-    for (const p of dirtyList()) {
-      const e = edits[p.id];
-      const now = baseOf(p);
-      if (e.base && e.base.v === now.v && e.base.u === now.u) continue;
-      e.base = now;
-      conflictIds[p.id] = `Vừa thay đổi: hiện còn ${p.stockQty}, giá ${Number(p.price).toLocaleString('vi-VN')}đ. Kiểm tra lại số bạn nhập rồi bấm Lưu.`;
-      n++;
-    }
-    return n;
+  // a draft typed against older numbers stays flagged, through any number of reloads, until the shop confirms that row
+  const isStale = (p) => {
+    const e = edits[p.id];
+    const now = baseOf(p);
+    return !!e && !(e.base && e.base.v === now.v && e.base.u === now.u);
   };
+  const staleList = () => dirtyList().filter(isStale);
+  const staleMsg = (p) => `Vừa thay đổi: hiện còn ${p.stockQty}, giá ${Number(p.price).toLocaleString('vi-VN')}đ. Kiểm tra lại số bạn nhập rồi bấm "Đã kiểm tra".`;
   const isDirty = (p) => {
     const e = edits[p.id];
     return !!e && (e.priceConfirmed || (e.price !== undefined && String(e.price) !== String(p.price)) || (e.stockQty !== undefined && String(e.stockQty) !== String(p.stockQty)) || (e.inStock !== undefined && e.inStock !== (p.inStock !== false)));
@@ -116,10 +111,12 @@
       a.stalePrice ? `<span class="qs-tag" style="background:#e0e7ff;color:#3730a3;">Giá ${a.priceAgeDays} ngày chưa cập nhật</span>` : '',
       a.packPricesToCheck ? '<span class="qs-tag" style="background:#ffedd5;color:#9a3412;">Kiểm tra giá thùng / bao</span>' : ''
     ].join('');
-    const warn = conflictIds[p.id] ? `<div class="qs-sub" style="color:#b91c1c;font-weight:600;">${esc(conflictIds[p.id])}</div>` : '';
+    const stale = isDirty(p) && isStale(p);
+    const msg = stale ? staleMsg(p) : conflictIds[p.id];
+    const warn = msg ? `<div class="qs-sub" style="color:#b91c1c;font-weight:600;">${esc(msg)}${stale ? ` <button type="button" class="qs-ok" data-ack="1" ${saving ? 'disabled' : ''}>Đã kiểm tra, dùng số tôi nhập</button>` : ''}</div>` : '';
     const dis = saving ? 'disabled' : '';
     const confirmed = edits[p.id] && edits[p.id].priceConfirmed;
-    return `<div class="qs-row ${conflictIds[p.id] ? 'bad' : isDirty(p) ? 'dirty' : ''}" data-id="${esc(p.id)}">
+    return `<div class="qs-row ${msg ? 'bad' : isDirty(p) ? 'dirty' : ''}" data-id="${esc(p.id)}">
       <div>
         <div class="qs-name">${esc(p.name)}</div>
         <div class="qs-sub">${esc(p.unit || '')}${p.brand ? ' · ' + esc(p.brand) : ''}</div>
@@ -205,6 +202,12 @@
       box.querySelectorAll('.qs-row').forEach((r) => r.classList.toggle('bad', bad.includes(r.dataset.id)));
       return foot('Dòng tô đỏ chưa đúng: giá chỉ nhập chữ số (30000 hoặc 30.000), tồn kho là số không âm.');
     }
+    const unchecked = staleList();
+    if (unchecked.length) {
+      filter = 'dirty';
+      render();
+      return foot(`Chưa lưu: ${unchecked.length} mặt hàng đã thay đổi từ lúc bạn nhập (dòng tô đỏ). Xem số thật rồi bấm "Đã kiểm tra" ở từng dòng.`);
+    }
     if (items.length > 200) return foot(`Đang sửa ${items.length} mặt hàng: mỗi lần lưu tối đa 200. Lưu bớt rồi sửa tiếp.`);
     saving = true;
     render();
@@ -224,7 +227,6 @@
       if (list.length) {
         // nothing was saved: reload the real numbers, keep what the shop typed, and point at the rows to re-check
         await load(true).catch(() => {});
-        flagStale();
         filter = 'dirty';
         render();
         return foot(`Chưa lưu: ${list.length} mặt hàng vừa thay đổi (có đơn mới hoặc sửa ở máy khác). Xem dòng tô đỏ rồi Lưu lại.`);
@@ -259,6 +261,13 @@
           render();
         } else if (t.dataset.save) {
           save();
+        } else if (t.dataset.ack) {
+          if (saving) return;
+          const p = products.find((x) => x.id === t.closest('.qs-row').dataset.id);
+          edits[p.id].base = baseOf(p);
+          delete conflictIds[p.id];
+          keepDraft();
+          render();
         } else if (t.dataset.toggle || t.dataset.ok) {
           const row = t.closest('.qs-row');
           const p = products.find((x) => x.id === row.dataset.id);
@@ -296,7 +305,7 @@
           btn.textContent = c.inStock ? 'Còn' : 'Hết';
         }
         row.classList.toggle('dirty', isDirty(p));
-        row.classList.remove('bad');
+        if (!isStale(p)) row.classList.remove('bad');
         foot();
       });
     }
@@ -311,7 +320,7 @@
     load(true)
       .then(() => {
         if (!restored || !dirtyList().length) return;
-        const stale = flagStale();
+        const stale = staleList().length;
         if (stale) filter = 'dirty';
         render();
         foot(`Đã khôi phục ${dirtyList().length} thay đổi chưa lưu từ lần trước.` + (stale ? ` ${stale} mặt hàng đã thay đổi từ lúc đó (dòng tô đỏ): kiểm tra lại trước khi Lưu.` : ''));

@@ -2301,6 +2301,13 @@ function assert(cond, msg) {
       const noVerForm = await putP({ name: fa175.name, price: fa175.price, unit: fa175.unit, stockQty: fa175.stockQty, inStock: true });
       const fb175 = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid);
       const okForm = await putP({ name: fa175.name, price: fa175.price, unit: fa175.unit, stockQty: fb175.stockQty + 3, inStock: true, expectedStockVersion: staleForm.data.product && staleForm.data.product.stockVersion });
+      const oldForm = await putP({ name: fa175.name, price: fa175.price + 1000, unit: fa175.unit, expectedUpdatedAt: fa175.updatedAt });
+      const newAtZero = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Hang thu 175', price: 5000, unit: 'cái', stockQty: 0, inStock: true }) });
+      const reTok = { 'x-tracking-token': sold175.data.trackingToken || (sold175.data.order && sold175.data.order.trackingToken) };
+      const rePrice = await patchB([{ id: pid, price: fa175.price + 500 }]);
+      const re1 = await req('/api/orders/' + sold175.data.order.orderCode + '/reorder', { headers: reTok });
+      const reNoTok = await req('/api/orders/' + sold175.data.order.orderCode + '/reorder');
+      const ordersBefore176 = require('../server/store').loadDb().orders.length;
       const za175 = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid2);
       await patchB([{ id: pid2, stockQty: 0, expectedStockVersion: za175.attention.stockVersion }]);
       const onAtZero = await req('/api/shops/me/products/' + pid2 + '/toggle-stock', { method: 'PATCH', headers: v44H, body: JSON.stringify({ inStock: true }) });
@@ -2308,8 +2315,8 @@ function assert(cond, msg) {
       await patchB([{ id: pid2, stockQty: za175.stockQty, expectedStockVersion: zb175.attention.stockVersion }]);
       assert(
         sold175.status === 201 && staleForm.status === 409 && staleForm.data.code === 'STOCK_CONFLICT' && staleForm.data.product.stockQty === fa175.stockQty - 1 && noVerForm.status === 409 &&
-          fb175.stockQty === fa175.stockQty - 1 && okForm.status === 200 && okForm.data.product.stockQty === fb175.stockQty + 3 && onAtZero.status === 400 && onAtZero.data.code === 'STOCK_EMPTY' && zb175.inStock === false,
-        '175. V4.7.2: the product form (PUT) cannot overwrite stock deducted by an order (STOCK_CONFLICT with the real stock), with or without a version; one-touch "in stock" is refused at stock 0' + JSON.stringify([sold175.status, staleForm.status, staleForm.data.code, noVerForm.status, okForm.status, onAtZero.status, zb175.inStock])
+          fb175.stockQty === fa175.stockQty - 1 && okForm.status === 200 && okForm.data.product.stockQty === fb175.stockQty + 3 && onAtZero.status === 400 && onAtZero.data.code === 'STOCK_EMPTY' && zb175.inStock === false && re1.status === 200 && re1.data.lines.length === 1 && re1.data.lines[0].quantity === 1 && re1.data.lines[0].status === 'PRICE_CHANGED' && rePrice.status === 200 && re1.data.lines[0].oldUnitPrice === fa175.price && re1.data.lines[0].newUnitPrice === fa175.price + 500 && re1.data.shop.products.some((x) => x.id === pid) && reNoTok.status === 403 && require('../server/store').loadDb().orders.length === ordersBefore176 && oldForm.status === 409 && oldForm.data.code === 'PRODUCT_CONFLICT' && newAtZero.status === 201 && newAtZero.data.product.inStock === false,
+        '175. V4.7.2: the product form (PUT) cannot overwrite stock deducted by an order (STOCK_CONFLICT with the real stock), with or without a version; one-touch "in stock" is refused at stock 0; V4.7.3: a form opened before another edit gets PRODUCT_CONFLICT, a new product with stock 0 is never in stock; reorder returns today\'s price and stock for the device that placed the order only, without creating an order' + JSON.stringify([sold175.status, staleForm.status, staleForm.data.code, noVerForm.status, okForm.status, onAtZero.status, zb175.inStock])
       );
     }
     ai.setAiFetcher(null);

@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.3
+
+Sửa lỗi C nêu ở V4.7.2 và thêm "Đặt lại đơn này" cho khách.
+
+- **Đặt lại đơn cũ**: trong màn hình theo dõi đơn có nút "🔁 Đặt lại đơn này" (chỉ trên thiết bị đã đặt đơn). `GET /api/orders/:orderCode/reorder` so đơn cũ với giá, tồn kho, đơn vị bán hiện tại; khách được báo mặt hàng hết, bị giảm số lượng, đổi giá, rồi các mặt hàng còn bán được đưa vào giỏ kèm ghi chú cũ. Không tự tạo đơn, không tự thanh toán: khách xem lại phí giao và bấm đặt như bình thường.
+- **Bản nháp cập nhật nhanh**: dòng nháp cũ hơn dữ liệu thật giữ nguyên cảnh báo đỏ qua mọi lần tải lại trang. Không lưu được cho tới khi shop bấm "Đã kiểm tra, dùng số tôi nhập" ở từng dòng.
+- **Form sửa mặt hàng**: gửi `expectedUpdatedAt`; mặt hàng đã được sửa ở nơi khác (ví dụ đổi giá ở màn hình cập nhật nhanh) thì trả 409 `PRODUCT_CONFLICT`, không ghi giá cũ đè lên.
+- **Tồn kho 0**: tạo hoặc sửa mặt hàng với tồn kho 0 luôn lưu là "Hết hàng".
+- QA 175/175.
+
+Chưa làm: shop yêu thích, cảnh báo đổi giá, liên kết hộp thư Admin mở đúng đơn, QR cho đơn đã hoàn tất chuyển thiếu, chặn thư mục sao lưu trùng nhau, đo KPI trên điện thoại thật.
+
 ## V4.7.2
 
 Sửa các lỗi C nêu ở V4.7.1 (tồn kho).

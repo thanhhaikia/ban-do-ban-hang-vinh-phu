@@ -325,6 +325,8 @@ function normalizeProductInput(input, shopId, shopCategory, existingProduct = nu
   } else {
     inStock = stockQty > 0;
   }
+  // a product with nothing left cannot be offered as available, whichever route wrote it
+  if (stockQty <= 0) inStock = false;
 
   const keywords =
     input.keywords !== undefined
