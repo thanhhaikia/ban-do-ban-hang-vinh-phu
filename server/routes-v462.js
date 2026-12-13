@@ -162,23 +162,30 @@ module.exports = function registerV462Routes(app, deps) {
       }
       // refunds are capped by the money actually received: the full value when PAID, otherwise
       // the amount the Admin found on the bank statement (with its transaction reference)
+      // validate everything first; nothing is written unless the whole decision is valid
       const orderValue = kinds[kind].paidTotal(rec);
       let paymentRef = '';
+      let received = 0;
       if (rec.paymentStatus !== 'PAID') {
-        const received = Math.round(Number(b.receivedAmount));
-        paymentRef = String(b.paymentRef || '').trim().slice(0, 80);
+        received = Math.round(Number(b.receivedAmount));
+        paymentRef = String(b.paymentRef || '').trim().toUpperCase().slice(0, 80);
         if (!Number.isFinite(received) || received <= 0 || received > orderValue || !paymentRef) {
           return res.status(400).json({ error: `Nhập số tiền thực nhận trên sao kê (1đ đến ${orderValue.toLocaleString('vi-VN')}đ) và mã giao dịch ngân hàng.`, code: 'REFUND_RECEIPT_REQUIRED' });
         }
-        rec.verifiedReceivedAmount = Math.max(Number(rec.verifiedReceivedAmount) || 0, received);
-        rec.paymentRefs = [...new Set([...(rec.paymentRefs || []), paymentRef])];
-        recordAuditLog(db, { actor: 'admin', action: 'REFUND_PAYMENT_VERIFIED_BY_ADMIN', shopId: rec.shopId, detail: `${kind} #${code} · thực nhận ${received}đ · mã GD ${paymentRef} · ${note.slice(0, 100)}` });
+        // one bank transaction can only prove the payment of one order/request
+        const usedElsewhere = [...(db.orders || []), ...(db.errands || [])].some((x) => x !== rec && (x.paymentRefs || []).includes(paymentRef));
+        if (usedElsewhere) return res.status(409).json({ error: 'Mã giao dịch này đã được dùng để đối chiếu cho đơn khác.', code: 'PAYMENT_REF_USED' });
       }
-      const receivedTotal = rec.paymentStatus === 'PAID' ? orderValue : Number(rec.verifiedReceivedAmount) || 0;
+      const receivedTotal = rec.paymentStatus === 'PAID' ? orderValue : Math.max(Number(rec.verifiedReceivedAmount) || 0, received);
       refund = Math.round(Number(b.refundAmount));
       const remaining = receivedTotal - (Number(rec.refundedAmount) || 0);
       if (!Number.isFinite(refund) || refund <= 0 || refund > remaining) {
         return res.status(400).json({ error: `Số tiền hoàn phải từ 1đ đến ${Math.max(0, remaining).toLocaleString('vi-VN')}đ (tiền thực nhận trừ phần đã hoàn).`, code: 'REFUND_AMOUNT_INVALID' });
+      }
+      if (paymentRef) {
+        rec.verifiedReceivedAmount = receivedTotal;
+        rec.paymentRefs = [...new Set([...(rec.paymentRefs || []), paymentRef])];
+        recordAuditLog(db, { actor: 'admin', action: 'REFUND_PAYMENT_VERIFIED_BY_ADMIN', shopId: rec.shopId, detail: `${kind} #${code} · thực nhận ${received}đ · mã GD ${paymentRef} · ${note.slice(0, 100)}` });
       }
       refundRow = { id: `rf_${crypto.randomBytes(6).toString('hex')}`, disputeId: rec.dispute.id, amount: refund, paymentVerified: rec.paymentStatus === 'PAID' ? 'PAID' : 'ADMIN_CONFIRMED', paymentRef, note, at: new Date().toISOString() };
       rec.refunds = [...(rec.refunds || []), refundRow];

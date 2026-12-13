@@ -37,74 +37,67 @@ function verifyBackup(file) {
   }
 }
 
-// <db>.lock is created exclusively (O_EXCL) by the server and by restore: only one holder at a time
+// Exclusive database lock = an OS file lock (fcntl, taken by SQLite with BEGIN EXCLUSIVE in locking_mode=EXCLUSIVE)
+// on <db>.lock.sqlite, held for the whole life of the server/restore. The kernel drops it when the process dies,
+// so there is no stale-lock cleanup at all. <db>.lock only records who holds it (informational).
+// The lock database is never deleted (deleting it could let two processes lock different inodes).
 const lockPath = (dbPath) => `${dbPath}.lock`;
+const lockDbPath = (dbPath) => `${dbPath}.lock.sqlite`;
+function refuseOddFile(p) {
+  try {
+    const st = fs.lstatSync(p);
+    if (!st.isFile()) throw new Error(`LOCK_UNSAFE: ${p} không phải file thường (symlink?)`);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+}
 function lockHolder(dbPath) {
   try {
     const [pid, label] = fs.readFileSync(lockPath(dbPath), 'utf8').split(':');
-    const n = Number(pid);
-    if (!n) return null;
-    process.kill(n, 0);
-    return { pid: n, label: label || 'server' };
-  } catch (err) {
-    return err && err.code === 'EPERM' ? { pid: -1, label: 'unknown' } : null;
+    return { pid: Number(pid) || -1, label: label || 'unknown' };
+  } catch (_) {
+    return { pid: -1, label: 'unknown' };
   }
 }
-// the lock file is written completely under a temp name and then hard-linked into place:
-// link() fails if the lock exists, so nobody can ever see a half-written (pid-less) lock
+// keeps every lock connection reachable: a garbage-collected connection would close and silently drop the OS lock
+const heldLocks = new Set();
 function acquireLock(dbPath, label) {
-  const p = lockPath(dbPath);
-  const tag = `${process.pid}:${label}`;
-  const tmp = `${p}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-  const fd = fs.openSync(tmp, 'wx', 0o600);
-  fs.writeSync(fd, tag);
-  fs.fsyncSync(fd);
-  fs.closeSync(fd);
+  refuseOddFile(lockDbPath(dbPath));
+  refuseOddFile(lockPath(dbPath));
+  const ldb = new Database(lockDbPath(dbPath), { timeout: 0 });
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        fs.linkSync(tmp, p);
-        return () => {
-          try {
-            if (fs.readFileSync(p, 'utf8') === tag) fs.rmSync(p, { force: true });
-          } catch (_) {
-            /* already gone */
-          }
-        };
-      } catch (err) {
-        if (err.code !== 'EEXIST') throw err;
-        const h = lockHolder(dbPath);
-        if (h) throw new Error(`SERVER_RUNNING: database đang được dùng bởi pid ${h.pid} (${h.label})`);
-        // stale lock: move it aside atomically, and put it back if it turned out to be someone else's fresh lock
-        const aside = `${p}.stale-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-        try {
-          fs.renameSync(p, aside);
-        } catch (_) {
-          continue;
-        }
-        const pid = Number(String(fs.readFileSync(aside, 'utf8')).split(':')[0]);
-        let alive = false;
-        try {
-          if (pid) process.kill(pid, 0), (alive = true);
-        } catch (e) {
-          alive = e.code === 'EPERM';
-        }
-        if (alive) {
-          try {
-            fs.linkSync(aside, p);
-          } catch (_) {
-            /* another lock already in place */
-          }
-          fs.rmSync(aside, { force: true });
-          throw new Error(`SERVER_RUNNING: database đang được dùng bởi pid ${pid}`);
-        }
-        fs.rmSync(aside, { force: true });
-      }
+    ldb.pragma('locking_mode = EXCLUSIVE');
+    ldb.exec('BEGIN EXCLUSIVE');
+  } catch (err) {
+    ldb.close();
+    if (err.code === 'SQLITE_BUSY' || err.code === 'SQLITE_LOCKED') {
+      const h = lockHolder(dbPath);
+      throw new Error(`SERVER_RUNNING: database đang được dùng bởi pid ${h.pid} (${h.label})`);
     }
-    throw new Error('LOCK_FAILED');
-  } finally {
-    fs.rmSync(tmp, { force: true });
+    throw err;
   }
+  heldLocks.add(ldb);
+  const tag = `${process.pid}:${label}`;
+  const tmp = `${lockPath(dbPath)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  fs.writeFileSync(tmp, tag, { mode: 0o600 });
+  fs.renameSync(tmp, lockPath(dbPath));
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    try {
+      if (fs.readFileSync(lockPath(dbPath), 'utf8') === tag) fs.rmSync(lockPath(dbPath), { force: true });
+    } catch (_) {
+      /* already gone */
+    }
+    try {
+      ldb.exec('COMMIT');
+    } catch (_) {
+      /* nothing to commit */
+    }
+    ldb.close();
+    heldLocks.delete(ldb);
+  };
 }
 function readTokenEpoch(dbPath) {
   const p = `${dbPath}.epoch`;
@@ -118,7 +111,15 @@ function readTokenEpoch(dbPath) {
 }
 function newTokenEpoch(dbPath) {
   const v = crypto.randomBytes(12).toString('hex');
-  fs.writeFileSync(`${dbPath}.epoch`, v, { mode: 0o600 });
+  const p = `${dbPath}.epoch`;
+  refuseOddFile(p);
+  const tmp = `${p}.${process.pid}.tmp`;
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  fs.writeSync(fd, v);
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);
+  fs.renameSync(tmp, p);
+  fsyncDir(path.dirname(p));
   return v;
 }
 
@@ -129,8 +130,15 @@ function writeServerLock(dbPath) {
   return release;
 }
 function serverRunning(dbPath) {
-  const h = lockHolder(dbPath);
-  return h ? h.pid : false;
+  try {
+    const release = acquireLock(dbPath, 'probe');
+    release();
+    return false;
+  } catch (err) {
+    if (!/SERVER_RUNNING/.test(err.message)) throw err;
+    const h = lockHolder(dbPath);
+    return h.pid > 0 ? h.pid : true;
+  }
 }
 
 function listBackups(dir) {
@@ -200,14 +208,26 @@ async function restoreDb(file, dbPath) {
     const fd = fs.openSync(tmp, 'r+');
     fs.fsyncSync(fd);
     fs.closeSync(fd);
+    fs.chmodSync(tmp, 0o600);
     verifyBackup(tmp);
+    // phone sessions / OTP challenges from the backup must not come back to life
+    const t = new Database(tmp);
+    try {
+      for (const table of ['phone_sessions', 'otp_challenges']) {
+        if (t.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) t.prepare(`DELETE FROM ${table}`).run();
+      }
+      t.pragma('wal_checkpoint(TRUNCATE)');
+    } finally {
+      t.close();
+    }
+    for (const ext of ['-wal', '-shm']) fs.rmSync(tmp + ext, { force: true });
+    // new token epoch first: if anything below fails, old tokens are dead anyway (safe side)
+    newTokenEpoch(dbPath);
     for (const ext of ['-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
     fs.renameSync(tmp, dbPath);
     fsyncDir(path.dirname(dbPath));
     try {
-      const out = { ...verifyBackup(dbPath), safety };
-      newTokenEpoch(dbPath);
-      return out;
+      return { ...verifyBackup(dbPath), safety };
     } catch (err) {
       if (safety) {
         const back = `${dbPath}.rollback-tmp`;
@@ -230,4 +250,4 @@ async function restoreDb(file, dbPath) {
 
 const backupDir = (dbPath) => process.env.BACKUP_DIR || path.join(path.dirname(dbPath), 'backups');
 
-module.exports = { readTokenEpoch, acquireLock, parseTrustProxy, verifyBackup, listBackups, backupDb, restoreDb, backupDir, writeServerLock, serverRunning, lockPath, REQUIRED_TABLES };
+module.exports = { readTokenEpoch, acquireLock, lockDbPath, parseTrustProxy, verifyBackup, listBackups, backupDb, restoreDb, backupDir, writeServerLock, serverRunning, lockPath, REQUIRED_TABLES };

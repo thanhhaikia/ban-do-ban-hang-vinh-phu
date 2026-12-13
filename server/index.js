@@ -89,18 +89,25 @@ app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // while a dispute is OPEN, nothing may change the order's status, payment or evidence until Admin decides
+// (second layer: every handler also checks after looking up the record)
 const DISPUTE_GUARDED = [
-  [/^\/api\/orders\/([^/]+)\/(status|confirm-transfer)$/, 'orders'],
-  [/^\/api\/errands\/([^/]+)\/(accept|cancel)$/, 'errands'],
-  [/^\/api\/shops\/me\/errands\/([^/]+)\/(status|quote|receipt)$/, 'errands']
+  [/^\/api\/orders\/([^/]+)\/(status|confirm-transfer)\/?$/i, 'orders'],
+  [/^\/api\/errands\/([^/]+)\/(accept|cancel)\/?$/i, 'errands'],
+  [/^\/api\/shops\/me\/errands\/([^/]+)\/(status|quote|receipt)\/?$/i, 'errands']
 ];
 app.use((req, res, next) => {
   if (req.method === 'GET') return next();
   for (const [re, table] of DISPUTE_GUARDED) {
     const m = req.path.match(re);
     if (!m) continue;
-    const key = decodeURIComponent(m[1]);
-    const rec = (loadDb()[table] || []).find((x) => x.id === key || x.orderCode === key || x.code === key);
+    let key = m[1];
+    try {
+      key = decodeURIComponent(key);
+    } catch (_) {
+      /* the handler will reject it */
+    }
+    key = key.trim().toUpperCase();
+    const rec = (loadDb()[table] || []).find((x) => [x.id, x.orderCode, x.code].some((v) => v && String(v).toUpperCase() === key));
     if (rec && rec.dispute && rec.dispute.status === 'OPEN') {
       return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
     }
@@ -152,6 +159,9 @@ function requireMemberShop(req, res, next) {
     (req.method === 'GET' && (reqPath === '/api/shops/me' || reqPath === '/api/auth/me')) ||
     (reqPath === '/api/shops/me' && ['PUT', 'PATCH'].includes(req.method) && req.body && req.body.password &&
       Object.keys(req.body).every((k) => k === 'password' || k === 'currentPassword'));
+  if (['suspended', 'rejected'].includes(shop.verificationStatus) && !(req.method === 'GET' && (reqPath === '/api/shops/me' || reqPath === '/api/auth/me'))) {
+    return res.status(403).json({ error: 'Cửa hàng đang bị tạm khóa/từ chối. Chỉ xem được hồ sơ; liên hệ Ban quản trị.', code: 'SHOP_SUSPENDED' });
+  }
   if (!isDevMode() && shop.mustChangePassword && !allowedWhileWeak) {
     return res.status(403).json({ error: `Mật khẩu hiện tại quá ngắn. Vui lòng đổi mật khẩu (tối thiểu ${SHOP_PASSWORD_MIN} ký tự) trong Hồ sơ cửa hàng trước khi tiếp tục.`, code: 'PASSWORD_CHANGE_REQUIRED' });
   }
@@ -2033,6 +2043,7 @@ app.get('/api/orders/:orderCode', orderLookupLimiter, (req, res) => {
 app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
+  if (order && order.dispute && order.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
   if (!order) {
     return res
       .status(404)
@@ -2109,6 +2120,7 @@ function handleUpdateOrderStatus(req, res) {
   const db = req.db;
   const shop = req.shop;
   const order = findOrderByCodeOrId(db, req.params.id);
+  if (order && order.dispute && order.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
 
   if (!order) {
     return res.status(404).json({ error: 'Không tìm thấy đơn hàng cần cập nhật.' });

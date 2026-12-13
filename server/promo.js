@@ -235,7 +235,7 @@ function publicLoyalty(shop) {
 
 // Spendable points: points earned on orders placed without an OTP-verified phone stay "pending"
 // (the phone owner never proved it) and are not spendable until reconciled.
-const isPendingEarn = (e) => e.type === 'EARN' && e.verified !== true;
+const isPendingEarn = (e) => (e.type === 'EARN' && e.verified !== true) || (e.type === 'REFUND_REVERSAL' && e.verified === false);
 function pointsBalance(db, shopId, phone) {
   return (db.pointsLedger || [])
     .filter((e) => e.shopId === shopId && e.customerPhone === phone && !isPendingEarn(e))

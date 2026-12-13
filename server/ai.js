@@ -387,7 +387,7 @@ function budgetState(db) {
   if (st.month !== m) Object.assign(st, { month: m, monthSpentNano: 0, monthAlerts: {} });
   st.reserved = st.reserved || {};
   const t = Date.now();
-  for (const [id, x] of Object.entries(st.expired || {})) if (t - x.at > 2 * 86400000) delete st.expired[id];
+  for (const [id, x] of Object.entries(st.expired || {})) if (t - x.at > 35 * 86400000) delete st.expired[id];
   for (const [id, r] of Object.entries(st.reserved)) {
     // a reservation left behind by a crash is charged in full (conservative), in the period it was made
     if (t - r.at > RESERVATION_TTL_MS) {
@@ -396,7 +396,7 @@ function budgetState(db) {
       st.expired = st.expired || {};
       st.expired[id] = { nano: r.nano, at: t, day: r.day, month: r.month, price: r.price };
       db.aiUsageLedger = Array.isArray(db.aiUsageLedger) ? db.aiUsageLedger : [];
-      db.aiUsageLedger.push({ id: `aiu_${t.toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: new Date(t).toISOString(), kind: 'expired', reservedNano: r.nano, costNano: r.nano, chargedNano: r.day === st.day ? r.nano : 0, status: 'EXPIRED_CHARGED' });
+      db.aiUsageLedger.push({ id: `aiu_${t.toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: new Date(t).toISOString(), kind: 'expired', reservationId: id, day: r.day, month: r.month, reservedNano: r.nano, costNano: r.nano, chargedNano: r.day === st.day ? r.nano : 0, status: 'EXPIRED_CHARGED' });
       delete st.reserved[id];
     }
   }
@@ -428,6 +428,10 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   const { charge = 'max', kind = 'chat' } = opts;
   let status = opts.status || 'OK';
   const st = budgetState(db);
+  // settle is idempotent: a reservation already settled is never charged or logged twice
+  if (!st.reserved[id] && !(st.expired || {})[id] && (db.aiUsageLedger || []).some((x) => x.reservationId === id && x.kind !== 'expired')) {
+    return { cost: 0, crossed: [] };
+  }
   const r = st.reserved[id];
   const max = r ? r.nano : 0;
   delete st.reserved[id];
@@ -472,6 +476,7 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
     reservedNano: max,
     costNano: cost,
     chargedNano: charged,
+    reservationId: id,
     status: String(status).slice(0, 30)
   });
   if (db.aiUsageLedger.length > 5000) db.aiUsageLedger.splice(0, db.aiUsageLedger.length - 5000);

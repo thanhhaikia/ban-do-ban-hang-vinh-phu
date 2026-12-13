@@ -48,6 +48,7 @@ function safeEqual(a, b) {
 // platform ceilings for requests whose phone is not OTP-verified (a shop cannot raise them)
 // env can only lower these limits, never raise them above the platform maximum
 const UNVERIFIED_CEILING = Math.min(1000000, Math.max(0, Number(process.env.ERRAND_UNVERIFIED_CEILING) || 1000000));
+const QUOTE_TTL_MS = 48 * 3600 * 1000;
 const UNVERIFIED_FEES_MAX = Math.min(100000, Math.max(0, Number(process.env.ERRAND_UNVERIFIED_FEES_MAX) || 100000));
 function errandSettings(shop) {
   const e = shop.errand || {};
@@ -615,7 +616,11 @@ module.exports = function registerV45Routes(app, deps) {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
     if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
     if (e.status !== 'QUOTED') return res.status(400).json({ error: 'Chỉ xác nhận được khi shop đã gửi báo giá.', code: 'ERRAND_NOT_QUOTED' });
+    if (e.quotedAt && Date.now() - Date.parse(e.quotedAt) > QUOTE_TTL_MS) {
+      return res.status(409).json({ error: 'Báo giá đã quá 48 giờ, vui lòng nhờ shop báo giá lại.', code: 'ERRAND_QUOTE_EXPIRED' });
+    }
     if (Number(req.body && req.body.quoteVersion) !== Number(e.quoteVersion)) {
       return res.status(409).json({ error: 'Báo giá vừa được shop cập nhật, vui lòng xem lại.', code: 'ERRAND_QUOTE_CHANGED' });
     }
@@ -641,6 +646,7 @@ module.exports = function registerV45Routes(app, deps) {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
     if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
     if (!['REQUESTED', 'QUOTED'].includes(e.status)) {
       return res.status(400).json({ error: 'Shop đã bắt đầu xử lý, vui lòng gọi shop để hủy.', code: 'ERRAND_CANNOT_CANCEL' });
     }
@@ -662,7 +668,15 @@ module.exports = function registerV45Routes(app, deps) {
 
   function shopErrand(req, res) {
     const e = (req.db.errands || []).find((x) => x.id === req.params.id && x.shopId === req.shop.id);
-    if (!e) res.status(404).json({ error: 'Không tìm thấy yêu cầu mua hộ.' });
+    if (!e) {
+      res.status(404).json({ error: 'Không tìm thấy yêu cầu mua hộ.' });
+      return null;
+    }
+    // an open dispute freezes every shop-side change of the request
+    if (req.method !== 'GET' && e.dispute && e.dispute.status === 'OPEN') {
+      res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
+      return null;
+    }
     return e;
   }
 
@@ -705,6 +719,8 @@ module.exports = function registerV45Routes(app, deps) {
       const exposureMax = Math.min(10000000, Number(process.env.ERRAND_SHOP_UNVERIFIED_OPEN_MAX) || 3000000);
       const openOthers = (db.errands || [])
         .filter((x) => x.shopId === e.shopId && x.id !== e.id && x.phoneVerified !== true && ['QUOTED', 'ACCEPTED', 'BUYING', 'DELIVERING'].includes(x.status))
+        // an expired quote no longer counts against the shop's exposure
+        .filter((x) => !(x.status === 'QUOTED' && x.quotedAt && Date.now() - Date.parse(x.quotedAt) > QUOTE_TTL_MS))
         .reduce((sum, x) => sum + (Number(totals(x).quotedTotal) || 0), 0);
       if (openOthers + quotedGoods + serviceFee + shippingFee > exposureMax) {
         return res.status(400).json({ error: `Tổng giá trị đơn mua hộ đang mở của khách chưa xác minh OTP vượt ${exposureMax.toLocaleString('vi-VN')}đ. Hoàn tất bớt đơn hoặc đề nghị khách xác minh OTP.`, code: 'ERRAND_SHOP_EXPOSURE' });
@@ -718,6 +734,7 @@ module.exports = function registerV45Routes(app, deps) {
     e.shippingFee = shippingFee;
     e.shopNote = clean(b.shopNote, 300);
     e.quoteVersion = (Number(e.quoteVersion) || 0) + 1;
+    e.quotedAt = new Date().toISOString();
     e.items.forEach((it) => {
       it.overMaxPrice = Boolean(it.available && it.maxPrice && it.quotedUnitPrice > it.maxPrice);
     });
@@ -775,6 +792,7 @@ module.exports = function registerV45Routes(app, deps) {
       });
     }
     let receiptImage = null;
+    let receiptHash = null;
     let target = e;
     let targetDb = db;
     // new amounts always come with a new photo: an old receipt image never backs different figures
@@ -792,6 +810,11 @@ module.exports = function registerV45Routes(app, deps) {
       }
       if (receiptJobs >= RECEIPT_MAX_CONCURRENT) {
         return res.status(503).json({ error: 'Máy chủ đang xử lý ảnh khác, vui lòng thử lại sau vài giây.', code: 'ERRAND_IMAGE_BUSY' });
+      }
+      receiptHash = crypto.createHash('sha256').update(raw).digest('hex');
+      // the same photo can back only one set of figures on one request
+      if ((db.errands || []).some((x) => (x.receiptHashes || []).includes(receiptHash))) {
+        return res.status(409).json({ error: 'Ảnh hóa đơn này đã được dùng rồi. Chụp ảnh hóa đơn mới.', code: 'ERRAND_RECEIPT_REUSED' });
       }
       receiptJobs++;
       try {
@@ -825,6 +848,7 @@ module.exports = function registerV45Routes(app, deps) {
     });
     target.receipt = { note: clean(b.note, 300), at: new Date().toISOString() };
     if (receiptImage) target.receiptImage = receiptImage;
+    if (receiptHash) target.receiptHashes = [...(target.receiptHashes || []), receiptHash];
     target.updatedAt = new Date().toISOString();
     saveDb(targetDb);
     flushBroadcasts();

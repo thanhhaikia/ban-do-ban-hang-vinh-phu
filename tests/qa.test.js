@@ -1563,10 +1563,10 @@ function assert(cond, msg) {
     fdb.close();
     let schemaErr = '';
     try { await ops.restoreDb(foreign, restoredPath); } catch (err) { schemaErr = err.message; }
-    fs.writeFileSync(ops.lockPath(restoredPath), String(process.pid));
+    const holdRestored = ops.acquireLock(restoredPath, 'qa-server');
     let lockErr = '';
     try { await ops.restoreDb(bkPath, restoredPath); } catch (err) { lockErr = err.message; }
-    fs.rmSync(ops.lockPath(restoredPath), { force: true });
+    holdRestored();
     const rs2 = await ops.restoreDb(bkPath, restoredPath);
     assert(/BACKUP_SCHEMA_MISMATCH/.test(schemaErr) && /SERVER_RUNNING/.test(lockErr) && rs2.safety && fs.existsSync(rs2.safety) && ops.serverRunning(store.DB_PATH) === process.pid, '141. Restore refuses a non-app database and a running server, and saves the current database before replacing it');
     for (const f of fs.readdirSync(path.dirname(restoredPath)).filter((x) => x.startsWith(path.basename(restoredPath)) || x.startsWith(path.basename(foreign)))) fs.rmSync(path.join(path.dirname(restoredPath), f), { force: true });
@@ -1698,8 +1698,8 @@ function assert(cond, msg) {
     }
     relStale();
     const released = !fs.existsSync(ops.lockPath(staleDb));
-    const leftovers = fs.readdirSync(path.dirname(tempSqlitePath)).filter((f) => f.startsWith('stale-' + process.pid + '.sqlite.lock'));
-    assert(tookOver && secondRefused && released && leftovers.length === 0, '149. A dead process\'s lock is taken over atomically, a live lock is never stolen, and no temp lock files are left behind');
+    const leftovers = fs.readdirSync(path.dirname(tempSqlitePath)).filter((f) => f.startsWith('stale-' + process.pid + '.sqlite.lock.') && !f.endsWith('.lock.sqlite'));
+    assert(tookOver && secondRefused && released && leftovers.length === 0, '149. A lock left by a dead process does not block (the OS lock died with it), a live lock is never stolen, and no temp lock files are left behind');
 
     const qRow = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === qOrd.data.order.orderCode);
     const noRef = await req('/api/admin/disputes/order/' + qRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: qRow.dispute.id, resolution: 'REFUNDED', refundAmount: 1000, paymentVerified: true, receivedAmount: 5000, note: 'Hoàn' }) });
@@ -1743,11 +1743,65 @@ function assert(cond, msg) {
     const uRes = await req('/api/admin/disputes/order/' + uRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: uRow.dispute.id, resolution: 'REFUNDED', refundAmount: uOrd.data.order.totalAmount, note: 'Hoàn toàn bộ' }) });
     assert(xQuote.data.code === 'ERRAND_SHOP_EXPOSURE' && uEarned > 0 && uRes.data.dispute && uRes.data.dispute.pointsReversed === uEarned, '154. A shop\'s total open exposure to unverified phones is capped; a refund also reverses pending (unverified) points');
 
+    // V4.6.6
+    const { spawn } = require('child_process');
+    const raceDb = path.join(path.dirname(tempSqlitePath), 'race-' + process.pid + '.sqlite');
+    const racer = () => new Promise((resolve) => {
+      const code = `const o=require(${JSON.stringify(path.join(__dirname, '..', 'server', 'ops.js'))});try{o.acquireLock(${JSON.stringify(raceDb)},'racer');console.log('OK');setTimeout(()=>process.exit(0),1500)}catch(e){console.log(/SERVER_RUNNING/.test(e.message)?'BUSY':'ERR '+e.message);process.exit(0)}`;
+      const c = spawn(process.execPath, ['-e', code]);
+      let out = '';
+      c.stdout.on('data', (d) => (out += d));
+      c.on('close', () => resolve(out.trim()));
+    });
+    const raceOut = await Promise.all([racer(), racer(), racer(), racer(), racer(), racer()]);
+    const afterRace = await racer();
+    for (const f of fs.readdirSync(path.dirname(raceDb)).filter((x) => x.startsWith(path.basename(raceDb)))) fs.rmSync(path.join(path.dirname(raceDb), f), { force: true });
+    assert(raceOut.filter((x) => x === 'OK').length === 1 && raceOut.filter((x) => x === 'BUSY').length === 5 && afterRace === 'OK', '155. Six processes racing for the database lock: exactly one wins; once it exits (lock freed by the OS) the next one gets it');
+
+    const lc = nErr.data.errand.code.toLowerCase();
+    const upStatus = await req('/API/SHOPS/ME/ERRANDS/' + nErr.data.errand.id + '/STATUS/', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) });
+    const lcCancel = await post('/api/errands/' + lc + '/cancel/', { reason: 'Hủy bằng mã chữ thường' }, { 'x-tracking-token': nErr.data.trackingToken });
+    const gOrd = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000089', 1);
+    const gCode = gOrd.data.order.orderCode;
+    await post('/api/orders/' + gCode + '/dispute', { type: 'PAYMENT', reason: 'Đã chuyển khoản mà chưa thấy xác nhận' }, { 'x-tracking-token': gOrd.data.trackingToken });
+    const gUpper = await req('/API/ORDERS/' + gCode.toLowerCase() + '/status/', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'CONFIRMED' }) });
+    const gTransfer = await post('/api/orders/' + gCode.toLowerCase() + '/confirm-transfer', {}, { 'x-tracking-token': gOrd.data.trackingToken });
+    assert([upStatus, lcCancel, gUpper, gTransfer].every((r) => r.data.code === 'DISPUTE_OPEN'), '156. The dispute freeze cannot be bypassed with upper-case paths, a trailing slash or a lower-case order code');
+
+    const gRow = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === gCode);
+    const gBefore = JSON.stringify(store.loadDb().orders.find((o) => o.orderCode === gCode));
+    const gBad = await req('/api/admin/disputes/order/' + gRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: gRow.dispute.id, resolution: 'REFUNDED', refundAmount: 999999999, paymentVerified: true, receivedAmount: 1000, paymentRef: 'FT-QA-9', note: 'Sai số tiền' }) });
+    const gAfter = JSON.stringify(store.loadDb().orders.find((o) => o.orderCode === gCode));
+    const gReuse = await req('/api/admin/disputes/order/' + gRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: gRow.dispute.id, resolution: 'REFUNDED', refundAmount: 1000, paymentVerified: true, receivedAmount: 1000, paymentRef: 'ft-qa-3', note: 'Dùng lại mã GD' }) });
+    assert(gBad.data.code === 'REFUND_AMOUNT_INVALID' && gBefore === gAfter && gReuse.data.code === 'PAYMENT_REF_USED', '157. A rejected refund changes nothing; one bank transaction reference cannot prove payment for two orders');
+
+    const yErr = await post('/api/errands', { ...errBase, customerPhone: '0911000090', items: [{ name: 'Nước mắm', quantity: 1 }] });
+    const yq = await req('/api/shops/me/errands/' + yErr.data.errand.id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 40000 }], shippingFee: 10000 }) });
+    await post('/api/errands/' + yErr.data.errand.code + '/accept', { quoteVersion: yq.data.errand.quoteVersion }, { 'x-tracking-token': yErr.data.trackingToken });
+    await req('/api/shops/me/errands/' + yErr.data.errand.id + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) });
+    const photo = 'data:image/png;base64,' + bigPng.toString('base64');
+    const y1 = await req('/api/shops/me/errands/' + yErr.data.errand.id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [38000], receiptImage: photo }) });
+    const y2 = await req('/api/shops/me/errands/' + yErr.data.errand.id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [40000], receiptImage: photo }) });
+    assert(y1.status === 200 && y2.data.code === 'ERRAND_RECEIPT_REUSED', '158. The same receipt photo cannot back different amounts (or another request)');
+
+    const zOrd = await mkOrder({}, '0911000092', 2);
+    await complete(zOrd.data.order.orderCode);
+    await post('/api/orders/' + zOrd.data.order.orderCode + '/dispute', { type: 'DAMAGED', reason: 'Hàng bể hết khi nhận' }, { 'x-tracking-token': zOrd.data.trackingToken });
+    const zRow = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === zOrd.data.order.orderCode);
+    await req('/api/admin/disputes/order/' + zRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: zRow.dispute.id, resolution: 'REFUNDED', refundAmount: zOrd.data.order.totalAmount, note: 'Hoàn toàn bộ' }) });
+    const promo = require('../server/promo');
+    const zAvail = promo.pointsBalance(store.loadDb(), v44Shop, '0911000092');
+    await req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'suspended', reason: 'QA V4.6.6' }) });
+    const susOrders = await req('/api/shops/me/orders', { headers: v44H });
+    const susMe = await req('/api/shops/me', { headers: v44H });
+    await req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'approved' }) });
+    assert(zAvail === 0 && susOrders.data.code === 'SHOP_SUSPENDED' && susMe.status === 200, '159. Reversing pending points never makes the spendable balance negative; a suspended shop only sees its profile (no customer order data)');
+
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
-    const EXPECTED_ASSERTS = 154;
+    const EXPECTED_ASSERTS = 159;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.6 — Sửa P0 của C và D ở v4.6.5
+- **Khóa database bằng khóa của hệ điều hành**: máy chủ và lệnh khôi phục giữ khóa file độc quyền của OS (SQLite `BEGIN EXCLUSIVE` trên `<db>.lock.sqlite`) suốt thời gian chạy. Tiến trình chết thì OS tự nhả khóa, không còn bước dọn khóa cũ nên hết race. Từ chối symlink/file lạ ở chỗ khóa. Kết nối giữ khóa được giữ tham chiếu để không bị thu gom bộ nhớ làm rơi khóa (lỗi này do test mới phát hiện). Test 6 tiến trình tranh khóa cùng lúc: đúng 1 tiến trình thắng.
+- **Khóa khiếu nại nằm trong từng handler**: đổi trạng thái đơn, xác nhận chuyển khoản, khách nhận/hủy đơn mua hộ, mọi thao tác của shop trên đơn mua hộ đều kiểm `DISPUTE_OPEN` sau khi tìm đúng bản ghi. Middleware chỉ là lớp phụ, đã không phân biệt hoa/thường và chấp nhận dấu `/` cuối.
+- **Hoàn tiền**: kiểm tra hết mới ghi; yêu cầu bị từ chối không làm đổi dữ liệu. Một mã giao dịch ngân hàng chỉ dùng cho một đơn (`PAYMENT_REF_USED`).
+- **Khôi phục**: epoch token mới được ghi nguyên tử (fsync) trước khi thay database; phiên OTP và mã OTP trong bản sao lưu bị xóa trước khi thay; file tạm chmod 600.
+- **Ảnh hóa đơn**: lưu SHA-256 ảnh; cùng một ảnh không dùng lại được cho số tiền khác hay đơn khác (`ERRAND_RECEIPT_REUSED`).
+- **Shop bị đình chỉ/từ chối**: chỉ xem được hồ sơ, không xem danh sách đơn (thông tin khách) hay thao tác gì khác.
+- **Điểm thưởng**: đảo điểm đang chờ không làm số điểm dùng được bị âm.
+- **Đi chợ hộ**: báo giá quá 48 giờ thì khách không chấp nhận được nữa (`ERRAND_QUOTE_EXPIRED`) và không còn tính vào trần của shop.
+- **AI**: quyết toán không bao giờ tính trùng (theo mã giữ trước); thông tin giữ trước hết hạn được giữ 35 ngày.
+- QA: 159/159 (thêm 155–159, cập nhật 141, 149).
+
 ## v4.6.5 — Sửa P0 của C và D ở v4.6.4
 - **Khóa database không còn race**: file khóa được ghi đủ `pid:label` dưới tên tạm rồi `link()` vào chỗ (không ai thấy khóa trống). Khóa của tiến trình chết được dời sang tên khác một cách nguyên tử, nếu hóa ra là khóa sống thì trả lại và từ chối. Máy chủ lấy khóa ngay khi nạp module, trước khi mở database.
 - **Epoch token theo database**: mỗi lần khôi phục tạo epoch ngẫu nhiên mới (`<db>.epoch`), mọi token (shop, Admin) từ trước khi khôi phục mất hiệu lực.
