@@ -322,6 +322,8 @@
         </div>
         <p style="font-size:13px;color:#475569;margin:0 0 10px;">Shop nhập giao dịch trên sao kê khi xác nhận đã thu tiền đơn VietQR / chuyển khoản. Đối chiếu từng giao dịch: đúng thì xác nhận, không có thì từ chối (đơn không đủ tiền sẽ về "chưa thanh toán").</p>
         <div id="declaredPayments"></div>
+        <h3 style="font-size:15px;margin:16px 0 6px;">Tiền còn phải hoàn (chuyển thừa, đơn đã hủy / đã hoàn)</h3>
+        <div id="refundablePayments"></div>
       </div>
 
       <div class="panel">
@@ -716,6 +718,39 @@
       } catch (err) {
         box.textContent = err.message;
       }
+      loadRefundable();
+    }
+
+    async function loadRefundable() {
+      const box = document.getElementById('refundablePayments');
+      try {
+        const { refundable } = await adminFetch('/api/admin/payments/refundable');
+        box.innerHTML = refundable.length
+          ? `<table class="table" style="width:100%;font-size:13px;"><thead><tr><th>Đơn</th><th>Shop</th><th>Đã nhận / đã hoàn</th><th>Hoàn</th></tr></thead><tbody>${refundable
+              .map((r) => `<tr><td>${r.kind === 'errand' ? 'Mua hộ' : 'Đơn'} #${escA(r.code)}<br><small>${escA(r.status)} · ${escA(r.paymentStatus)}</small></td><td>${escA(r.shopName)}</td><td>${vnd(r.received)} / ${vnd(r.refunded)}<br><small>giá trị đơn ${vnd(r.orderValue)}</small></td><td>${r.overpayLeft > 0 ? `<button class="btn btn-sm" data-rfx="${r.kind}|${escA(r.id)}|OVERPAY|${r.overpayLeft}">Hoàn tiền thừa ${vnd(r.overpayLeft)}</button> ` : ''}${r.goodsAllowed ? `<button class="btn btn-sm" data-rfx="${r.kind}|${escA(r.id)}|GOODS|${r.left}">Hoàn tiền hàng (tối đa ${vnd(r.left)})</button>` : ''}</td></tr>`)
+              .join('')}</tbody></table>`
+          : '<div style="font-size:13px;color:#64748b;">Không có khoản nào cần hoàn.</div>';
+        box.querySelectorAll('[data-rfx]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            const [kind, id, refundType, max] = b.dataset.rfx.split('|');
+            const amount = prompt(`${refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : 'Hoàn tiền hàng'}: số tiền (tối đa ${vnd(Number(max))}):`, max);
+            if (!amount) return;
+            const note = prompt('Lý do hoàn tiền (khách và shop sẽ thấy):', refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : '');
+            if (!note) return;
+            // one key per click: a retry or double click cannot record the refund twice
+            const idempotencyKey = `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+            box.querySelectorAll('[data-rfx]').forEach((x) => (x.disabled = true));
+            try {
+              await adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/refund`, { method: 'POST', body: JSON.stringify({ amount: amount.trim(), refundType, note, idempotencyKey }) });
+            } catch (err) {
+              alert(err.message);
+            }
+            loadRefundable();
+          })
+        );
+      } catch (err) {
+        box.textContent = err.message;
+      }
     }
 
     async function loadDisputes() {
@@ -727,26 +762,10 @@
               .map((d) => `<tr><td>${d.kind === 'errand' ? 'Mua hộ' : 'Đơn'} #${escA(d.code)}<br><small>${escA(d.status)} · ${escA(d.paymentStatus || '')}${d.customerConfirmedAt ? ' · khách đã nhận' : ''}</small></td><td>${escA(d.shopName)}</td><td>${vnd(d.totalAmount)}</td><td><b>${escA(d.dispute.type)}</b> ${escA(d.dispute.reason)}<br><small>${new Date(d.dispute.openedAt).toLocaleString('vi-VN')}</small></td><td>${
                 d.dispute.status === 'OPEN'
                   ? `<button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|REFUNDED">Hoàn tiền</button> <button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|RESOLVED">Đã giải quyết</button> <button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|REJECTED">Từ chối</button>${d.paymentMethod !== 'CASH_COD' ? ` <button class="btn btn-sm" data-bank="${d.kind}|${d.id}">+ Chuyển khoản trên sao kê</button>` : ''}<br><small>Đã đối soát: ${vnd(d.receivedTotal || 0)}</small>`
-                  : `${escA(d.dispute.resolution)}${d.dispute.refundAmount ? ' ' + vnd(d.dispute.refundAmount) : ''}<br><small>${escA(d.dispute.note)}</small>${d.receivedTotal > d.refundedAmount ? `<br><button class="btn btn-sm" data-rf="${d.kind}|${d.id}|${d.receivedTotal - d.refundedAmount}">Hoàn phần còn lại (${vnd(d.receivedTotal - d.refundedAmount)})</button>` : ''}`
+                  : `${escA(d.dispute.resolution)}${d.dispute.refundAmount ? ' ' + vnd(d.dispute.refundAmount) : ''}<br><small>${escA(d.dispute.note)}</small>`
               }</td></tr>`)
               .join('')}</tbody></table>`
           : '<div style="font-size:13px;color:#64748b;">Chưa có khiếu nại nào.</div>';
-        box.querySelectorAll('[data-rf]').forEach((b) =>
-          b.addEventListener('click', async () => {
-            const [kind, id, left] = b.dataset.rf.split('|');
-            const amount = prompt(`Số tiền hoàn (tối đa ${vnd(Number(left))}):`, left);
-            if (!amount) return;
-            const refundType = confirm('Đây là tiền khách chuyển THỪA (không phải hoàn tiền hàng)?') ? 'OVERPAY' : 'GOODS';
-            const note = prompt('Lý do hoàn tiền (khách và shop sẽ thấy):', refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : '');
-            if (!note) return;
-            try {
-              await adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/refund`, { method: 'POST', body: JSON.stringify({ amount: amount.trim(), refundType, note }) });
-              loadDisputes();
-            } catch (err) {
-              alert(err.message);
-            }
-          })
-        );
         box.querySelectorAll('[data-bank]').forEach((b) =>
           b.addEventListener('click', async () => {
             const [kind, id] = b.dataset.bank.split('|');

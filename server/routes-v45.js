@@ -846,6 +846,9 @@ module.exports = function registerV45Routes(app, deps) {
       if (!liveShop || liveShop.active === false || ['suspended', 'rejected'].includes(liveShop.verificationStatus)) {
         return res.status(403).json({ error: 'Cửa hàng đang bị tạm khóa, không thể cập nhật đơn.', code: 'SHOP_SUSPENDED' });
       }
+      if (target.paymentStatus === 'REFUNDED') {
+        return res.status(409).json({ error: 'Đơn vừa được hoàn tiền toàn bộ: không ghi hóa đơn nữa.', code: 'ORDER_REFUNDED' });
+      }
       if (target.dispute && target.dispute.status === 'OPEN') {
         return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
       }

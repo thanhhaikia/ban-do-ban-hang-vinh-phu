@@ -13,7 +13,7 @@ const isCashMethod = (rec) => rec.paymentMethod === 'CASH_COD';
 // receipt status: DECLARED (shop, from its own statement) → VERIFIED by Admin, or REJECTED (ignored, ref released)
 const live = (x) => x.status !== 'REJECTED';
 // only an explicit Admin record counts as verified; a receipt with a missing/odd `by` or status is just a declaration
-const adminOk = (x) => live(x) && ((x.status === 'VERIFIED' && (x.by === 'admin' || Boolean(x.verifiedBy))) || (x.status === undefined && x.by === 'admin'));
+const adminOk = (x) => live(x) && ((x.status === 'VERIFIED' && (x.by === 'admin' || x.verifiedBy === 'admin')) || (x.status === undefined && x.by === 'admin'));
 // plain decimal đồng only: no booleans, arrays, hex, exponents or fractions
 const parseAmount = (v) => (typeof v === 'number' ? (Number.isSafeInteger(v) ? v : NaN) : typeof v === 'string' && /^\d{1,12}$/.test(v.trim()) ? Number(v.trim()) : NaN);
 const posAmount = (x) => (Number.isSafeInteger(x.amount) && x.amount > 0 ? x.amount : 0);

@@ -533,8 +533,10 @@ function computeOrderFingerprint({
 
 function sanitizeOrderForTracking(order) {
   const { trackingToken, idempotencyKey, idempotencyFingerprint, ...safe } = require('./utils/recon').stripRecon(order);
+  // the QR / full account is only shown while the customer still has to pay
+  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED'].includes(order.paymentStatus) && order.status !== 'CANCELLED';
   const safeShop =
-    safe.shop && (!order.vietqrUnlocked || order.paymentStatus === 'REFUNDED' || order.status === 'CANCELLED')
+    safe.shop && !payable
       ? {
           ...safe.shop,
           bankAccountNo: maskBankAccount(safe.shop.bankAccountNo)
@@ -544,7 +546,7 @@ function sanitizeOrderForTracking(order) {
   return {
     ...safe,
     shop: safeShop,
-    vietqr: order.vietqrUnlocked && order.paymentStatus !== 'REFUNDED' ? order.vietqr : null
+    vietqr: payable ? order.vietqr : null
   };
 }
 

@@ -400,7 +400,8 @@ function assert(cond, msg) {
     assert(
       bankApprove.status === 200 &&
         bankApprove.data.bankAccountNo === '999988887777' &&
-        oldOrderAfterApprove.data.vietqr.accountNo === origAcc,
+        oldOrderAfterApprove.status === 200 &&
+        require('../server/store').loadDb().orders.find((x) => x.orderCode === qrOrd.data.order.orderCode).vietqr.accountNo === origAcc,
       '20. Admin approves bank change for new orders while old order VietQR snapshot stays immutable'
     );
 
@@ -1976,12 +1977,14 @@ function assert(cond, msg) {
       const goods3 = await req('/api/admin/disputes/order/' + id3, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: row3.dispute.id, resolution: 'REFUNDED', refundAmount: t3, note: 'Hoàn tiền hàng' }) });
       const o3a = JSON.parse(JSON.stringify(store.loadDb().orders.find((x) => x.id === id3)));
       const rfUrl = '/api/admin/payments/order/' + id3 + '/refund';
-      const rfNoNote = await post(rfUrl, { amount: 30000 }, admH);
-      const rfBad = await post(rfUrl, { amount: '3e4', note: 'Hoàn tiền thừa' }, admH);
-      const rfOver = await post(rfUrl, { amount: 40000, note: 'Hoàn tiền thừa' }, admH);
-      const rfOk = await post(rfUrl, { amount: '30000', note: 'Hoàn tiền thừa' }, admH);
-      const rfMore = await post(rfUrl, { amount: 1, note: 'Hoàn tiền thừa' }, admH);
-      const ent0 = promo.entitledPoints({ status: 'COMPLETED', paymentStatus: 'REFUNDED', totalAmount: 100000, pointsToEarn: 10, refunds: [{ amount: 100000, goodsAmount: 100000, overpayAmount: 0 }] });
+      const rfK = (k) => ({ refundType: 'OVERPAY', idempotencyKey: 'test167-' + k });
+      const rfNoNote = await post(rfUrl, { amount: 30000, ...rfK('a') }, admH);
+      const rfBad = await post(rfUrl, { amount: '3e4', note: 'Hoàn tiền thừa', ...rfK('b') }, admH);
+      const rfOver = await post(rfUrl, { amount: 40000, note: 'Hoàn tiền thừa', ...rfK('c') }, admH);
+      const rfOk = await post(rfUrl, { amount: '30000', note: 'Hoàn tiền thừa', ...rfK('d') }, admH);
+      const rfReplay = await post(rfUrl, { amount: '30000', note: 'Hoàn tiền thừa', ...rfK('d') }, admH);
+      const rfMore = await post(rfUrl, { amount: 1, note: 'Hoàn tiền thừa', ...rfK('e') }, admH);
+      const ent0 = promo.entitledPoints({ status: 'COMPLETED', paymentStatus: 'REFUNDED', totalAmount: 100000, pointsToEarn: 10, refunds: [{ amount: 50000, goodsAmount: 50000, overpayAmount: 0 }] });
       const ent1 = promo.entitledPoints({ status: 'COMPLETED', paymentStatus: 'PAID', totalAmount: 100000, pointsToEarn: 10, refunds: [{ amount: 50000, goodsAmount: 0, overpayAmount: 50000 }] });
       const edb = store.loadDb();
       edb.errands.push({ ...JSON.parse(JSON.stringify(srcE)), id: 'err_t167', code: 'MH-T167', status: 'BUYING', paymentStatus: 'REFUNDED', dispute: null });
@@ -1991,21 +1994,52 @@ function assert(cond, msg) {
       const view2 = await req('/api/orders/' + code, { headers: tokH });
       const acct = (store.loadDb().shops.find((x) => x.id === v44Shop) || {}).bankAccountNo;
       const shown = ((view2.data.order || view2.data).shop || {}).bankAccountNo;
-      const stampless = recon.receivedTotal({ bankReceipts: [{ ref: 'V1', amount: 100, status: 'VERIFIED' }, { ref: 'V2', amount: 50, status: 'VERIFIED', by: 'shop', verifiedBy: 'admin' }] }, 1000);
+      const stampless = recon.receivedTotal({ bankReceipts: [{ ref: 'V1', amount: 100, status: 'VERIFIED' }, { ref: 'V2', amount: 50, status: 'VERIFIED', by: 'shop', verifiedBy: 'admin' }, { ref: 'V3', amount: 7, status: 'VERIFIED', by: 'shop', verifiedBy: 'x' }] }, 1000);
       assert(
         looseRefund.data.code === 'REFUND_AMOUNT_INVALID' && goods3.status === 200 && o3a.paymentStatus === 'REFUNDED' && o3a.refunds[0].goodsAmount === t3 && o3a.refunds[0].overpayAmount === 0 &&
           rfNoNote.data.code === 'REFUND_NOTE_REQUIRED' && rfBad.data.code === 'REFUND_AMOUNT_INVALID' && rfOver.data.code === 'REFUND_AMOUNT_INVALID' &&
-          rfOk.status === 201 && rfOk.data.refund.overpayAmount === 30000 && rfOk.data.refundedAmount === t3 + 30000 && rfMore.data.code === 'REFUND_AMOUNT_INVALID' &&
+          rfOk.status === 201 && rfOk.data.refund.overpayAmount === 30000 && rfOk.data.refundedAmount === t3 + 30000 && rfMore.data.code === 'REFUND_AMOUNT_INVALID' && rfReplay.status === 200 && rfReplay.data.idempotent === true && rfReplay.data.refundedAmount === t3 + 30000 &&
           ent0 === 0 && ent1 === 10 && eQuote.data.code === 'ORDER_REFUNDED' && eRcpt.data.code === 'ORDER_REFUNDED' &&
           (!acct || (shown && shown !== acct)) && stampless === 50,
         '167. Admin refunds outside a dispute (overpayment after the dispute closed; note + strict integer amount; capped by the overpayment); refund rows split goods / overpayment and points follow the goods part; refunded errands cannot be re-quoted or re-receipted; closed orders mask the bank account; VERIFIED needs an Admin stamp'
+      );
+      // 168: QR only while payable; refunded orders cannot be confirmed received; COD refunds ignore bank receipts; refund type is explicit, GOODS only on closed records
+      const o4 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000095', 1);
+      const c4 = o4.data.order.orderCode;
+      const tok4 = { 'x-tracking-token': o4.data.trackingToken };
+      const qrOpen = (await req('/api/orders/' + c4, { headers: tok4 })).data;
+      await req('/api/orders/' + c4 + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID', receivedAmount: o4.data.order.totalAmount, paymentRef: 'FT168A' }) });
+      const qrPaid = (await req('/api/orders/' + c4, { headers: tok4 })).data;
+      await post('/api/admin/payments/order/' + o4.data.order.id + '/bank-receipts', { amount: o4.data.order.totalAmount, paymentRef: 'FT168A' }, admH);
+      const noType = await post('/api/admin/payments/order/' + o4.data.order.id + '/refund', { amount: 1000, note: 'Hoàn tiền hàng', idempotencyKey: 'test168-a' }, admH);
+      const goodsActive = await post('/api/admin/payments/order/' + o4.data.order.id + '/refund', { amount: 1000, refundType: 'GOODS', note: 'Hoàn tiền hàng', idempotencyKey: 'test168-b' }, admH);
+      const noKey = await post('/api/admin/payments/order/' + o4.data.order.id + '/refund', { amount: 1000, refundType: 'OVERPAY', note: 'Hoàn tiền thừa' }, admH);
+      const o5 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000094', 1);
+      await req('/api/orders/' + o5.data.order.orderCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'CANCELLED', note: 'Hết hàng' }) });
+      const qrCancelled = (await req('/api/orders/' + o5.data.order.orderCode, { headers: { 'x-tracking-token': o5.data.trackingToken } })).data;
+      const pick = (d) => (d.order || d).vietqr;
+      const recvRefunded = await post('/api/orders/' + code + '/confirm-received', {}, tokH);
+      const o6 = await mkOrder({}, '0911000093', 1);
+      const c6 = o6.data.order.orderCode;
+      await setStatus(c6, 'CONFIRMED');
+      await setStatus(c6, 'SHIPPING');
+      await setStatus(c6, 'COMPLETED');
+      await post('/api/orders/' + c6 + '/dispute', { type: 'DAMAGED', reason: 'Bia móp hết cả thùng' }, { 'x-tracking-token': o6.data.trackingToken });
+      const row6 = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === c6);
+      const codRefund = await req('/api/admin/disputes/order/' + row6.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: row6.dispute.id, resolution: 'REFUNDED', refundAmount: o6.data.order.totalAmount + 50000, receivedAmount: 50000, paymentRef: 'FT168COD', note: 'Hoàn' }) });
+      const refundable = (await req('/api/admin/payments/refundable', { headers: admH })).data.refundable;
+      assert(
+        pick(qrOpen) && pick(qrPaid) === null && pick(qrCancelled) === null &&
+          noType.data.code === 'REFUND_TYPE_REQUIRED' && goodsActive.data.code === 'REFUND_GOODS_NEEDS_DISPUTE' && noKey.data.code === 'IDEMPOTENCY_KEY_REQUIRED' &&
+          recvRefunded.data.code === 'ORDER_REFUNDED' && codRefund.data.code === 'REFUND_AMOUNT_INVALID' && Array.isArray(refundable) && !refundable.some((r) => r.id === id3),
+        '168. VietQR only while the order is payable (hidden once PAID / cancelled); refunded orders cannot be confirmed received; a COD refund cannot add a bank receipt on top of the cash; out-of-dispute refunds need an explicit type, an idempotency key, and GOODS only on closed records; refundable list'
       );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 167;
+    const EXPECTED_ASSERTS = 168;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

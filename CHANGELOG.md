@@ -2,6 +2,17 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.13 — Khóa QR khi không còn phải trả, hoàn tiền chống gửi trùng, danh sách tiền cần hoàn (P0/P1 của C và D ở v4.6.12)
+- **VietQR / số tài khoản** chỉ hiện khi khách còn phải trả: ẩn khi PAID, REFUNDED hoặc CANCELLED.
+- **Đi chợ hộ**: sau khi xử lý ảnh hóa đơn, kiểm tra lại REFUNDED trước khi ghi.
+- **Khách bấm "đã nhận hàng"** trên đơn REFUNDED: báo `ORDER_REFUNDED` trước mọi lỗi khác.
+- **Hoàn tiền COD đã thu**: không cộng thêm giao dịch ngân hàng vào hạn mức hoàn.
+- **Điểm**: đơn REFUNDED luôn 0 điểm.
+- **Hoàn tiền ngoài khiếu nại** (`/api/admin/payments/:kind/:id/refund`): bắt buộc `idempotencyKey` (gửi lại cùng mã trả về kết quả cũ, không ghi lần hai) và `refundType` rõ ràng (OVERPAY/GOODS). GOODS chỉ dùng cho đơn đã hủy, đã hoàn tiền hoặc hết lượt khiếu nại.
+- **/admin**: mục mới "Tiền còn phải hoàn" (`GET /api/admin/payments/refundable`) có nút riêng cho từng loại hoàn; nút bị khóa trong lúc gửi; bấm Hủy thì không hoàn.
+- `verifiedBy` phải đúng là `'admin'`; đơn giá trị 0 không tự chuyển REFUNDED; tìm đơn ưu tiên khớp đúng id.
+- QA: 168/168.
+
 ## v4.6.12 — Hoàn tiền ngoài khiếu nại, tách tiền hàng / tiền chuyển thừa, khóa Đi chợ hộ đã hoàn tiền (P0/P1 của C và D ở v4.6.11)
 - **Hoàn tiền ngoài khiếu nại**: `POST /api/admin/payments/:kind/:id/refund` (bắt buộc ghi lý do, số tiền nguyên). Mặc định hoàn tiền chuyển thừa (OVERPAY), không vượt phần thừa còn lại. Dùng được cả khi đơn đã hủy, đã hoàn tiền hoặc hết lượt khiếu nại. Trong /admin, khiếu nại đã đóng có nút "Hoàn phần còn lại".
 - **Tách tiền hàng / tiền chuyển thừa**: mỗi lần hoàn ghi `goodsAmount` và `overpayAmount`. Hoàn qua khiếu nại tính vào tiền hàng trước. Điểm thưởng chỉ giảm theo phần tiền hàng. Hoàn hết tiền hàng thì đơn chuyển REFUNDED.

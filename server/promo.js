@@ -442,7 +442,8 @@ function releasePromotions(db, order) {
 // reduce them in proportion, refunding an overpayment does not
 function entitledPoints(order) {
   const total = Number(order.totalAmount) || 0;
-  if (order.status !== 'COMPLETED' || !['PAID', 'REFUNDED'].includes(order.paymentStatus) || total <= 0) return 0;
+  // REFUNDED = everything (received or goods) went back: no points
+  if (order.status !== 'COMPLETED' || order.paymentStatus !== 'PAID' || total <= 0) return 0;
   // each refund row records its goods part (older rows without it count fully as goods)
   const goodsRefunded = (order.refunds || []).reduce((s, r) => s + (Number.isSafeInteger(r.goodsAmount) ? r.goodsAmount : Number(r.amount) || 0), 0);
   return Math.floor(((Number(order.pointsToEarn) || 0) * Math.max(0, total - goodsRefunded)) / total);

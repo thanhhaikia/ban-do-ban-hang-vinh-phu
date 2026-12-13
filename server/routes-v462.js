@@ -52,7 +52,7 @@ module.exports = function registerV462Routes(app, deps) {
     rec.refunds = [...refundRows(rec), row];
     rec.refundedAmount = (Number(rec.refundedAmount) || 0) + refund;
     // everything received went back, or all goods were refunded: the payment is closed (no PAID, no completion, no points)
-    if (refund === remaining || goodsRefundedOf(rec) >= orderValue) {
+    if (refund === remaining || (orderValue > 0 && goodsRefundedOf(rec) >= orderValue)) {
       if (rec.paymentStatus !== 'REFUNDED') rec.refundedFullyAt = row.at;
       rec.paymentStatus = 'REFUNDED';
     }
@@ -107,6 +107,7 @@ module.exports = function registerV462Routes(app, deps) {
     app.post(`${base}/confirm-received`, limiter, (req, res) => {
       const { db, rec } = customerRecord(req, res, kind);
       if (!rec) return;
+      if (rec.paymentStatus === 'REFUNDED') return res.status(409).json({ error: 'Đơn đã hoàn tiền toàn bộ.', code: 'ORDER_REFUNDED' });
       if (!kinds[kind].canConfirm(rec)) return res.status(400).json({ error: 'Chỉ xác nhận khi shop đang giao hoặc đã giao.', code: 'INVALID_STATE' });
       if (rec.dispute && rec.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại; Admin sẽ xác nhận kết quả.', code: 'DISPUTE_OPEN' });
       if (!rec.customerConfirmedAt) {
@@ -204,7 +205,8 @@ module.exports = function registerV462Routes(app, deps) {
       let receipt = null;
       let receiptConfirm = false;
       // a new bank receipt is required when nothing is reconciled yet, optional (extra transfer) otherwise
-      if (needsRecon(rec) || (b.paymentRef !== undefined && b.paymentRef !== null && b.paymentRef !== '')) {
+      // cash COD already counts the full value once collected: a bank receipt never adds to it
+      if (!(isCash(rec) && paidLike(rec)) && (needsRecon(rec) || (b.paymentRef !== undefined && b.paymentRef !== null && b.paymentRef !== ''))) {
         const chk = recon.checkReceipt(db, rec, orderValue, b.receivedAmount, b.paymentRef);
         if (chk.error) return res.status(chk.status).json(chk.error);
         receipt = chk.receipt;
@@ -239,7 +241,8 @@ module.exports = function registerV462Routes(app, deps) {
   const findPayRec = (db, kindRaw, id) => {
     const kind = kindRaw === 'errand' ? 'errand' : kindRaw === 'order' ? 'order' : null;
     if (!kind) return {};
-    const rec = (kind === 'order' ? db.orders || [] : db.errands || []).find((r) => r.id === id || kinds[kind].code(r) === id);
+    const list = kind === 'order' ? db.orders || [] : db.errands || [];
+    const rec = list.find((r) => r.id === id) || list.find((r) => kinds[kind].code(r) === id);
     return { kind, rec };
   };
 
@@ -313,6 +316,27 @@ module.exports = function registerV462Routes(app, deps) {
     res.status(201).json({ receivedTotal: recon.receivedTotal(rec, orderValue), orderValue, receipts: rec.bankReceipts.length });
   });
 
+  // records with money still to give back and no open dispute (overpayment, cancelled / refunded orders)
+  app.get('/api/admin/payments/refundable', requireAdmin, (req, res) => {
+    const db = req.db;
+    const shopName = (id) => ((db.shops || []).find((s) => s.id === id) || {}).shopName || '';
+    const rows = [];
+    for (const [kind, list] of [['order', db.orders || []], ['errand', db.errands || []]]) {
+      for (const r of list) {
+        if (r.dispute && r.dispute.status === 'OPEN') continue;
+        const orderValue = kinds[kind].paidTotal(r);
+        const received = receivedOf(r, orderValue);
+        const left = received - (Number(r.refundedAmount) || 0);
+        if (left <= 0) continue;
+        const overLeft = Math.max(0, received - orderValue - Math.max(0, (Number(r.refundedAmount) || 0) - goodsRefundedOf(r)));
+        const closed = ['CANCELLED', 'REJECTED'].includes(r.status) || r.paymentStatus === 'REFUNDED' || (r.disputeHistory || []).length + (r.dispute ? 1 : 0) >= MAX_DISPUTES;
+        if (!overLeft && !closed) continue;
+        rows.push({ kind, id: r.id, code: kinds[kind].code(r), shopName: shopName(r.shopId), status: r.status, paymentStatus: r.paymentStatus, orderValue, received, refunded: Number(r.refundedAmount) || 0, overpayLeft: overLeft, goodsAllowed: closed, left });
+      }
+    }
+    res.json({ refundable: rows.slice(0, 200) });
+  });
+
   // refund outside a dispute (e.g. an overpayment left after the dispute limit, or on a cancelled / refunded record)
   app.post('/api/admin/payments/:kind/:id/refund', requireAdmin, (req, res) => {
     const db = req.db;
@@ -322,15 +346,24 @@ module.exports = function registerV462Routes(app, deps) {
     const b = req.body || {};
     const note = clean(b.note, 300);
     if (note.length < 5) return res.status(400).json({ error: 'Ghi lý do hoàn tiền (từ 5 ký tự).', code: 'REFUND_NOTE_REQUIRED' });
+    const idem = String(b.idempotencyKey || '');
+    if (!/^[A-Za-z0-9_-]{8,80}$/.test(idem)) return res.status(400).json({ error: 'Thiếu mã chống gửi trùng (idempotencyKey).', code: 'IDEMPOTENCY_KEY_REQUIRED' });
+    const prev = refundRows(rec).find((r) => r.idempotencyKey === idem);
+    if (prev) return res.json({ refund: { id: prev.id, amount: prev.amount, goodsAmount: prev.goodsAmount, overpayAmount: prev.overpayAmount }, refundedAmount: rec.refundedAmount, paymentStatus: rec.paymentStatus, idempotent: true });
+    const type = b.refundType === 'GOODS' ? 'GOODS' : b.refundType === 'OVERPAY' ? 'OVERPAY' : null;
+    if (!type) return res.status(400).json({ error: 'Chọn loại hoàn: OVERPAY (tiền chuyển thừa) hoặc GOODS (tiền hàng).', code: 'REFUND_TYPE_REQUIRED' });
+    // refunding goods outside a dispute only for closed records (cancelled, already refunded, or out of disputes)
+    const closed = ['CANCELLED', 'REJECTED'].includes(rec.status) || rec.paymentStatus === 'REFUNDED' || (rec.disputeHistory || []).length + (rec.dispute ? 1 : 0) >= MAX_DISPUTES;
+    if (type === 'GOODS' && !closed) return res.status(400).json({ error: 'Hoàn tiền hàng của đơn đang hoạt động: xử lý qua khiếu nại của khách.', code: 'REFUND_GOODS_NEEDS_DISPUTE' });
     const orderValue = kinds[kind].paidTotal(rec);
     const received = receivedOf(rec, orderValue);
     if (received <= 0) return res.status(400).json({ error: 'Chưa có khoản tiền nào được Admin đối soát cho đơn này.', code: 'REFUND_PAYMENT_UNVERIFIED' });
     const refund = recon.parseAmount(b.amount);
     const remaining = received - (Number(rec.refundedAmount) || 0);
-    const type = b.refundType === 'GOODS' ? 'GOODS' : 'OVERPAY';
     const split = Number.isSafeInteger(refund) && refund > 0 && refund <= remaining ? refundSplit(rec, orderValue, received, refund, type) : { error: remaining };
     if (split.error !== undefined) return res.status(400).json({ error: `Số tiền hoàn phải là số nguyên từ 1đ đến ${Math.max(0, split.error).toLocaleString('vi-VN')}đ.`, code: 'REFUND_AMOUNT_INVALID' });
     const { row, reversed } = writeRefund(db, kind, rec, orderValue, received, refund, split, { note });
+    row.idempotencyKey = idem;
     const code = kinds[kind].code(rec);
     const msg = `Admin hoàn ${refund.toLocaleString('vi-VN')}đ${type === 'OVERPAY' ? ' (tiền chuyển thừa)' : ''}: ${note}`;
     const c1 = notify(db, kind, rec, 'CUSTOMER', 'REFUND_ISSUED', `Đơn #${code}: đã hoàn tiền`, msg);
