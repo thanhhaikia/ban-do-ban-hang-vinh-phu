@@ -318,6 +318,14 @@
 
       <div class="panel">
         <div class="panel-header">
+          <h2>🏦 Đối soát chuyển khoản shop khai</h2>
+        </div>
+        <p style="font-size:13px;color:#475569;margin:0 0 10px;">Shop nhập giao dịch trên sao kê khi xác nhận đã thu tiền đơn VietQR / chuyển khoản. Đối chiếu từng giao dịch: đúng thì xác nhận, không có thì từ chối (đơn không đủ tiền sẽ về "chưa thanh toán").</p>
+        <div id="declaredPayments"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
           <h2>💾 Sao lưu dữ liệu</h2>
         </div>
         <p style="font-size:13px;color:#475569;margin:0 0 10px;">Máy chủ tự sao lưu mỗi 24 giờ (giữ 14 bản, kiểm tra toàn vẹn sau mỗi lần). Khôi phục: dừng máy chủ rồi chạy <code>npm run restore -- &lt;tên file&gt;</code> (máy chủ đang chạy thì lệnh từ chối; bản hiện tại được lưu lại trước khi thay). Nên chép thư mục sao lưu sang máy khác định kỳ.</p>
@@ -547,6 +555,7 @@
       loadAiConfig();
       loadSmsConfig();
       loadDisputes();
+      loadDeclaredPayments();
       loadBackups();
       loadAdminData().catch((err) => {
         adminToken = '';
@@ -668,6 +677,47 @@
     }
     const vnd = (n) => Number(n || 0).toLocaleString('vi-VN') + 'đ';
     const escA = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    async function loadDeclaredPayments() {
+      const box = document.getElementById('declaredPayments');
+      try {
+        const { payments } = await adminFetch('/api/admin/payments/declared');
+        box.innerHTML = payments.length
+          ? `<table class="table" style="width:100%;font-size:13px;"><thead><tr><th>Đơn</th><th>Shop</th><th>Giá trị / đã xác nhận</th><th>Giao dịch shop khai</th></tr></thead><tbody>${payments
+              .map((p) => `<tr><td>${p.kind === 'errand' ? 'Mua hộ' : 'Đơn'} #${escA(p.code)}<br><small>${escA(p.paymentMethod)} · ${escA(p.paymentStatus)}</small></td><td>${escA(p.shopName)}</td><td>${vnd(p.orderValue)}<br><small>xác nhận ${vnd(p.receivedVerified)} / shop khai ${vnd(p.receivedDeclared)}</small></td><td>${p.receipts
+                .map((r) => `<div><b>${escA(r.ref)}</b> ${vnd(r.amount)} <button class="btn btn-sm" data-rcok="${p.kind}|${escA(p.id)}|${escA(r.ref)}|${Number(r.amount)}">Xác nhận</button> <button class="btn btn-sm" data-rcno="${p.kind}|${escA(p.id)}|${escA(r.ref)}">Từ chối</button></div>`)
+                .join('')}</td></tr>`)
+              .join('')}</tbody></table>`
+          : '<div style="font-size:13px;color:#64748b;">Không có giao dịch chờ đối soát.</div>';
+        box.querySelectorAll('[data-rcok]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            const [kind, id, ref, amount] = b.dataset.rcok.split('|');
+            if (!confirm(`Đã thấy giao dịch ${ref} số tiền ${vnd(Number(amount))} trên sao kê?`)) return;
+            try {
+              await adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/bank-receipts`, { method: 'POST', body: JSON.stringify({ amount: Number(amount), paymentRef: ref, note: 'Admin đối chiếu sao kê' }) });
+              loadDeclaredPayments();
+            } catch (err) {
+              alert(err.message);
+            }
+          })
+        );
+        box.querySelectorAll('[data-rcno]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            const [kind, id, ref] = b.dataset.rcno.split('|');
+            const note = prompt(`Lý do từ chối giao dịch ${ref} (shop sẽ thấy):`, 'Không thấy trên sao kê');
+            if (!note) return;
+            try {
+              await adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/bank-receipts/${encodeURIComponent(ref)}/reject`, { method: 'POST', body: JSON.stringify({ note }) });
+              loadDeclaredPayments();
+            } catch (err) {
+              alert(err.message);
+            }
+          })
+        );
+      } catch (err) {
+        box.textContent = err.message;
+      }
+    }
+
     async function loadDisputes() {
       const box = document.getElementById('disputesList');
       try {

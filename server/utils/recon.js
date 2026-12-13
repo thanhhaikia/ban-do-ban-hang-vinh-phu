@@ -10,7 +10,9 @@ const canonRef = (v) =>
     .replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '')
     .toUpperCase();
 const isCashMethod = (rec) => rec.paymentMethod === 'CASH_COD';
-const adminOk = (x) => x.by !== 'shop' || Boolean(x.verifiedBy);
+// receipt status: DECLARED (shop, from its own statement) → VERIFIED by Admin, or REJECTED (ignored, ref released)
+const live = (x) => x.status !== 'REJECTED';
+const adminOk = (x) => live(x) && (x.status === 'VERIFIED' || Boolean(x.verifiedBy) || (x.by !== 'shop' && !x.status));
 const posAmount = (x) => (Number.isFinite(Number(x.amount)) && Number(x.amount) > 0 ? Number(x.amount) : 0);
 const blank = (v) => v === undefined || v === null || v === '';
 
@@ -18,7 +20,7 @@ function refOwners(db) {
   const owners = new Map();
   for (const r of [...(db.orders || []), ...(db.errands || [])]) {
     for (const ref of r.paymentRefs || []) if (!owners.has(canonRef(ref))) owners.set(canonRef(ref), { rec: r, entry: null });
-    for (const x of r.bankReceipts || []) owners.set(canonRef(x.ref), { rec: r, entry: x });
+    for (const x of r.bankReceipts || []) if (live(x)) owners.set(canonRef(x.ref), { rec: r, entry: x });
   }
   return owners;
 }
@@ -27,7 +29,7 @@ function refOwners(db) {
 // legacy records (before bankReceipts) only kept one Admin-verified amount: clamp it to the order value
 function receivedTotal(rec, orderValue, { all = false } = {}) {
   if (Array.isArray(rec.bankReceipts) && rec.bankReceipts.length) {
-    return rec.bankReceipts.filter((x) => all || adminOk(x)).reduce((s, x) => s + posAmount(x), 0);
+    return rec.bankReceipts.filter((x) => (all ? live(x) : adminOk(x))).reduce((s, x) => s + posAmount(x), 0);
   }
   return Math.min(Math.max(0, Number(rec.verifiedReceivedAmount) || 0), orderValue);
 }
@@ -45,7 +47,7 @@ function checkReceipt(db, rec, orderValue, amountRaw, refRaw, { by = 'admin', al
   const owner = refOwners(db).get(ref);
   if (owner || pending.some((p) => p.ref === ref)) {
     // Admin confirming the very transaction the shop declared for this record, same amount
-    if (by === 'admin' && owner && owner.rec === rec && owner.entry && owner.entry.by === 'shop' && !owner.entry.verifiedBy && posAmount(owner.entry) === amount) {
+    if (by === 'admin' && owner && owner.rec === rec && owner.entry && owner.entry.by === 'shop' && !adminOk(owner.entry) && posAmount(owner.entry) === amount) {
       return { receipt: { ref, amount }, confirm: true };
     }
     return { status: 409, error: { error: 'Mã giao dịch này đã được ghi nhận rồi (cho đơn này hoặc đơn khác).', code: 'PAYMENT_REF_USED' } };
@@ -63,15 +65,16 @@ function addReceipt(rec, orderValue, receipt, meta, confirm = false) {
   rec.bankReceipts = Array.isArray(rec.bankReceipts) ? rec.bankReceipts : [];
   const now = new Date().toISOString();
   if (confirm) {
-    const e = rec.bankReceipts.find((x) => canonRef(x.ref) === receipt.ref);
+    const e = rec.bankReceipts.find((x) => live(x) && canonRef(x.ref) === receipt.ref);
+    e.status = 'VERIFIED';
     e.verifiedBy = meta.by;
     e.verifiedAt = now;
     if (meta.note) e.verifyNote = meta.note;
   } else {
     if (!rec.bankReceipts.length && Number(rec.verifiedReceivedAmount) > 0) {
-      rec.bankReceipts.push({ ref: canonRef((rec.paymentRefs || [])[0] || `LEGACY-${rec.id}`), amount: receivedTotal(rec, orderValue), by: 'admin', legacy: true });
+      rec.bankReceipts.push({ ref: canonRef((rec.paymentRefs || [])[0] || `LEGACY-${rec.id}`), amount: receivedTotal(rec, orderValue), by: 'admin', status: 'VERIFIED', legacy: true });
     }
-    rec.bankReceipts.push({ ...receipt, ...meta, at: now });
+    rec.bankReceipts.push({ ...receipt, ...meta, status: meta.by === 'shop' ? 'DECLARED' : 'VERIFIED', at: now });
     rec.paymentRefs = [...new Set([...(rec.paymentRefs || []), receipt.ref])];
   }
   rec.verifiedReceivedAmount = receivedTotal(rec, orderValue);
@@ -107,6 +110,21 @@ function payGate(db, rec, orderValue, body) {
   return { receipts: pending };
 }
 
+// Admin rejects a shop-declared receipt that is not on the statement: it stops counting and its ref is released
+function rejectReceipt(rec, orderValue, refRaw, note) {
+  const ref = canonRef(refRaw);
+  const e = (rec.bankReceipts || []).find((x) => live(x) && canonRef(x.ref) === ref);
+  if (!e) return { status: 404, error: { error: 'Không thấy giao dịch này trong đơn.', code: 'RECEIPT_NOT_FOUND' } };
+  if (adminOk(e)) return { status: 409, error: { error: 'Giao dịch đã được Admin xác nhận, không từ chối được.', code: 'RECEIPT_ALREADY_VERIFIED' } };
+  Object.assign(e, { status: 'REJECTED', rejectedAt: new Date().toISOString(), rejectNote: note });
+  rec.paymentRefs = (rec.paymentRefs || []).filter((r) => canonRef(r) !== ref);
+  rec.verifiedReceivedAmount = receivedTotal(rec, orderValue);
+  return { entry: e };
+}
+
+const declaredReceipts = (rec) => (rec.bankReceipts || []).filter((x) => live(x) && !adminOk(x));
+const netReceived = (rec, orderValue) => receivedTotal(rec, orderValue, { all: true }) - (Number(rec.refundedAmount) || 0);
+
 const applyShopReceipts = (rec, orderValue, receipts) => receipts.forEach((r) => addReceipt(rec, orderValue, r, { by: 'shop' }));
 
 // money above the order value (refunding it is not a refund of goods)
@@ -119,4 +137,4 @@ function stripRecon(rec) {
   return rest;
 }
 
-module.exports = { canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, overpaid, stripRecon, isCashMethod };
+module.exports = { canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, rejectReceipt, declaredReceipts, netReceived, overpaid, stripRecon, isCashMethod };

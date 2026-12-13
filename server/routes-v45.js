@@ -880,6 +880,9 @@ module.exports = function registerV45Routes(app, deps) {
     if (next === 'COMPLETED' && e.dispute && e.dispute.status === 'OPEN') {
       return res.status(409).json({ error: 'Đơn đang có khiếu nại của khách, chờ Admin xử lý trước khi hoàn tất.', code: 'DISPUTE_OPEN' });
     }
+    if (next === 'COMPLETED' && e.paymentStatus === 'REFUNDED') {
+      return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: hủy đơn thay vì hoàn tất.', code: 'ORDER_REFUNDED' });
+    }
     if (next === 'COMPLETED') {
       if (!(req.body && req.body.paymentReceived === true)) {
         return res.status(400).json({ error: 'Xác nhận đã nhận đủ tiền của khách trước khi hoàn tất.', code: 'ERRAND_PAYMENT_CONFIRM_REQUIRED' });

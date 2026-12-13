@@ -338,11 +338,12 @@ const tok = (v) => (v === undefined || v === null ? 0 : typeof v === 'number' &&
 function parseUsage(style, data) {
   if (style === 'gemini') {
     const u = data.usageMetadata;
-    if (!u || u.promptTokenCount === undefined) return null;
+    // a missing required count means unknown usage: settle at the full reservation
+    if (!u || u.promptTokenCount === undefined || u.promptTokenCount === null || u.candidatesTokenCount === undefined || u.candidatesTokenCount === null) return null;
     return { input: tok(u.promptTokenCount), output: tok(u.candidatesTokenCount) + tok(u.thoughtsTokenCount), cached: tok(u.cachedContentTokenCount) };
   }
   const u = data.usage;
-  if (!u || u.prompt_tokens === undefined) return null;
+  if (!u || u.prompt_tokens === undefined || u.prompt_tokens === null || u.completion_tokens === undefined || u.completion_tokens === null) return null;
   const details = u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens;
   const cached = details !== undefined && details !== null ? tok(details) : tok(u.prompt_cache_hit_tokens);
   return { input: tok(u.prompt_tokens), output: tok(u.completion_tokens), cached };
@@ -578,6 +579,7 @@ module.exports = {
   basicReply,
   systemPrompt,
   callProvider,
+  parseUsage,
   takeQuota,
   usageToday,
   verifyReply,

@@ -1882,11 +1882,43 @@ function assert(cond, msg) {
         '164. Transfer PAID needs shop statement receipts covering the order (short/missing rejected); Admin confirms a shop receipt only at the same amount; over-cap needs a note; AI cached>input or string tokens halt'
       );
     }
+    {
+      const o = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000098', 1);
+      const code = o.data.order.orderCode;
+      const oid = o.data.order.id;
+      const total = o.data.order.totalAmount;
+      const pay = (b) => req('/api/orders/' + code + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID', ...b }) });
+      const paid1 = await pay({ receivedAmount: total, paymentRef: 'FT165A' });
+      const listed = (await req('/api/admin/payments/declared', { headers: admH })).data.payments.find((p) => p.id === oid);
+      const rejUrl = '/api/admin/payments/order/' + oid + '/bank-receipts/FT165A/reject';
+      const rejNoNote = await post(rejUrl, {}, admH);
+      const rej = await post(rejUrl, { note: 'Không thấy trên sao kê' }, admH);
+      const afterRej = store.loadDb().orders.find((x) => x.id === oid).paymentStatus;
+      const paid2 = await pay({ receivedAmount: total, paymentRef: 'ft165a' });
+      const conf = await post('/api/admin/payments/order/' + oid + '/bank-receipts', { amount: total, paymentRef: 'FT165A' }, admH);
+      const rejVerified = await post(rejUrl, { note: 'Thử từ chối lại' }, admH);
+      await post('/api/orders/' + code + '/dispute', { type: 'PAYMENT', reason: 'Shop hết hàng, xin hoàn tiền' }, { 'x-tracking-token': o.data.trackingToken });
+      const row = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === code);
+      const full = await req('/api/admin/disputes/order/' + oid, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: row.dispute.id, resolution: 'REFUNDED', refundAmount: total, note: 'Hoàn toàn bộ' }) });
+      const afterFull = store.loadDb().orders.find((x) => x.id === oid);
+      const repay = await pay({ receivedAmount: total, paymentRef: 'FT165B' });
+      await setStatus(code, 'CONFIRMED');
+      await setStatus(code, 'SHIPPING');
+      const finish = await req('/api/orders/' + code + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED' }) });
+      const noOut = ai.parseUsage('openai', { usage: { prompt_tokens: 10 } });
+      assert(
+        paid1.status === 200 && listed && listed.receivedVerified === 0 && listed.receivedDeclared === total &&
+          rejNoNote.data.code === 'REJECT_NOTE_REQUIRED' && rej.status === 200 && rej.data.revoked === true && afterRej === 'UNPAID' &&
+          paid2.status === 200 && conf.status === 201 && conf.data.receivedTotal === total && rejVerified.data.code === 'RECEIPT_ALREADY_VERIFIED' &&
+          full.status === 200 && afterFull.paymentStatus === 'REFUNDED' && repay.data.code === 'PAYMENT_REFUNDED' && finish.data.code === 'ORDER_REFUNDED' && noOut === null,
+        '165. Admin rejects a declared transfer (note required): ref released, order back to UNPAID; verified receipts cannot be rejected; full refund closes payment as REFUNDED (no re-PAID, no completion); missing AI output tokens = unknown usage'
+      );
+    }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 164;
+    const EXPECTED_ASSERTS = 165;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

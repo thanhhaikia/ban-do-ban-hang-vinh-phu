@@ -29,7 +29,8 @@ module.exports = function registerV462Routes(app, deps) {
   // only cash collected by the shop itself counts as received in full once marked PAID
   const isCash = (rec) => rec.paymentMethod === 'CASH_COD';
   const recon = require('./utils/recon');
-  const needsRecon = (rec) => !(rec.paymentStatus === 'PAID' && isCash(rec)) && recon.receivedTotal(rec, kinds[kindOf(rec)].paidTotal(rec)) <= 0;
+  const paidLike = (rec) => rec.paymentStatus === 'PAID' || rec.paymentStatus === 'REFUNDED';
+  const needsRecon = (rec) => !(paidLike(rec) && isCash(rec)) && recon.receivedTotal(rec, kinds[kindOf(rec)].paidTotal(rec)) <= 0;
   const kindOf = (rec) => (rec.orderCode ? 'order' : 'errand');
   const kinds = {
     order: {
@@ -134,7 +135,7 @@ module.exports = function registerV462Routes(app, deps) {
           paymentMethod: r.paymentMethod,
           paymentStatus: r.paymentStatus,
           needsReconciliation: needsRecon(r),
-          receivedTotal: r.paymentStatus === 'PAID' && isCash(r) ? kinds[kind].paidTotal(r) : recon.receivedTotal(r, kinds[kind].paidTotal(r)),
+          receivedTotal: paidLike(r) && isCash(r) ? kinds[kind].paidTotal(r) : recon.receivedTotal(r, kinds[kind].paidTotal(r)),
           refundedAmount: r.refundedAmount || 0,
           previousDisputes: (r.disputeHistory || []).length,
           customerConfirmedAt: r.customerConfirmedAt || null,
@@ -165,7 +166,7 @@ module.exports = function registerV462Routes(app, deps) {
     const code = kinds[kind].code(rec);
     if (b.resolution === 'REFUNDED') {
       // money must have been received: either marked PAID, or Admin confirms the bank statement shows the transfer
-      if (rec.paymentStatus !== 'PAID' && b.paymentVerified !== true && recon.receivedTotal(rec, kinds[kind].paidTotal(rec)) <= 0) {
+      if (!paidLike(rec) && b.paymentVerified !== true && recon.receivedTotal(rec, kinds[kind].paidTotal(rec)) <= 0) {
         return res.status(400).json({ error: 'Đơn chưa ghi nhận đã thu tiền. Chỉ hoàn tiền khi đã đối chiếu sao kê thấy khách đã trả (tick "đã đối chiếu").', code: 'REFUND_PAYMENT_UNVERIFIED' });
       }
       // refunds are capped by the money actually received: the full value when PAID, otherwise
@@ -181,7 +182,7 @@ module.exports = function registerV462Routes(app, deps) {
         receipt = chk.receipt;
         receiptConfirm = chk.confirm;
       }
-      const receivedTotal = rec.paymentStatus === 'PAID' && isCash(rec) ? orderValue : recon.receivedTotal(rec, orderValue) + (receipt ? receipt.amount : 0);
+      const receivedTotal = paidLike(rec) && isCash(rec) ? orderValue : recon.receivedTotal(rec, orderValue) + (receipt ? receipt.amount : 0);
       const paymentRef = receipt ? receipt.ref : '';
       refund = Math.round(Number(b.refundAmount));
       const remaining = receivedTotal - (Number(rec.refundedAmount) || 0);
@@ -195,6 +196,11 @@ module.exports = function registerV462Routes(app, deps) {
       refundRow = { id: `rf_${crypto.randomBytes(6).toString('hex')}`, disputeId: rec.dispute.id, amount: refund, paymentVerified: rec.paymentStatus === 'PAID' ? 'PAID' : 'ADMIN_CONFIRMED', paymentRef, note, at: new Date().toISOString() };
       rec.refunds = [...(rec.refunds || []), refundRow];
       rec.refundedAmount = (Number(rec.refundedAmount) || 0) + refund;
+      // everything received has been returned: the payment is closed (no PAID, no completion, no points)
+      if (refund === remaining) {
+        rec.paymentStatus = 'REFUNDED';
+        rec.refundedFullyAt = refundRow.at;
+      }
       // take back the spendable points this order earned, in proportion to the money returned
       if (kind === 'order' && Number(rec.pointsEarned) > 0) {
         // pending (phone not yet verified) points are reversed as well
@@ -219,6 +225,66 @@ module.exports = function registerV462Routes(app, deps) {
     saveDb(db);
     casts.forEach((c) => broadcastNotification(...c));
     res.json({ dispute: rec.dispute });
+  });
+
+  const findPayRec = (db, kindRaw, id) => {
+    const kind = kindRaw === 'errand' ? 'errand' : kindRaw === 'order' ? 'order' : null;
+    if (!kind) return {};
+    const rec = (kind === 'order' ? db.orders || [] : db.errands || []).find((r) => r.id === id || kinds[kind].code(r) === id);
+    return { kind, rec };
+  };
+
+  // shop-declared transfers waiting for Admin to check them against the statement
+  app.get('/api/admin/payments/declared', requireAdmin, (req, res) => {
+    const db = req.db;
+    const rows = [];
+    for (const kind of ['order', 'errand']) {
+      for (const r of kind === 'order' ? db.orders || [] : db.errands || []) {
+        const pending = recon.declaredReceipts(r);
+        if (!pending.length) continue;
+        const shop = (db.shops || []).find((s) => s.id === r.shopId);
+        const orderValue = kinds[kind].paidTotal(r);
+        rows.push({
+          kind, id: r.id, code: kinds[kind].code(r), shopName: shop ? shop.name : '', paymentMethod: r.paymentMethod, paymentStatus: r.paymentStatus, orderValue,
+          receivedVerified: recon.receivedTotal(r, orderValue), receivedDeclared: recon.receivedTotal(r, orderValue, { all: true }),
+          receipts: pending.map((x) => ({ ref: x.ref, amount: x.amount, at: x.at }))
+        });
+      }
+    }
+    res.json({ payments: rows.slice(0, 200) });
+  });
+
+  // a declared transfer is not on the statement: stop counting it; if the order is no longer covered it is not PAID any more
+  app.post('/api/admin/payments/:kind/:id/bank-receipts/:ref/reject', requireAdmin, (req, res) => {
+    const db = req.db;
+    const { kind, rec } = findPayRec(db, req.params.kind, req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Không tìm thấy đơn.' });
+    const note = clean((req.body || {}).note, 200);
+    if (note.length < 5) return res.status(400).json({ error: 'Ghi lý do từ chối (từ 5 ký tự) để shop nắm.', code: 'REJECT_NOTE_REQUIRED' });
+    const orderValue = kinds[kind].paidTotal(rec);
+    const out = recon.rejectReceipt(rec, orderValue, req.params.ref, note);
+    if (out.error) return res.status(out.status).json(out.error);
+    const code = kinds[kind].code(rec);
+    let revoked = false;
+    let reversed = 0;
+    if (rec.paymentStatus === 'PAID' && !isCash(rec) && recon.netReceived(rec, orderValue) < orderValue) {
+      rec.paymentStatus = 'UNPAID';
+      rec.paymentRevokedAt = new Date().toISOString();
+      revoked = true;
+      const earn = (db.pointsLedger || []).find((e) => e.eventKey === `EARN:${rec.id}`);
+      if (earn) {
+        const already = (db.pointsLedger || []).filter((e) => e.orderId === rec.id && ['REFUND_REVERSAL', 'PAYMENT_REVOKED'].includes(e.type)).reduce((s, e) => s - e.points, 0);
+        reversed = Math.max(0, earn.points - already);
+        if (reversed > 0) addLedgerEntry(db, { shopId: rec.shopId, customerPhone: earn.customerPhone, orderId: rec.id, orderCode: code, type: 'PAYMENT_REVOKED', points: -reversed, verified: earn.verified === true, eventKey: `REVOKE:${rec.id}:${out.entry.rejectedAt}` });
+        rec.pointsEarned = Math.max(0, (Number(rec.pointsEarned) || 0) - reversed);
+      }
+    }
+    const msg = `Admin không thấy giao dịch ${out.entry.ref} (${Number(out.entry.amount).toLocaleString('vi-VN')}đ) trên sao kê: ${note}${revoked ? '. Đơn chuyển về chưa thanh toán.' : ''}`;
+    const cast = notify(db, kind, rec, 'SHOP', 'PAYMENT_RECEIPT_REJECTED', `Đơn #${code}: giao dịch bị từ chối`, msg);
+    recordAuditLog(db, { actor: 'admin', action: 'BANK_RECEIPT_REJECTED', shopId: rec.shopId, detail: `${kind} #${code} · ${out.entry.amount}đ · mã GD ${out.entry.ref}${revoked ? ' · PAID→UNPAID' : ''}${reversed ? ` · thu hồi ${reversed} điểm` : ''} · ${note}` });
+    saveDb(db);
+    broadcastNotification(...cast);
+    res.json({ paymentStatus: rec.paymentStatus, revoked, pointsReversed: reversed });
   });
 
   // record a bank transfer found on the statement (several transfers / overpayment are summed per order)

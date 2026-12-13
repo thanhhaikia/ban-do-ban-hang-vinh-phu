@@ -2,6 +2,15 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.10 — Admin từ chối giao dịch shop khai, đóng đơn hoàn tiền toàn bộ (2 P0 + 2 P1 của C ở v4.6.9)
+- **Trạng thái giao dịch**: DECLARED (shop khai) → VERIFIED (Admin xác nhận đúng mã + số tiền) hoặc REJECTED. Giao dịch bị từ chối không còn được tính và mã giao dịch được trả lại để dùng đúng chỗ.
+- **Admin từ chối**: `POST /api/admin/payments/:kind/:id/bank-receipts/:ref/reject`, bắt buộc ghi lý do. Nếu sau khi từ chối đơn không còn đủ tiền thì đơn chuyển về "chưa thanh toán" (UNPAID) và thu hồi điểm đã cộng. Shop nhận thông báo, nhật ký ghi `BANK_RECEIPT_REJECTED`. Giao dịch đã xác nhận thì không từ chối được.
+- **Mục mới trong /admin**: "Đối soát chuyển khoản shop khai" (`GET /api/admin/payments/declared`), mỗi giao dịch có nút Xác nhận / Từ chối.
+- **Hoàn tiền toàn bộ**: khi đã hoàn hết số tiền nhận được, trạng thái thanh toán chuyển thành `REFUNDED`. Shop không đổi lại thành đã thanh toán được (`PAYMENT_REFUNDED`), không hoàn tất được đơn (`ORDER_REFUNDED`), chỉ hủy được. Đơn mua hộ cũng vậy.
+- **Điểm thưởng khi hoàn tất đơn**: hoàn phần chuyển thừa trước khi hoàn tất cũng không trừ điểm (cùng công thức với API hoàn tiền).
+- **AI**: thiếu số token bắt buộc (đầu vào hoặc đầu ra) thì coi như không có số liệu và tính đủ số tiền đã giữ trước.
+- QA: 165/165.
+
 ## v4.6.9 — Trạng thái PAID gắn với sổ đối soát (P0 của C ở v4.6.8)
 - **Đơn chuyển khoản / VietQR**: shop chỉ đánh dấu "đã thanh toán" (đơn hàng) hoặc hoàn tất đơn mua hộ chuyển khoản khi nhập các giao dịch trên sao kê ngân hàng của shop (`receipts: [{amount, paymentRef}]`, tối đa 5, hoặc `receivedAmount` + `paymentRef`). Tổng giao dịch trừ tiền đã hoàn phải ≥ giá trị đơn, nếu thiếu thì báo `PAYMENT_SHORT`, chưa nhập thì `PAYMENT_RECEIPT_REQUIRED`. Tiền mặt COD không đổi.
 - **Shop khai, Admin xác nhận**: giao dịch shop khai không tính vào hạn mức hoàn tiền. Admin xác nhận bằng cách nhập lại đúng mã và đúng số tiền; lệch số tiền thì bị từ chối (`PAYMENT_REF_USED`).

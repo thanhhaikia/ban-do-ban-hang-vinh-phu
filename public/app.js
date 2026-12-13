@@ -48,7 +48,8 @@
   const PAYMENT_STATUS_LABELS = {
     UNPAID: 'Chưa thanh toán',
     CUSTOMER_MARKED_PAID: 'Khách đã báo chuyển khoản',
-    PAID: 'Đã thanh toán'
+    PAID: 'Đã thanh toán',
+    REFUNDED: 'Đã hoàn tiền'
   };
 
   const PAYMENT_METHOD_LABELS = {

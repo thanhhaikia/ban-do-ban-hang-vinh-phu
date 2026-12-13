@@ -2160,6 +2160,9 @@ function handleUpdateOrderStatus(req, res) {
         error: `Trạng thái thanh toán không hợp lệ. Chấp nhận: ${PAYMENT_STATUSES.join(', ')}`
       });
     }
+    if (order.paymentStatus === 'REFUNDED') {
+      return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ, không đổi trạng thái thanh toán được.', code: 'PAYMENT_REFUNDED' });
+    }
     if (order.paymentStatus !== nextPayStatus) {
       if (order.paymentStatus === 'PAID' && nextPayStatus !== 'PAID') {
         return res.status(400).json({
@@ -2186,6 +2189,9 @@ function handleUpdateOrderStatus(req, res) {
     });
   }
   // Cash on delivery: handing the goods over means the cash was collected
+  if (nextStatusToApply === 'COMPLETED' && order.paymentStatus === 'REFUNDED') {
+    return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: hủy đơn thay vì hoàn tất.', code: 'ORDER_REFUNDED' });
+  }
   if (nextStatusToApply === 'COMPLETED' && order.paymentMethod === 'CASH_COD' && finalPay !== 'PAID') {
     nextPayStatusToApply = 'PAID';
   }
