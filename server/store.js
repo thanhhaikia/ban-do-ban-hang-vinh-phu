@@ -460,8 +460,9 @@ function normalizeBankFields(input, existing = {}) {
 
   const hasExplicitBin = input.bankBin !== undefined && String(input.bankBin).trim() !== '';
   const matched = hasExplicitBin ? findBank(rawBin) : findBank(rawBin) || findBank(rawShort);
-  const bankBin = matched ? matched.bin : rawBin || '970436';
-  const bankShortName = matched ? matched.shortName : rawShort || 'Vietcombank';
+  // no default bank: a shop without a known bank simply has no QR
+  const bankBin = matched ? matched.bin : rawBin || '';
+  const bankShortName = matched ? matched.shortName : rawShort || '';
   const bankAccountNo =
     input.bankAccountNo !== undefined
       ? String(input.bankAccountNo).replace(/\s+/g, '')

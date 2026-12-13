@@ -2217,9 +2217,9 @@ function assert(cond, msg) {
       const afterBad = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid2);
       const foreign = await patchB([{ id: 'prod_not_mine', price: 1 }]);
       const stale173 = await patchB([{ id: pid2, price: 45000, expectedUpdatedAt: '2000-01-01T00:00:00.000Z' }]);
-      const okBulk = await patchB([{ id: pid2, price: '45000', stockQty: '0', expectedUpdatedAt: p2.updatedAt || null }, { id: pid, priceConfirmed: true, expectedUpdatedAt: p1.updatedAt || null }]);
+      const okBulk = await patchB([{ id: pid2, price: '45000', stockQty: '0', expectedStockVersion: p2.attention.stockVersion, expectedUpdatedAt: p2.updatedAt || null }, { id: pid, priceConfirmed: true, expectedUpdatedAt: p1.updatedAt || null }]);
       const a2 = okBulk.data.products.find((x) => x.id === pid2);
-      const back173 = await patchB([{ id: pid2, stockQty: 2.5 }]);
+      const back173 = await patchB([{ id: pid2, stockQty: 2.5, expectedStockVersion: a2.attention.stockVersion }]);
       const b2 = back173.data.products[0];
       const bulkOk =
         p2.attention.lowStock === true && p2.attention.stalePrice === true && l1.data.attention.stalePrice >= 1 &&
@@ -2228,9 +2228,9 @@ function assert(cond, msg) {
         okBulk.status === 200 && okBulk.data.updatedCount === 2 && a2.price === 45000 && a2.stockQty === 0 && a2.inStock === false && a2.attention.outOfStock === true && a2.attention.stalePrice === false &&
         b2.stockQty === 2.5 && b2.inStock === true && b2.attention.lowStock === true;
       const inbox173 = await req('/api/admin/inbox', { headers: admH });
-      const types173 = (inbox173.data.items || []).map((x) => x.type);
+      const types173 = (inbox173.data.items || []).flatMap((x) => x.issues.map((i) => i.type));
       const inboxNoAuth = await req('/api/admin/inbox');
-      const inboxOk = inbox173.status === 200 && types173.includes('PAYMENT_SHORT') && types173.includes('DISPUTE_OPEN') && types173.includes('REFUND_DUE') && inbox173.data.items.some((x) => x.type === 'PAYMENT_SHORT' && x.code === c11) &&
+      const inboxOk = inbox173.status === 200 && types173.includes('PAYMENT_SHORT') && types173.includes('DISPUTE_OPEN') && types173.includes('REFUND_DUE') && inbox173.data.items.some((x) => x.code === c11 && x.issues.some((i) => i.type === 'PAYMENT_SHORT' && i.amount > 0)) &&
         inbox173.data.system.some((x) => x.type === 'BACKUP_NOT_ENCRYPTED') && inboxNoAuth.status === 401;
       process.env.REQUIRE_REFUND_REF = '1';
       const needRef = await post(ib + '/refund', { amount: '1', refundType: 'OVERPAY', note: 'Thiếu mã hoàn 173', idempotencyKey: 'test173-needref' }, admH);
@@ -2249,12 +2249,56 @@ function assert(cond, msg) {
         bulkOk && inboxOk && needRef.data.code === 'REFUND_REF_REQUIRED' && offsiteRefused && noLocalLeft && wq.qrImageUrl === null && !!dp,
         '173. V4.7.0: quick price/stock update is all-or-nothing, strict and conflict-safe; low-stock / out-of-stock / stale-price flags; Admin inbox lists short payments, disputes, refunds due and backup warnings; REQUIRE_REFUND_REF; unmounted off-site folder fails the backup before writing; no default bank for QR; stricter money-data checks' + JSON.stringify([bulkOk, inboxOk, needRef.data.code, offsiteRefused, noLocalLeft, wq.qrImageUrl, !!dp])
       );
+      // 174: V4.7.1 stock version: an order placed while the quick-update screen is open cannot be overwritten by the stale stock
+      const seen = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid);
+      const sold = await mkOrder({}, '0911000174', 1);
+      const nowP = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid);
+      const overwrite = await patchB([{ id: pid, stockQty: seen.stockQty, expectedStockVersion: seen.attention.stockVersion }]);
+      const still = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid);
+      const noVersion = await patchB([{ id: pid, stockQty: 5 }]);
+      const contradiction = await patchB([{ id: pid, stockQty: 0, inStock: true, expectedStockVersion: still.attention.stockVersion }]);
+      const priceOnly = await patchB([{ id: pid, price: still.price + 1000 }]);
+      const fresh = await patchB([{ id: pid, stockQty: still.stockQty + 10, expectedStockVersion: still.attention.stockVersion }]);
+      const stockOk =
+        sold.status === 201 && nowP.stockQty === seen.stockQty - 1 && nowP.attention.stockVersion > seen.attention.stockVersion &&
+        overwrite.status === 409 && overwrite.data.code === 'BULK_CONFLICT' && overwrite.data.conflicts[0].stockQty === nowP.stockQty && still.stockQty === nowP.stockQty &&
+        noVersion.status === 400 && contradiction.status === 400 && priceOnly.status === 200 && priceOnly.data.products[0].stockQty === nowP.stockQty &&
+        fresh.status === 200 && fresh.data.products[0].stockQty === nowP.stockQty + 10 && fresh.data.products[0].attention.stockVersion > still.attention.stockVersion;
+      // inbox: one row per order, filter by type, counts per issue
+      const in174 = await req('/api/admin/inbox', { headers: admH });
+      const keys174 = in174.data.items.map((x) => x.kind + x.id);
+      const only = await req('/api/admin/inbox?type=DISPUTE_OPEN', { headers: admH });
+      const inbox174 = new Set(keys174).size === keys174.length && in174.data.items.every((x) => x.issues.length >= 1 && typeof x.ageMin === 'number') && in174.data.truncated === false &&
+        only.data.items.length >= 1 && only.data.items.every((x) => x.issues.some((i) => i.type === 'DISPUTE_OPEN')) && !in174.data.items.some((x) => x.issues.some((i) => i.type === 'PAYMENT_SHORT' && !(i.amount > 0)));
+      // a refund decided inside a dispute follows the same bank-reference rule
+      const d174 = store.loadDb();
+      const r174 = d174.orders.find((o) => o.id === id13);
+      const hadDispute = r174.dispute;
+      r174.dispute = { id: 'dsp_174', status: 'OPEN', type: 'PAYMENT', reason: 'QA 174', createdAt: new Date().toISOString() };
+      store.saveDb(d174);
+      process.env.REQUIRE_REFUND_REF = '1';
+      const dspNoRef = await req('/api/admin/disputes/order/' + id13, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: 'dsp_174', resolution: 'REFUNDED', refundAmount: 1, refundType: 'OVERPAY', note: 'QA 174 thiếu mã' }) });
+      delete process.env.REQUIRE_REFUND_REF;
+      const d174b = store.loadDb();
+      const r174b = d174b.orders.find((o) => o.id === id13);
+      const stillOpen = r174b.dispute && r174b.dispute.status === 'OPEN';
+      if (hadDispute) r174b.dispute = hadDispute; else delete r174b.dispute;
+      store.saveDb(d174b);
+      process.env.BACKUP_OFFSITE_DIR = require('os').tmpdir();
+      let plainOffsiteRefused = false;
+      try { await ops.backupDb(store.DB_PATH, require('path').join(require('os').tmpdir(), 'qa-off174-' + Date.now()), 3); } catch (_) { plainOffsiteRefused = true; }
+      delete process.env.BACKUP_OFFSITE_DIR;
+      const nb = store.normalizeBankFields({ bankAccountNo: '0123456789' }, {});
+      assert(
+        stockOk && inbox174 && dspNoRef.data.code === 'REFUND_REF_REQUIRED' && stillOpen && plainOffsiteRefused && !nb.bankBin,
+        '174. V4.7.1: stockVersion blocks a stale stock save after an order (prices still save); stock edits need a version; "in stock" with 0 refused; inbox has one row per order and a type filter; dispute refunds need the bank reference when REQUIRE_REFUND_REF=1; off-site folder without key refused; no default bank in the shop profile' + JSON.stringify([stockOk, inbox174, dspNoRef.data, stillOpen, plainOffsiteRefused, nb.bankBin, sold.status, overwrite.status, noVersion.status, contradiction.status, priceOnly.status, fresh.status])
+      );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 173;
+    const EXPECTED_ASSERTS = 174;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

@@ -807,25 +807,49 @@
       DATA_PROBLEM: '⛔ Dữ liệu tiền không hợp lệ (đã khóa)', DISPUTE_OPEN: '⚖️ Khiếu nại đang mở', REFUND_DUE: '💸 Tiền cần hoàn cho khách',
       ORDER_WAITING: '⏰ Đơn chưa được shop nhận', PAYMENT_SHORT: '🧾 Khách chuyển thiếu', RECEIPT_TO_VERIFY: '🏦 Giao dịch shop khai chờ đối chiếu',
       TRANSFER_TO_CHECK: '🔎 Khách báo đã chuyển, chưa ghi giao dịch', BACKUP_FAILED: '💾 Sao lưu tự động bị lỗi', BACKUP_OLD: '💾 Sao lưu quá cũ',
-      BACKUP_NOT_ENCRYPTED: '🔐 Sao lưu chưa mã hóa', BACKUP_NOT_OFFSITE: '📤 Sao lưu mã hóa chưa chép ra ngoài máy'
+      BACKUP_NOT_ENCRYPTED: '🔐 Sao lưu chưa mã hóa', BACKUP_NOT_OFFSITE: '📤 Sao lưu mã hóa chưa chép ra ngoài máy',
+      BACKUP_KEY_INVALID: '🔐 Khóa sao lưu sai', BACKUP_OFFSITE_MISSING: '📤 Không thấy thư mục sao lưu ngoài máy'
     };
+    const INBOX_ANCHOR = { DISPUTE_OPEN: 'disputesList', REFUND_DUE: 'refundablePayments', PAYMENT_SHORT: 'declaredPayments', TRANSFER_TO_CHECK: 'declaredPayments', RECEIPT_TO_VERIFY: 'declaredPayments', DATA_PROBLEM: 'dataProblems' };
+    let inboxType = '';
+    let inboxPage = 1;
     async function loadInbox() {
       const box = document.getElementById('adminInbox');
       try {
-        const { items, system, total } = await adminFetch('/api/admin/inbox');
-        document.getElementById('inboxTotal').textContent = total ? `(${total})` : '';
-        if (!total) return (box.innerHTML = '<div style="color:#166534;">✓ Không có việc nào đang chờ.</div>');
+        const { items, system, total, counts, page, pages, records } = await adminFetch(`/api/admin/inbox?page=${inboxPage}${inboxType ? '&type=' + encodeURIComponent(inboxType) : ''}`);
+        const all = Object.values(counts).reduce((a, b) => a + b, 0);
+        document.getElementById('inboxTotal').textContent = all ? `(${all})` : '';
+        if (!all) return (box.innerHTML = '<div style="color:#166534;">✓ Không có việc nào đang chờ.</div>');
         const tel = (p, who) => (p ? ` · <a href="tel:${escA(p)}">${who} ${escA(p)}</a> · <a href="https://zalo.me/${escA(p)}" target="_blank" rel="noopener">Zalo</a>` : '');
-        const groups = {};
-        for (const i of items) (groups[i.type] = groups[i.type] || []).push(i);
+        const age = (m) => (m >= 1440 ? `${Math.floor(m / 1440)} ngày` : m >= 60 ? `${Math.floor(m / 60)} giờ` : `${m} phút`);
+        const chips = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;"><button type="button" class="btn btn-xs ${inboxType ? 'btn-outline' : 'btn-primary'}" data-inbox-type="">Tất cả</button>${Object.entries(counts)
+          .filter(([t]) => !/^BACKUP/.test(t))
+          .map(([t, n]) => `<button type="button" class="btn btn-xs ${inboxType === t ? 'btn-primary' : 'btn-outline'}" data-inbox-type="${escA(t)}">${INBOX_LABEL[t] || escA(t)} (${n})</button>`)
+          .join('')}</div>`;
         const sys = system.map((x) => `<div style="padding:6px 8px;border-radius:8px;margin-bottom:4px;background:${x.severity === 'high' ? '#fee2e2' : '#fef3c7'};"><strong>${INBOX_LABEL[x.type] || escA(x.type)}</strong>: ${escA(x.detail)}</div>`).join('');
-        box.innerHTML = sys + Object.entries(groups).map(([type, list]) => `<details ${list[0].severity === 'high' ? 'open' : ''} style="margin-bottom:6px;"><summary style="cursor:pointer;font-weight:600;padding:4px 0;">${INBOX_LABEL[type] || escA(type)} (${list.length})</summary>${list
-          .map((i) => `<div style="padding:4px 8px;border-left:3px solid ${i.severity === 'high' ? '#dc2626' : '#f59e0b'};margin:3px 0;">${i.kind === 'errand' ? 'Mua hộ' : 'Đơn'} <strong>#${escA(i.code)}</strong> · ${escA(i.shopName)} · ${escA(i.detail)}${tel(i.shopPhone, 'Shop')}${tel(i.customerPhone, 'Khách')}</div>`)
-          .join('')}</details>`).join('');
+        const rows = items
+          .map((i) => `<div style="padding:6px 8px;border-left:3px solid ${i.severity === 'high' ? '#dc2626' : '#f59e0b'};margin:4px 0;background:#fff;">
+            ${i.kind === 'errand' ? 'Mua hộ' : 'Đơn'} <strong>#${escA(i.code)}</strong> · ${escA(i.shopName)} · chờ ${age(i.ageMin)}${tel(i.shopPhone, 'Shop')}${tel(i.customerPhone, 'Khách')}
+            ${i.issues.map((x) => `<div style="margin-left:10px;">${INBOX_LABEL[x.type] || escA(x.type)}: ${escA(x.detail)} <a href="#${INBOX_ANCHOR[x.type] || 'adminInbox'}" style="font-size:12px;">→ mở mục xử lý</a></div>`).join('')}
+          </div>`)
+          .join('');
+        const pager = pages > 1 ? `<div style="margin-top:6px;">Trang ${page}/${pages} (${records} đơn) <button type="button" class="btn btn-xs btn-outline" data-inbox-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>‹ Trước</button> <button type="button" class="btn btn-xs btn-outline" data-inbox-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>Sau ›</button></div>` : '';
+        box.innerHTML = sys + chips + (rows || '<div>Không có đơn nào trong mục này.</div>') + pager;
       } catch (err) {
         box.textContent = err.message;
       }
     }
+    document.getElementById('adminInbox').addEventListener('click', (ev) => {
+      const t = ev.target;
+      if (t.dataset.inboxType !== undefined) {
+        inboxType = t.dataset.inboxType;
+        inboxPage = 1;
+        loadInbox();
+      } else if (t.dataset.inboxPage) {
+        inboxPage = Number(t.dataset.inboxPage);
+        loadInbox();
+      }
+    });
     document.getElementById('btnReloadInbox').addEventListener('click', loadInbox);
 
     async function loadDisputes() {
@@ -863,10 +887,11 @@
             const paymentVerified = resolution === 'REFUNDED' && row.needsReconciliation ? confirm('Tiền chuyển khoản/chưa ghi nhận thu tiền: phải đối chiếu sao kê. Bạn đã thấy khoản tiền này trên sao kê?') : false;
             const receivedAmount = paymentVerified ? Number(prompt('Số tiền thực nhận trên sao kê (đ):', String(row.totalAmount))) : undefined;
             const paymentRef = paymentVerified ? prompt('Mã giao dịch ngân hàng:', '') : undefined;
+            const refundRef = resolution === 'REFUNDED' ? (prompt('Mã giao dịch của lệnh chuyển khoản HOÀN TIỀN (trên sao kê; để trống nếu hoàn tiền mặt):', '') || '').trim() : '';
             const note = prompt('Ghi chú cách xử lý (khách và shop sẽ thấy):', '');
             if (!note) return;
             try {
-              await adminFetch(`/api/admin/disputes/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ resolution, refundAmount, note, paymentVerified, receivedAmount, paymentRef, disputeId: row.dispute.id }) });
+              await adminFetch(`/api/admin/disputes/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ resolution, refundAmount, note, paymentVerified, receivedAmount, paymentRef, refundRef: refundRef || undefined, disputeId: row.dispute.id }) });
               loadDisputes();
             } catch (err) {
               alert(err.message);

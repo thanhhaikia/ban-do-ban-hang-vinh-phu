@@ -46,6 +46,18 @@ module.exports = function registerV462Routes(app, deps) {
     return refund - goods <= overLeft ? { goods, over: refund - goods } : { error: goodsLeft + overLeft };
   }
   // record a refund row and close the payment / adjust points; caller has validated everything
+  // bank reference of the outgoing refund transfer: one transfer is recorded once, whenever it is retried.
+  // REQUIRE_REFUND_REF=1 (recommended for the pilot): no bank refund is recorded without it, in or outside a dispute.
+  function refundRefOf(db, rec, raw) {
+    const value = raw === undefined || raw === null || raw === '' ? '' : recon.canonRef(raw);
+    if (!value && process.env.REQUIRE_REFUND_REF === '1' && !isCash(rec)) return { status: 400, error: { error: 'Nhập mã giao dịch chuyển khoản hoàn tiền trên sao kê.', code: 'REFUND_REF_REQUIRED' } };
+    if (value && !/^[A-Z0-9._/-]{4,80}$/.test(value)) return { status: 400, error: { error: 'Mã giao dịch hoàn tiền không hợp lệ.', code: 'REFUND_REF_INVALID' } };
+    if (value && [...(db.orders || []), ...(db.errands || [])].some((r) => refundRows(r).some((x) => x.refundRef === value))) {
+      return { status: 409, error: { error: 'Mã giao dịch hoàn tiền này đã được ghi cho một lần hoàn khác.', code: 'REFUND_REF_USED' } };
+    }
+    return { value };
+  }
+
   function writeRefund(db, kind, rec, orderValue, received, refund, split, meta) {
     const remaining = received - (Number(rec.refundedAmount) || 0);
     const row = { id: `rf_${crypto.randomBytes(6).toString('hex')}`, disputeId: meta.disputeId || null, amount: refund, goodsAmount: split.goods, overpayAmount: split.over, paymentVerified: rec.paymentStatus === 'PAID' ? 'PAID' : 'ADMIN_CONFIRMED', paymentRef: meta.paymentRef || '', note: meta.note, at: new Date().toISOString() };
@@ -228,7 +240,10 @@ module.exports = function registerV462Routes(app, deps) {
         recon.addReceipt(rec, orderValue, receipt, { by: 'admin', note: note.slice(0, 200) }, receiptConfirm);
         recordAuditLog(db, { actor: 'admin', action: 'REFUND_PAYMENT_VERIFIED_BY_ADMIN', shopId: rec.shopId, detail: `${kind} #${code} · thực nhận ${receipt.amount}đ · mã GD ${paymentRef} · ${note.slice(0, 100)}` });
       }
+      const ref = refundRefOf(db, rec, b.refundRef);
+      if (ref.error) return res.status(ref.status).json(ref.error);
       ({ row: refundRow, reversed } = writeRefund(db, kind, rec, orderValue, receivedTotal, refund, split, { disputeId: rec.dispute.id, paymentRef, note }));
+      if (ref.value) refundRow.refundRef = ref.value;
     }
     Object.assign(rec.dispute, { status: 'CLOSED', resolution: b.resolution, note, refundAmount: refund, refundId: refundRow ? refundRow.id : null, pointsReversed: reversed, resolvedAt: new Date().toISOString() });
     const label = { REFUNDED: `Hoàn tiền ${refund.toLocaleString('vi-VN')}đ`, RESOLVED: 'Đã giải quyết', REJECTED: 'Không chấp nhận khiếu nại' }[b.resolution];
@@ -396,51 +411,83 @@ module.exports = function registerV462Routes(app, deps) {
     res.status(201).json({ receivedTotal: recon.receivedTotal(rec, orderValue), orderValue, receipts: rec.bankReceipts.length, due: recon.amountDue(rec, orderValue).due, reopened: !!short });
   });
 
-  // one screen of everything that needs a human: late orders, short / unchecked transfers, refunds, disputes, bad data, backups
+  // one screen of everything that needs a human: one row per order, with every reason it needs attention
   app.get('/api/admin/inbox', requireAdmin, (req, res) => {
     const db = req.db;
     const shops = new Map((db.shops || []).map((s) => [s.id, s]));
-    const ageMin = (t) => Math.floor((Date.now() - Date.parse(t)) / 60000);
+    const ageMin = (t) => Math.max(0, Math.floor((Date.now() - Date.parse(t)) / 60000)) || 0;
     const lateMin = Number(process.env.INBOX_PENDING_MIN) || 15;
+    const transferMin = Number(process.env.INBOX_TRANSFER_MIN) || 10;
+    const sev = { high: 0, medium: 1 };
     const items = [];
-    const push = (type, severity, kind, r, detail, at) => {
-      const s = shops.get(r.shopId) || {};
-      items.push({ type, severity, kind, id: r.id, code: kinds[kind].code(r), shopName: s.shopName || '', shopPhone: s.phone || '', customerPhone: r.customerPhone || '', detail, at });
-    };
     for (const [kind, list] of [['order', db.orders || []], ['errand', db.errands || []]]) {
       for (const r of list) {
-        const closed = ['CANCELLED', 'REJECTED', 'COMPLETED'].includes(r.status);
+        const issues = [];
+        const add = (type, severity, detail, at, amount) => issues.push({ type, severity, detail, at: at || r.updatedAt || r.createdAt, amount: amount || 0 });
+        const dead = ['CANCELLED', 'REJECTED'].includes(r.status);
+        const closed = dead || r.status === 'COMPLETED';
         const problem = recon.dataProblem(r);
-        if (problem) {
-          push('DATA_PROBLEM', 'high', kind, r, problem, r.updatedAt || r.createdAt);
-          continue;
+        if (problem) add('DATA_PROBLEM', 'high', problem);
+        else {
+          const orderValue = kinds[kind].paidTotal(r);
+          const disputeOpen = !!(r.dispute && r.dispute.status === 'OPEN');
+          const { due } = recon.amountDue(r, orderValue);
+          const declared = recon.declaredReceipts(r);
+          const settled = ['PAID', 'REFUNDED'].includes(r.paymentStatus);
+          if (disputeOpen) add('DISPUTE_OPEN', 'high', r.dispute.type || '', r.dispute.createdAt || r.dispute.at);
+          if (!closed && ['PENDING', 'REQUESTED'].includes(r.status) && ageMin(r.createdAt) >= lateMin) add('ORDER_WAITING', 'medium', `${ageMin(r.createdAt)} phút chưa được shop nhận`, r.createdAt);
+          // money still owed after a transfer was checked or revoked, also on orders already delivered
+          if (!dead && !isCash(r) && !settled && due > 0 && (r.paymentShort || r.status === 'COMPLETED')) add('PAYMENT_SHORT', r.status === 'COMPLETED' ? 'high' : 'medium', `còn thiếu ${due.toLocaleString('vi-VN')}đ${r.status === 'COMPLETED' ? ' (đơn đã hoàn tất)' : ''}`, r.paymentShort ? r.paymentShort.at : r.updatedAt, due);
+          if (declared.length && !dead) add('RECEIPT_TO_VERIFY', 'medium', `${declared.length} giao dịch shop khai chờ đối chiếu sao kê`, declared[0].at, declared.reduce((a, x) => a + x.amount, 0));
+          const markedAt = r.customerConfirmedPaidAt || r.updatedAt || r.createdAt;
+          if (!closed && r.paymentStatus === 'CUSTOMER_MARKED_PAID' && !declared.length && due > 0 && ageMin(markedAt) >= transferMin) add('TRANSFER_TO_CHECK', 'medium', `khách báo đã chuyển ${ageMin(markedAt)} phút trước, chưa có giao dịch nào được ghi`, markedAt, due);
+          if (!disputeOpen) {
+            const received = receivedOf(r, orderValue);
+            const left = received - (Number(r.refundedAmount) || 0);
+            const overLeft = Math.max(0, received - orderValue - Math.max(0, (Number(r.refundedAmount) || 0) - goodsRefundedOf(r)));
+            if (left > 0 && (overLeft > 0 || dead)) add('REFUND_DUE', 'high', overLeft > 0 ? `khách chuyển thừa ${overLeft.toLocaleString('vi-VN')}đ` : `đơn đã hủy còn giữ ${left.toLocaleString('vi-VN')}đ`, r.updatedAt, overLeft > 0 ? overLeft : left);
+          }
         }
-        const orderValue = kinds[kind].paidTotal(r);
-        if (r.dispute && r.dispute.status === 'OPEN') push('DISPUTE_OPEN', 'high', kind, r, r.dispute.type || '', r.dispute.createdAt || r.dispute.at);
-        if (!closed && ['PENDING', 'REQUESTED'].includes(r.status) && ageMin(r.createdAt) >= lateMin) push('ORDER_WAITING', 'medium', kind, r, `${ageMin(r.createdAt)} phút chưa được shop nhận`, r.createdAt);
-        if (!closed && r.paymentShort && r.paymentStatus === 'UNPAID') push('PAYMENT_SHORT', 'medium', kind, r, `còn thiếu ${recon.amountDue(r, orderValue).due.toLocaleString('vi-VN')}đ`, r.paymentShort.at);
-        const declared = recon.declaredReceipts(r);
-        if (declared.length) push('RECEIPT_TO_VERIFY', 'medium', kind, r, `${declared.length} giao dịch shop khai chờ đối chiếu sao kê`, declared[0].at || r.updatedAt);
-        if (!closed && r.paymentStatus === 'CUSTOMER_MARKED_PAID' && !declared.length && recon.amountDue(r, orderValue).due > 0) push('TRANSFER_TO_CHECK', 'medium', kind, r, 'khách báo đã chuyển khoản, chưa có giao dịch nào được ghi', r.updatedAt || r.createdAt);
-        if (!(r.dispute && r.dispute.status === 'OPEN')) {
-          const received = receivedOf(r, orderValue);
-          const left = received - (Number(r.refundedAmount) || 0);
-          const overLeft = Math.max(0, received - orderValue - Math.max(0, (Number(r.refundedAmount) || 0) - goodsRefundedOf(r)));
-          if (left > 0 && (overLeft > 0 || ['CANCELLED', 'REJECTED'].includes(r.status))) push('REFUND_DUE', 'high', kind, r, overLeft > 0 ? `khách chuyển thừa ${overLeft.toLocaleString('vi-VN')}đ` : `đơn đã hủy còn giữ ${left.toLocaleString('vi-VN')}đ`, r.updatedAt || r.createdAt);
-        }
+        if (!issues.length) continue;
+        issues.sort((a, b) => sev[a.severity] - sev[b.severity]);
+        const s = shops.get(r.shopId) || {};
+        const oldest = issues.map((i) => i.at).filter(Boolean).sort()[0] || r.createdAt;
+        items.push({ kind, id: r.id, code: kinds[kind].code(r), status: r.status, paymentStatus: r.paymentStatus, shopName: s.shopName || '', shopPhone: s.phone || '', customerPhone: r.customerPhone || '', severity: issues[0].severity, type: issues[0].type, at: oldest, ageMin: ageMin(oldest), issues });
       }
     }
     const system = [];
     const meta = db.meta || {};
+    const fs = require('fs');
     if (meta.lastBackupError) system.push({ type: 'BACKUP_FAILED', severity: 'high', detail: meta.lastBackupError.message, at: meta.lastBackupError.at });
     if (!meta.lastBackup || Date.now() - Date.parse(meta.lastBackup.at) > 48 * 3600 * 1000) system.push({ type: 'BACKUP_OLD', severity: 'high', detail: meta.lastBackup ? `bản gần nhất ${meta.lastBackup.at}` : 'chưa có bản sao lưu nào', at: meta.lastBackup ? meta.lastBackup.at : null });
-    if (!process.env.BACKUP_KEY) system.push({ type: 'BACKUP_NOT_ENCRYPTED', severity: 'medium', detail: 'chưa đặt BACKUP_KEY: bản sao lưu chưa mã hóa', at: null });
-    else if (!process.env.BACKUP_OFFSITE_DIR) system.push({ type: 'BACKUP_NOT_OFFSITE', severity: 'medium', detail: 'chưa đặt BACKUP_OFFSITE_DIR: bản mã hóa vẫn nằm trên máy chủ', at: null });
-    const sev = { high: 0, medium: 1 };
+    let keyOk = false;
+    try {
+      keyOk = !!require('./ops').backupKey();
+      if (!keyOk) system.push({ type: 'BACKUP_NOT_ENCRYPTED', severity: 'medium', detail: 'chưa đặt BACKUP_KEY: bản sao lưu chưa mã hóa', at: null });
+    } catch (_) {
+      system.push({ type: 'BACKUP_KEY_INVALID', severity: 'high', detail: 'BACKUP_KEY sai định dạng (cần 64 ký tự hex): sao lưu sẽ lỗi', at: null });
+    }
+    const off = process.env.BACKUP_OFFSITE_DIR;
+    if (keyOk && !off) system.push({ type: 'BACKUP_NOT_OFFSITE', severity: 'medium', detail: 'chưa đặt BACKUP_OFFSITE_DIR: bản mã hóa vẫn nằm trên máy chủ', at: null });
+    else if (off) {
+      let ok = false;
+      try {
+        ok = fs.statSync(off).isDirectory();
+        fs.accessSync(off, fs.constants.W_OK);
+      } catch (_) {
+        ok = false;
+      }
+      if (!ok) system.push({ type: 'BACKUP_OFFSITE_MISSING', severity: 'high', detail: 'thư mục BACKUP_OFFSITE_DIR không truy cập được (ổ ngoài chưa gắn?)', at: null });
+    }
     items.sort((a, b) => sev[a.severity] - sev[b.severity] || String(a.at).localeCompare(String(b.at)));
     const counts = {};
-    for (const i of [...items, ...system]) counts[i.type] = (counts[i.type] || 0) + 1;
-    res.json({ counts, total: items.length + system.length, items: items.slice(0, 200), system });
+    for (const i of items) for (const x of i.issues) counts[x.type] = (counts[x.type] || 0) + 1;
+    for (const x of system) counts[x.type] = (counts[x.type] || 0) + 1;
+    const limit = 200;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const want = req.query.type ? String(req.query.type) : '';
+    const filtered = want ? items.filter((i) => i.issues.some((x) => x.type === want)) : items;
+    res.json({ counts, total: filtered.length + system.length, records: filtered.length, page, pages: Math.max(1, Math.ceil(filtered.length / limit)), truncated: filtered.length > page * limit, items: filtered.slice((page - 1) * limit, page * limit), system });
   });
 
   // records with money still to give back and no open dispute (overpayment, cancelled / refunded orders)
@@ -511,13 +558,9 @@ module.exports = function registerV462Routes(app, deps) {
     const split = Number.isSafeInteger(refund) && refund > 0 && refund <= remaining ? refundSplit(rec, orderValue, received, refund, type) : { error: remaining };
     if (split.error !== undefined) return res.status(400).json({ error: `Số tiền hoàn phải là số nguyên từ 1đ đến ${Math.max(0, split.error).toLocaleString('vi-VN')}đ.`, code: 'REFUND_AMOUNT_INVALID' });
     // optional bank reference of the outgoing refund transfer: one transfer can only be recorded once, whenever it is retried
-    const refundRef = b.refundRef === undefined || b.refundRef === null || b.refundRef === '' ? '' : recon.canonRef(b.refundRef);
-    // REQUIRE_REFUND_REF=1 (recommended for the pilot): no refund is recorded without the bank reference of the outgoing transfer
-    if (!refundRef && process.env.REQUIRE_REFUND_REF === '1' && !isCash(rec)) return res.status(400).json({ error: 'Nhập mã giao dịch chuyển khoản hoàn tiền trên sao kê.', code: 'REFUND_REF_REQUIRED' });
-    if (refundRef && !/^[A-Z0-9._/-]{4,80}$/.test(refundRef)) return res.status(400).json({ error: 'Mã giao dịch hoàn tiền không hợp lệ.', code: 'REFUND_REF_INVALID' });
-    if (refundRef && [...(db.orders || []), ...(db.errands || [])].some((r) => refundRows(r).some((x) => x.refundRef === refundRef))) {
-      return res.status(409).json({ error: 'Mã giao dịch hoàn tiền này đã được ghi cho một lần hoàn khác.', code: 'REFUND_REF_USED' });
-    }
+    const ref = refundRefOf(db, rec, b.refundRef);
+    if (ref.error) return res.status(ref.status).json(ref.error);
+    const refundRef = ref.value;
     const { row, reversed } = writeRefund(db, kind, rec, orderValue, received, refund, split, { note });
     if (refundRef) row.refundRef = refundRef;
     if (intent) Object.assign(intent, { status: 'RECORDED', refundId: row.id, recordedAt: new Date().toISOString() });

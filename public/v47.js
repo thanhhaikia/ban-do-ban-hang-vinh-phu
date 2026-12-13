@@ -19,6 +19,16 @@
   let filter = 'all';
   let query = '';
   let staleDays = 14;
+  let saving = false;
+  let conflictIds = {}; // id -> message shown on the row
+  const draftKey = () => 'quickStockDraft:' + ((A().state.merchantShop || {}).id || '');
+  const keepDraft = () => {
+    try {
+      const d = {};
+      for (const p of dirtyList()) d[p.id] = edits[p.id];
+      Object.keys(d).length ? sessionStorage.setItem(draftKey(), JSON.stringify(d)) : sessionStorage.removeItem(draftKey());
+    } catch (_) {}
+  };
 
   function css() {
     if (document.getElementById('v47css')) return;
@@ -53,7 +63,16 @@
     document.head.appendChild(st);
   }
 
-  const cur = (p) => Object.assign({ price: p.price, stockQty: p.stockQty, inStock: p.inStock !== false }, edits[p.id] || {});
+  const cur = (p) => {
+    const e = edits[p.id] || {};
+    const c = Object.assign({ price: p.price, stockQty: p.stockQty, inStock: p.inStock !== false }, e);
+    // a typed stock decides "còn / hết" unless the shop pressed the button after typing
+    if (e.stockQty !== undefined && e.inStock === undefined) {
+      const q = parseQty(e.stockQty);
+      if (!Number.isNaN(q)) c.inStock = q > 0;
+    }
+    return c;
+  };
   const isDirty = (p) => {
     const e = edits[p.id];
     return !!e && (e.priceConfirmed || (e.price !== undefined && String(e.price) !== String(p.price)) || (e.stockQty !== undefined && String(e.stockQty) !== String(p.stockQty)) || (e.inStock !== undefined && e.inStock !== (p.inStock !== false)));
@@ -78,18 +97,21 @@
     const tags = [
       a.outOfStock ? '<span class="qs-tag" style="background:#fee2e2;color:#991b1b;">Hết hàng</span>' : '',
       a.lowStock ? '<span class="qs-tag" style="background:#fef3c7;color:#92400e;">Sắp hết</span>' : '',
-      a.stalePrice ? `<span class="qs-tag" style="background:#e0e7ff;color:#3730a3;">Giá ${a.priceAgeDays} ngày chưa cập nhật</span>` : ''
+      a.stalePrice ? `<span class="qs-tag" style="background:#e0e7ff;color:#3730a3;">Giá ${a.priceAgeDays} ngày chưa cập nhật</span>` : '',
+      a.packPricesToCheck ? '<span class="qs-tag" style="background:#ffedd5;color:#9a3412;">Kiểm tra giá thùng / bao</span>' : ''
     ].join('');
+    const warn = conflictIds[p.id] ? `<div class="qs-sub" style="color:#b91c1c;font-weight:600;">${esc(conflictIds[p.id])}</div>` : '';
+    const dis = saving ? 'disabled' : '';
     const confirmed = edits[p.id] && edits[p.id].priceConfirmed;
-    return `<div class="qs-row ${isDirty(p) ? 'dirty' : ''}" data-id="${esc(p.id)}">
+    return `<div class="qs-row ${conflictIds[p.id] ? 'bad' : isDirty(p) ? 'dirty' : ''}" data-id="${esc(p.id)}">
       <div>
         <div class="qs-name">${esc(p.name)}</div>
         <div class="qs-sub">${esc(p.unit || '')}${p.brand ? ' · ' + esc(p.brand) : ''}</div>
-        <div>${tags}${a.stalePrice ? `<button type="button" class="qs-ok" data-ok="1">${confirmed ? '✓ Đã xác nhận giá' : 'Giá vẫn đúng'}</button>` : ''}</div>
+        <div>${tags}${a.stalePrice ? `<button type="button" class="qs-ok" data-ok="1">${confirmed ? '✓ Đã xác nhận giá' : 'Giá vẫn đúng'}</button>` : ''}</div>${warn}
       </div>
-      <input type="text" inputmode="numeric" data-f="price" value="${esc(c.price)}" aria-label="Giá bán (đ)">
-      <input type="text" inputmode="decimal" data-f="stockQty" value="${esc(c.stockQty == null ? '' : c.stockQty)}" aria-label="Tồn kho">
-      <button type="button" class="qs-toggle ${c.inStock ? 'in' : 'out'}" data-toggle="1">${c.inStock ? 'Còn' : 'Hết'}</button>
+      <input type="text" inputmode="numeric" ${dis} data-f="price" value="${esc(c.price)}" aria-label="Giá bán (đ)">
+      <input type="text" inputmode="decimal" ${dis} data-f="stockQty" value="${esc(c.stockQty == null ? '' : c.stockQty)}" aria-label="Tồn kho">
+      <button type="button" ${dis} class="qs-toggle ${c.inStock ? 'in' : 'out'}" data-toggle="1">${c.inStock ? 'Còn' : 'Hết'}</button>
     </div>`;
   }
 
@@ -115,59 +137,85 @@
   function foot(msg) {
     const box = document.getElementById('quickStock');
     const d = dirtyList().length;
-    box.querySelector('footer button').disabled = !d;
+    box.querySelector('footer button').disabled = !d || saving;
+    keepDraft();
     box.querySelector('footer button').textContent = d ? `💾 Lưu ${d} thay đổi` : 'Chưa có thay đổi';
     box.querySelector('.qs-msg').textContent = msg || 'Sửa giá, tồn kho rồi bấm Lưu một lần.';
   }
 
-  async function load() {
+  async function load(keepEdits) {
     const res = await A().apiRequest('/api/shops/me/products', { auth: true });
     products = (res.products || []).slice().sort((a, b) => {
       const w = (p) => (p.attention.outOfStock ? 0 : p.attention.lowStock ? 1 : p.attention.stalePrice ? 2 : 3);
       return w(a) - w(b) || String(a.name).localeCompare(String(b.name), 'vi');
     });
     staleDays = (res.attention && res.attention.stalePriceDays) || 14;
-    edits = {};
+    if (!keepEdits) edits = {};
+    for (const id of Object.keys(edits)) if (!products.some((p) => p.id === id)) delete edits[id];
     render();
   }
 
   async function save() {
+    if (saving) return;
     const box = document.getElementById('quickStock');
     const items = [];
-    let bad = null;
+    const bad = [];
+    conflictIds = {};
     for (const p of dirtyList()) {
       const e = edits[p.id];
       const it = { id: p.id, expectedUpdatedAt: p.updatedAt || null };
       if (e.price !== undefined && String(e.price) !== String(p.price)) {
         it.price = parseMoney(e.price);
-        if (Number.isNaN(it.price)) bad = bad || p.id;
+        if (Number.isNaN(it.price)) bad.push(p.id);
       }
       if (e.stockQty !== undefined && String(e.stockQty) !== String(p.stockQty)) {
         it.stockQty = parseQty(e.stockQty);
-        if (Number.isNaN(it.stockQty)) bad = bad || p.id;
+        if (Number.isNaN(it.stockQty)) bad.push(p.id);
       }
       if (e.inStock !== undefined) it.inStock = e.inStock;
+      // "còn hàng" with a stock of 0 is a contradiction: ask for a number instead of guessing
+      if (it.inStock === true && Number(it.stockQty !== undefined ? it.stockQty : p.stockQty) <= 0) {
+        bad.push(p.id);
+        conflictIds[p.id] = 'Đang bật "Còn" nhưng tồn kho là 0: nhập số tồn kho.';
+      }
+      if (it.stockQty !== undefined || it.inStock !== undefined) it.expectedStockVersion = (p.attention || {}).stockVersion || 0;
       if (e.priceConfirmed) it.priceConfirmed = true;
       items.push(it);
     }
-    const mark = (ids) => box.querySelectorAll('.qs-row').forEach((r) => r.classList.toggle('bad', ids.includes(r.dataset.id)));
-    if (bad) {
+    if (bad.length) {
       filter = 'dirty';
       render();
-      mark([bad]);
+      box.querySelectorAll('.qs-row').forEach((r) => r.classList.toggle('bad', bad.includes(r.dataset.id)));
       return foot('Dòng tô đỏ chưa đúng: giá chỉ nhập chữ số (30000 hoặc 30.000), tồn kho là số không âm.');
     }
-    const btn = box.querySelector('footer button');
-    btn.disabled = true;
+    if (items.length > 200) return foot(`Đang sửa ${items.length} mặt hàng: mỗi lần lưu tối đa 200. Lưu bớt rồi sửa tiếp.`);
+    saving = true;
+    render();
+    foot('Đang lưu...');
     try {
       const out = await A().apiRequest('/api/shops/me/products/bulk', { method: 'PATCH', auth: true, body: { items } });
+      saving = false;
+      filter = 'all';
       await load();
-      foot(`Đã lưu ${out.updatedCount} mặt hàng.`);
+      const packs = (out.packWarnings || []).map((w) => w.name);
+      foot(`Đã lưu ${out.updatedCount} mặt hàng.` + (packs.length ? ` Nhớ kiểm tra giá thùng / bao của: ${packs.slice(0, 4).join(', ')}${packs.length > 4 ? '…' : ''}.` : ''));
       A().showToast(`Đã cập nhật ${out.updatedCount} mặt hàng.`);
       if (A().refreshMerchant) A().refreshMerchant();
     } catch (err) {
+      saving = false;
+      const list = (err.payload && err.payload.conflicts) || [];
+      if (list.length) {
+        // nothing was saved: reload the real numbers, keep what the shop typed, and point at the rows to re-check
+        await load(true).catch(() => {});
+        for (const c of list) {
+          conflictIds[c.id] = `Vừa thay đổi: hiện còn ${c.stockQty}, giá ${Number(c.price).toLocaleString('vi-VN')}đ. Kiểm tra lại số bạn nhập rồi bấm Lưu.`;
+        }
+        filter = 'dirty';
+        render();
+        return foot(`Chưa lưu: ${list.length} mặt hàng vừa thay đổi (có đơn mới hoặc sửa ở máy khác). Xem dòng tô đỏ rồi Lưu lại.`);
+      }
+      render();
       foot(err.message);
-      btn.disabled = false;
     }
   }
 
@@ -186,7 +234,10 @@
       box.addEventListener('click', (ev) => {
         const t = ev.target;
         if (t.dataset.close) {
+          if (saving) return;
           if (dirtyList().length && !confirm('Còn thay đổi chưa lưu. Đóng và bỏ các thay đổi?')) return;
+          edits = {};
+          keepDraft();
           box.remove();
         } else if (t.dataset.chip) {
           filter = t.dataset.chip;
@@ -197,6 +248,8 @@
           const row = t.closest('.qs-row');
           const p = products.find((x) => x.id === row.dataset.id);
           const e = (edits[p.id] = edits[p.id] || {});
+          if (saving) return;
+          delete conflictIds[p.id];
           if (t.dataset.toggle) e.inStock = !cur(p).inStock;
           else e.priceConfirmed = !e.priceConfirmed;
           row.outerHTML = rowHtml(p);
@@ -217,14 +270,32 @@
         const row = t.closest('.qs-row');
         if (!row || !t.dataset.f) return;
         const p = products.find((x) => x.id === row.dataset.id);
-        (edits[p.id] = edits[p.id] || {})[t.dataset.f] = t.value.trim();
+        const e = (edits[p.id] = edits[p.id] || {});
+        e[t.dataset.f] = t.value.trim();
+        if (t.dataset.f === 'stockQty') {
+          // the number typed now decides còn / hết
+          delete e.inStock;
+          const c = cur(p);
+          const btn = row.querySelector('.qs-toggle');
+          btn.className = 'qs-toggle ' + (c.inStock ? 'in' : 'out');
+          btn.textContent = c.inStock ? 'Còn' : 'Hết';
+        }
         row.classList.toggle('dirty', isDirty(p));
         row.classList.remove('bad');
         foot();
       });
     }
     box.querySelector('.qs-list').innerHTML = '<div class="qs-sub" style="padding:20px;text-align:center;">Đang tải...</div>';
-    load().catch((err) => (box.querySelector('.qs-list').textContent = err.message));
+    conflictIds = {};
+    try {
+      edits = JSON.parse(sessionStorage.getItem(draftKey()) || '{}') || {};
+    } catch (_) {
+      edits = {};
+    }
+    const restored = Object.keys(edits).length;
+    load(true)
+      .then(() => restored && dirtyList().length && foot(`Đã khôi phục ${dirtyList().length} thay đổi chưa lưu từ lần trước.`))
+      .catch((err) => (box.querySelector('.qs-list').textContent = err.message));
   }
 
   function mount() {

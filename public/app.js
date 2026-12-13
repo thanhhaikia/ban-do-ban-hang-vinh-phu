@@ -3629,7 +3629,7 @@
     document.getElementById('profBaseShipFee').value = shop.baseShipFee ?? 10000;
     document.getElementById('profShipFeePerKm').value = shop.shipFeePerKm ?? 3000;
     document.getElementById('profFreeShipMin').value = shop.freeShipMinOrder ?? 300000;
-    document.getElementById('profBankBin').value = shop.bankBin || '970436';
+    document.getElementById('profBankBin').value = shop.bankBin || '';
     document.getElementById('profBankAccountNo').value = shop.bankAccountNo || '';
     document.getElementById('profBankAccountName').value = shop.bankAccountName || '';
 
@@ -3768,7 +3768,7 @@
       .map((b) => `<option value="${esc(b.bin)}">${esc(b.shortName)} (${esc(b.bin)}) — ${esc(b.name)}</option>`)
       .join('');
     document.getElementById('regBankBin').innerHTML = bankOptions;
-    document.getElementById('profBankBin').innerHTML = bankOptions;
+    document.getElementById('profBankBin').innerHTML = '<option value="">— Chọn ngân hàng —</option>' + bankOptions;
   }
 
   // --------------------------------------------------------------------------

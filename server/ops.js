@@ -229,6 +229,8 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
   // key and off-server folder are checked before anything is written: a wrong key or an unmounted
   // folder fails the backup (and shows in /admin) instead of silently leaving only a local copy
   const key = backupKey();
+  // an off-server folder only ever receives encrypted copies
+  if (!key && process.env.BACKUP_OFFSITE_DIR) throw new Error('BACKUP_OFFSITE_DIR is set but BACKUP_KEY is missing: refusing to write an unencrypted backup');
   const offsite = key && process.env.BACKUP_OFFSITE_DIR ? process.env.BACKUP_OFFSITE_DIR : null;
   if (offsite) {
     if (!fs.existsSync(offsite) || !fs.statSync(offsite).isDirectory()) throw new Error(`BACKUP_OFFSITE_DIR ${offsite} is not available (not mounted?)`);

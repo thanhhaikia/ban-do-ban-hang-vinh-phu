@@ -540,7 +540,7 @@ function sanitizeOrderForTracking(order) {
   const broken = !!require('./utils/recon').dataProblem(order);
   const { owed, net: netPaid, due } = broken ? { owed: total, net: 0, due: total } : require('./utils/recon').amountDue(order, total);
   // after the customer reported the transfer the server stops handing out the QR (an old tab cannot pay twice)
-  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED', 'CUSTOMER_MARKED_PAID'].includes(order.paymentStatus) && !['CANCELLED', 'REJECTED', 'COMPLETED'].includes(order.status) && due > 0 && !broken;
+  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED', 'CUSTOMER_MARKED_PAID'].includes(order.paymentStatus) && !['CANCELLED', 'REJECTED'].includes(order.status) && due > 0 && !broken;
   const safeShop =
     safe.shop && !payable
       ? {
@@ -1216,6 +1216,12 @@ app.post('/api/shops/me/products/from-template', requireMemberShop, (req, res) =
 // Quick price / stock update: validated as a whole (nothing is written unless every row is valid and
 // still at the version the shop was looking at), so two phones editing at once cannot overwrite each other.
 const BULK_MAX = 200;
+// every change of stock (order placed, order cancelled, shop edit) moves this counter: a screen that was
+// opened before the change can no longer save its old stock number over the new one
+const bumpStock = (p) => {
+  p.stockVersion = (Number(p.stockVersion) || 0) + 1;
+};
+const packUnits = (p) => (Array.isArray(p.unitOptions) ? p.unitOptions.filter((u) => (u.conversionFactor || 1) !== 1) : []);
 const STALE_PRICE_DAYS = Number(process.env.STALE_PRICE_DAYS) || 14;
 const priceAgeDays = (p) => Math.floor((Date.now() - Date.parse(p.priceUpdatedAt || p.createdAt || 0)) / 86400000);
 const lowStockAt = (p) => (Number.isFinite(p.lowStockAt) && p.lowStockAt >= 0 ? p.lowStockAt : 5);
@@ -1225,6 +1231,8 @@ function productAttention(p) {
     outOfStock: out,
     lowStock: !out && typeof p.stockQty === 'number' && p.stockQty <= lowStockAt(p),
     stalePrice: priceAgeDays(p) >= STALE_PRICE_DAYS,
+    packPricesToCheck: !!p.packPricesToCheck,
+    stockVersion: Number(p.stockVersion) || 0,
     priceAgeDays: priceAgeDays(p)
   };
 }
@@ -1269,16 +1277,28 @@ app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
       if (typeof item.inStock !== 'boolean') errors.push({ id, field: 'inStock' });
       next.inStock = item.inStock;
     }
-    if (item.expectedUpdatedAt !== undefined && item.expectedUpdatedAt !== (prod.updatedAt || null)) conflicts.push({ id, name: prod.name });
+    const touchesStock = next.stockQty !== undefined || next.inStock !== undefined;
+    // stock edits must say which stock they were looking at
+    if (touchesStock && !Number.isInteger(item.expectedStockVersion)) errors.push({ id, field: 'expectedStockVersion' });
+    const finalQty = next.stockQty !== undefined ? next.stockQty : prod.stockQty;
+    if (next.inStock === true && typeof finalQty === 'number' && finalQty <= 0) errors.push({ id, field: 'inStock' });
+    if (
+      (item.expectedUpdatedAt !== undefined && item.expectedUpdatedAt !== (prod.updatedAt || null)) ||
+      (touchesStock && Number.isInteger(item.expectedStockVersion) && item.expectedStockVersion !== (Number(prod.stockVersion) || 0))
+    ) {
+      conflicts.push({ id, name: prod.name, price: prod.price, stockQty: prod.stockQty, inStock: prod.inStock !== false, stockVersion: Number(prod.stockVersion) || 0, updatedAt: prod.updatedAt || null });
+    }
     plan.push({ prod, next, priceConfirmed: item.priceConfirmed === true });
   }
   if (errors.length) return res.status(400).json({ error: 'Có dòng không hợp lệ (giá là số nguyên đồng, tồn kho là số không âm). Chưa lưu dòng nào.', code: 'BULK_INVALID', errors });
-  if (conflicts.length) return res.status(409).json({ error: `Mặt hàng vừa được sửa ở nơi khác: ${conflicts.map((c) => c.name).slice(0, 5).join(', ')}. Tải lại rồi sửa tiếp. Chưa lưu dòng nào.`, code: 'BULK_CONFLICT', conflicts });
+  if (conflicts.length) return res.status(409).json({ error: `Tồn kho hoặc giá vừa thay đổi (có đơn mới hoặc sửa ở máy khác): ${conflicts.map((c) => c.name).slice(0, 5).join(', ')}. Tải lại rồi sửa tiếp. Chưa lưu dòng nào.`, code: 'BULK_CONFLICT', conflicts });
   const now = new Date().toISOString();
   for (const { prod, next, priceConfirmed } of plan) {
     if (next.price !== undefined && next.price !== prod.price) {
       prod.price = next.price;
       prod.priceUpdatedAt = now;
+      // pack / wholesale units keep their own price: flag them so the shop checks them
+      if (packUnits(prod).length) prod.packPricesToCheck = true;
       if (Array.isArray(prod.unitOptions) && prod.unitOptions.length) {
         const baseOpt = prod.unitOptions.find((u) => (u.conversionFactor || 1) === 1);
         if (baseOpt) baseOpt.price = next.price;
@@ -1294,12 +1314,14 @@ app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
     }
     if (next.lowStockAt !== undefined) prod.lowStockAt = next.lowStockAt;
     if (next.inStock !== undefined) prod.inStock = next.inStock;
+    if (next.stockQty !== undefined || next.inStock !== undefined) bumpStock(prod);
     prod.updatedAt = now;
   }
   shop.updatedAt = now;
   recordAuditLog(db, { actor: 'shop', action: 'PRODUCTS_BULK_UPDATED', shopId: shop.id, detail: `${plan.length} mặt hàng` });
   saveDb(db);
-  return res.json({ ok: true, updatedCount: plan.length, products: plan.map(({ prod }) => ({ ...prod, attention: productAttention(prod) })) });
+  const packWarnings = plan.filter(({ prod }) => prod.packPricesToCheck).map(({ prod }) => ({ id: prod.id, name: prod.name, units: packUnits(prod).map((u) => ({ unit: u.unit, price: u.price })) }));
+  return res.json({ ok: true, updatedCount: plan.length, packWarnings, products: plan.map(({ prod }) => ({ ...prod, attention: productAttention(prod) })) });
 });
 
 app.patch('/api/shops/me/products/:productId/toggle-stock', requireMemberShop, (req, res) => {
@@ -1313,6 +1335,7 @@ app.patch('/api/shops/me/products/:productId/toggle-stock', requireMemberShop, (
   }
   prod.inStock =
     req.body && req.body.inStock !== undefined ? Boolean(req.body.inStock) : !prod.inStock;
+  bumpStock(prod);
   prod.updatedAt = new Date().toISOString();
   saveDb(db);
   return res.json({ product: prod });
@@ -1379,6 +1402,9 @@ app.put('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
     return res.status(400).json({ error: 'Tên mặt hàng không được để trống.' });
   }
 
+  // fields the form does not carry; the full form also covers pack prices, so that flag is cleared
+  if (db.products[idx].lowStockAt !== undefined) updated.lowStockAt = db.products[idx].lowStockAt;
+  updated.stockVersion = (Number(db.products[idx].stockVersion) || 0) + 1;
   db.products[idx] = updated;
   shop.updatedAt = new Date().toISOString();
   saveDb(db);
@@ -2017,6 +2043,7 @@ app.post('/api/orders', orderCreateLimiter, (req, res) => {
     if (prod && typeof prod.stockQty === 'number') {
       const deduct = roundStock(Number(item.baseUnitsDeducted) || item.quantity);
       prod.stockQty = roundStock(Math.max(0, prod.stockQty - deduct));
+      bumpStock(prod);
       if (prod.stockQty <= 0) {
         prod.stockQty = 0;
         prod.inStock = false;
@@ -2287,6 +2314,7 @@ function handleUpdateOrderStatus(req, res) {
         if (prod && typeof prod.stockQty === 'number') {
           const restore = roundStock(Number(item.baseUnitsDeducted) || item.quantity || 0);
           prod.stockQty = roundStock(prod.stockQty + restore);
+          bumpStock(prod);
           if (prod.stockQty > 0) prod.inStock = true;
         }
       }

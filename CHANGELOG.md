@@ -2,6 +2,25 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.7.1 — Chống ghi đè tồn kho, hộp thư Admin gộp theo đơn (sửa theo góp ý C và D ở V4.7.0)
+- **Tồn kho có số phiên bản (`stockVersion`)**: đặt hàng, hủy đơn, bật/tắt còn hàng, sửa mặt hàng đều tăng phiên bản.
+  - Lưu hàng loạt có sửa tồn kho phải gửi `expectedStockVersion`; lệch thì `BULK_CONFLICT`, không lưu dòng nào. Sửa riêng giá vẫn lưu được.
+  - "Còn hàng" với tồn kho 0 bị từ chối.
+- **Màn hình cập nhật nhanh** (`public/v47.js`):
+  - Khóa ô nhập trong lúc đang lưu.
+  - Bị xung đột: tải lại số thật, giữ số shop đã nhập, tô đỏ dòng và ghi rõ "hiện còn X".
+  - Gõ số tồn kho thì nút Còn / Hết đổi theo. Thay đổi chưa lưu được giữ lại khi tải lại trang (trong cùng tab).
+  - Đổi giá mặt hàng có đơn vị thùng / bao: nhắc kiểm tra giá các đơn vị đó (chưa tự tính lại).
+- **Hộp thư Admin** (`GET /api/admin/inbox`): mỗi đơn một dòng gồm mọi việc của đơn đó, thời gian chờ, lọc theo loại việc, phân trang, liên kết tới mục xử lý.
+  - Bỏ đơn đã hủy / từ chối, bỏ dòng "còn thiếu 0đ"; hiện cả đơn đã hoàn tất còn thiếu tiền.
+  - Cảnh báo thêm khi `BACKUP_KEY` sai định dạng hoặc thư mục `BACKUP_OFFSITE_DIR` không truy cập được.
+- **Hoàn tiền trong khiếu nại**: cùng quy tắc mã giao dịch với hoàn tiền thường (`REQUIRE_REFUND_REF=1` thì bắt buộc, không trùng mã).
+- **Đơn đã hoàn tất còn thiếu tiền**: trang theo dõi vẫn hiện số tiền thiếu và mã QR.
+- **Sao lưu**: đặt `BACKUP_OFFSITE_DIR` mà thiếu `BACKUP_KEY` thì từ chối sao lưu, không ghi bản chưa mã hóa.
+- **Hồ sơ shop**: không còn ngân hàng mặc định Vietcombank; shop phải tự chọn ngân hàng.
+- Chưa làm: màn hình sửa dữ liệu tiền lỗi, phân công việc trong hộp thư, xoay khóa sao lưu, đo "10 mặt hàng / 60 giây" trên điện thoại thật.
+- QA: 174/174.
+
 ## v4.7.0 — Cập nhật nhanh giá / tồn kho cho shop, hộp thư việc cần xử lý cho Admin (ưu tiên 1 Swarm thống nhất)
 - **Kênh Chủ Shop, nút "⚡ Cập nhật nhanh giá / tồn kho"** (`public/v47.js`):
   - Một màn hình sửa giá, tồn kho, bật/tắt còn hàng cho nhiều mặt hàng, lưu một lần.
