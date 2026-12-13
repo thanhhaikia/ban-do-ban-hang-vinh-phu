@@ -332,16 +332,20 @@ async function callProvider(cfg, secret, system, history, message) {
   }
 }
 
+// absent token counts are 0; present but malformed ones become NaN so settlement halts paid AI
+const tok = (v) => (v === undefined || v === null ? 0 : typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : NaN);
+
 function parseUsage(style, data) {
   if (style === 'gemini') {
     const u = data.usageMetadata;
     if (!u || u.promptTokenCount === undefined) return null;
-    return { input: Number(u.promptTokenCount) || 0, output: (Number(u.candidatesTokenCount) || 0) + (Number(u.thoughtsTokenCount) || 0), cached: Number(u.cachedContentTokenCount) || 0 };
+    return { input: tok(u.promptTokenCount), output: tok(u.candidatesTokenCount) + tok(u.thoughtsTokenCount), cached: tok(u.cachedContentTokenCount) };
   }
   const u = data.usage;
   if (!u || u.prompt_tokens === undefined) return null;
-  const cached = Number(u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || Number(u.prompt_cache_hit_tokens) || 0;
-  return { input: Number(u.prompt_tokens) || 0, output: Number(u.completion_tokens) || 0, cached };
+  const details = u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens;
+  const cached = details !== undefined && details !== null ? tok(details) : tok(u.prompt_cache_hit_tokens);
+  return { input: tok(u.prompt_tokens), output: tok(u.completion_tokens), cached };
 }
 
 // ---------------------------------------------------------------------------
@@ -439,7 +443,7 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   const exp0 = !r && st.expired ? st.expired[id] : null;
   // fail closed on anything we cannot account for: unknown reservation, corrupted reservation or usage
   const okNum = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
-  const badUsage = usage && !['input', 'output'].every((k) => okNum(Number(usage[k]))) ;
+  const badUsage = usage && (!['input', 'output'].every((k) => okNum(usage[k])) || (usage.cached !== undefined && usage.cached !== null && (!okNum(usage.cached) || usage.cached > usage.input)));
   const badResv = r && !okNum(r.nano);
   if ((!r && !exp0) || badUsage || badResv) {
     status = !r && !exp0 ? 'UNKNOWN_RESERVATION' : badUsage ? 'BAD_USAGE' : 'BAD_RESERVATION';

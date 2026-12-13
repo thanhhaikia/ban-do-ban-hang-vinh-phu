@@ -173,11 +173,13 @@ module.exports = function registerV462Routes(app, deps) {
       // validate everything first; nothing is written unless the whole decision is valid
       const orderValue = kinds[kind].paidTotal(rec);
       let receipt = null;
+      let receiptConfirm = false;
       // a new bank receipt is required when nothing is reconciled yet, optional (extra transfer) otherwise
       if (needsRecon(rec) || (b.paymentRef !== undefined && b.paymentRef !== null && b.paymentRef !== '')) {
         const chk = recon.checkReceipt(db, rec, orderValue, b.receivedAmount, b.paymentRef);
         if (chk.error) return res.status(chk.status).json(chk.error);
         receipt = chk.receipt;
+        receiptConfirm = chk.confirm;
       }
       const receivedTotal = rec.paymentStatus === 'PAID' && isCash(rec) ? orderValue : recon.receivedTotal(rec, orderValue) + (receipt ? receipt.amount : 0);
       const paymentRef = receipt ? receipt.ref : '';
@@ -187,7 +189,7 @@ module.exports = function registerV462Routes(app, deps) {
         return res.status(400).json({ error: `Số tiền hoàn phải từ 1đ đến ${Math.max(0, remaining).toLocaleString('vi-VN')}đ (tiền thực nhận trừ phần đã hoàn).`, code: 'REFUND_AMOUNT_INVALID' });
       }
       if (receipt) {
-        recon.addReceipt(rec, orderValue, receipt, { by: 'admin', note: note.slice(0, 200) });
+        recon.addReceipt(rec, orderValue, receipt, { by: 'admin', note: note.slice(0, 200) }, receiptConfirm);
         recordAuditLog(db, { actor: 'admin', action: 'REFUND_PAYMENT_VERIFIED_BY_ADMIN', shopId: rec.shopId, detail: `${kind} #${code} · thực nhận ${receipt.amount}đ · mã GD ${paymentRef} · ${note.slice(0, 100)}` });
       }
       refundRow = { id: `rf_${crypto.randomBytes(6).toString('hex')}`, disputeId: rec.dispute.id, amount: refund, paymentVerified: rec.paymentStatus === 'PAID' ? 'PAID' : 'ADMIN_CONFIRMED', paymentRef, note, at: new Date().toISOString() };
@@ -200,7 +202,7 @@ module.exports = function registerV462Routes(app, deps) {
         const total = kinds[kind].paidTotal(rec);
         const already = (db.pointsLedger || []).filter((e) => e.orderId === rec.id && e.type === 'REFUND_REVERSAL').reduce((s, e) => s - e.points, 0);
         // points the order is still entitled to after all refunds (same rule as earnPointsForOrder)
-        const entitled = total > 0 ? Math.floor(((Number(rec.pointsToEarn) || 0) * Math.max(0, total - rec.refundedAmount)) / total) : 0;
+        const entitled = total > 0 ? Math.floor(((Number(rec.pointsToEarn) || 0) * Math.max(0, total - Math.max(0, rec.refundedAmount - recon.overpaid(rec, total)))) / total) : 0;
         reversed = earn ? Math.max(0, earn.points - entitled - already) : 0;
         if (reversed > 0) {
           addLedgerEntry(db, { shopId: rec.shopId, customerPhone: earn.customerPhone, orderId: rec.id, orderCode: code, type: 'REFUND_REVERSAL', points: -reversed, verified: earn.verified === true, eventKey: `REFUND:${refundRow.id}` });
@@ -230,11 +232,13 @@ module.exports = function registerV462Routes(app, deps) {
     const b = req.body || {};
     const note = clean(b.note, 200);
     const orderValue = kinds[kind].paidTotal(rec);
-    const chk = recon.checkReceipt(db, rec, orderValue, b.amount, b.paymentRef);
+    const allowOverCap = b.allowOverCap === true;
+    if (allowOverCap && note.length < 5) return res.status(400).json({ error: 'Ghi nhận vượt gấp đôi giá trị đơn cần ghi chú lý do (từ 5 ký tự).', code: 'OVERRIDE_NOTE_REQUIRED' });
+    const chk = recon.checkReceipt(db, rec, orderValue, b.amount, b.paymentRef, { allowOverCap });
     if (chk.error) return res.status(chk.status).json(chk.error);
-    recon.addReceipt(rec, orderValue, chk.receipt, { by: 'admin', note });
+    recon.addReceipt(rec, orderValue, chk.receipt, { by: 'admin', note, ...(allowOverCap ? { overCap: true } : {}) }, chk.confirm);
     const code = kinds[kind].code(rec);
-    recordAuditLog(db, { actor: 'admin', action: 'BANK_RECEIPT_RECORDED', shopId: rec.shopId, detail: `${kind} #${code} · ${chk.receipt.amount}đ · mã GD ${chk.receipt.ref}${note ? ` · ${note}` : ''}` });
+    recordAuditLog(db, { actor: 'admin', action: chk.confirm ? 'BANK_RECEIPT_CONFIRMED' : allowOverCap ? 'BANK_RECEIPT_RECORDED_OVER_CAP' : 'BANK_RECEIPT_RECORDED', shopId: rec.shopId, detail: `${kind} #${code} · ${chk.receipt.amount}đ · mã GD ${chk.receipt.ref}${note ? ` · ${note}` : ''}` });
     saveDb(db);
     res.status(201).json({ receivedTotal: recon.receivedTotal(rec, orderValue), orderValue, receipts: rec.bankReceipts.length });
   });

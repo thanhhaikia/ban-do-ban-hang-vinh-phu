@@ -1,58 +1,116 @@
-// Bank-payment reconciliation: every amount Admin finds on the bank statement is one receipt
-// { ref, amount } with a globally unique, canonical transaction reference.
+// Bank-payment reconciliation: every amount found on a bank statement is one receipt
+// { ref, amount, by } with a globally unique, canonical transaction reference.
+// Shops declare receipts from their own statement when they mark a transfer order PAID;
+// only Admin-recorded (or Admin-confirmed) receipts count for refunds.
 const REF_RE = /^[A-Z0-9._/-]{4,80}$/;
+const MAX_RECEIPTS_PER_CALL = 5;
 const canonRef = (v) =>
   String(v || '')
     .normalize('NFKC')
     .replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '')
     .toUpperCase();
+const isCashMethod = (rec) => rec.paymentMethod === 'CASH_COD';
+const adminOk = (x) => x.by !== 'shop' || Boolean(x.verifiedBy);
+const posAmount = (x) => (Number.isFinite(Number(x.amount)) && Number(x.amount) > 0 ? Number(x.amount) : 0);
+const blank = (v) => v === undefined || v === null || v === '';
 
-function refsInUse(db) {
-  const used = new Set();
+function refOwners(db) {
+  const owners = new Map();
   for (const r of [...(db.orders || []), ...(db.errands || [])]) {
-    for (const ref of r.paymentRefs || []) used.add(canonRef(ref));
-    for (const x of r.bankReceipts || []) used.add(canonRef(x.ref));
+    for (const ref of r.paymentRefs || []) if (!owners.has(canonRef(ref))) owners.set(canonRef(ref), { rec: r, entry: null });
+    for (const x of r.bankReceipts || []) owners.set(canonRef(x.ref), { rec: r, entry: x });
   }
-  return used;
+  return owners;
 }
 
-// legacy records (before bankReceipts) only kept one verified amount: clamp it to the order value
-function receivedTotal(rec, orderValue) {
+// all=false: only Admin-verified money (refund cap); all=true: also shop-declared receipts (PAID gate)
+// legacy records (before bankReceipts) only kept one Admin-verified amount: clamp it to the order value
+function receivedTotal(rec, orderValue, { all = false } = {}) {
   if (Array.isArray(rec.bankReceipts) && rec.bankReceipts.length) {
-    return rec.bankReceipts.reduce((s, x) => s + (Number.isFinite(Number(x.amount)) && Number(x.amount) > 0 ? Number(x.amount) : 0), 0);
+    return rec.bankReceipts.filter((x) => all || adminOk(x)).reduce((s, x) => s + posAmount(x), 0);
   }
   return Math.min(Math.max(0, Number(rec.verifiedReceivedAmount) || 0), orderValue);
 }
 
-// returns { error, status } or { receipt } without touching the record
-function checkReceipt(db, rec, orderValue, amountRaw, refRaw) {
-  const amount = Math.round(Number(amountRaw));
+// returns { error, status } or { receipt, confirm } without touching the record
+function checkReceipt(db, rec, orderValue, amountRaw, refRaw, { by = 'admin', allowOverCap = false, pending = [] } = {}) {
+  const amount = typeof amountRaw === 'string' && amountRaw.trim() === '' ? NaN : Number(amountRaw);
   const ref = canonRef(refRaw);
-  if (!Number.isFinite(amount) || amount <= 0 || !ref) {
-    return { status: 400, error: { error: 'Nhập số tiền thực nhận trên sao kê và mã giao dịch ngân hàng.', code: 'REFUND_RECEIPT_REQUIRED' } };
+  if (!Number.isSafeInteger(amount) || amount <= 0 || !ref) {
+    return { status: 400, error: { error: 'Nhập số tiền thực nhận trên sao kê (số nguyên, đồng) và mã giao dịch ngân hàng.', code: 'REFUND_RECEIPT_REQUIRED' } };
   }
   if (!REF_RE.test(ref)) {
     return { status: 400, error: { error: 'Mã giao dịch chỉ gồm chữ A-Z, số, dấu . _ / - (4–80 ký tự).', code: 'PAYMENT_REF_INVALID' } };
   }
-  if (refsInUse(db).has(ref)) {
+  const owner = refOwners(db).get(ref);
+  if (owner || pending.some((p) => p.ref === ref)) {
+    // Admin confirming the very transaction the shop declared for this record, same amount
+    if (by === 'admin' && owner && owner.rec === rec && owner.entry && owner.entry.by === 'shop' && !owner.entry.verifiedBy && posAmount(owner.entry) === amount) {
+      return { receipt: { ref, amount }, confirm: true };
+    }
     return { status: 409, error: { error: 'Mã giao dịch này đã được ghi nhận rồi (cho đơn này hoặc đơn khác).', code: 'PAYMENT_REF_USED' } };
   }
-  // overpayment is allowed (and refundable) up to twice the order value, which also catches typos
-  if (receivedTotal(rec, orderValue) + amount > orderValue * 2) {
-    return { status: 400, error: { error: `Tổng tiền thực nhận không được vượt ${(orderValue * 2).toLocaleString('vi-VN')}đ (gấp đôi giá trị đơn).`, code: 'RECEIPT_TOTAL_TOO_HIGH' } };
+  // overpayment is allowed (and refundable) up to twice the order value, which also catches typos;
+  // Admin may record a larger real transfer with an explicit override and a note
+  const soFar = receivedTotal(rec, orderValue, { all: true }) + pending.reduce((s, p) => s + p.amount, 0);
+  if (!allowOverCap && soFar + amount > orderValue * 2) {
+    return { status: 400, error: { error: `Tổng tiền thực nhận không được vượt ${(orderValue * 2).toLocaleString('vi-VN')}đ (gấp đôi giá trị đơn). Admin có thể ghi nhận ngoại lệ kèm ghi chú.`, code: 'RECEIPT_TOTAL_TOO_HIGH' } };
   }
-  return { receipt: { ref, amount } };
+  return { receipt: { ref, amount }, confirm: false };
 }
 
-function addReceipt(rec, orderValue, receipt, meta) {
+function addReceipt(rec, orderValue, receipt, meta, confirm = false) {
   rec.bankReceipts = Array.isArray(rec.bankReceipts) ? rec.bankReceipts : [];
-  if (!rec.bankReceipts.length && Number(rec.verifiedReceivedAmount) > 0) {
-    rec.bankReceipts.push({ ref: canonRef((rec.paymentRefs || [])[0] || 'LEGACY'), amount: receivedTotal(rec, orderValue), legacy: true });
+  const now = new Date().toISOString();
+  if (confirm) {
+    const e = rec.bankReceipts.find((x) => canonRef(x.ref) === receipt.ref);
+    e.verifiedBy = meta.by;
+    e.verifiedAt = now;
+    if (meta.note) e.verifyNote = meta.note;
+  } else {
+    if (!rec.bankReceipts.length && Number(rec.verifiedReceivedAmount) > 0) {
+      rec.bankReceipts.push({ ref: canonRef((rec.paymentRefs || [])[0] || `LEGACY-${rec.id}`), amount: receivedTotal(rec, orderValue), by: 'admin', legacy: true });
+    }
+    rec.bankReceipts.push({ ...receipt, ...meta, at: now });
+    rec.paymentRefs = [...new Set([...(rec.paymentRefs || []), receipt.ref])];
   }
-  rec.bankReceipts.push({ ...receipt, ...meta, at: new Date().toISOString() });
-  rec.paymentRefs = [...new Set([...(rec.paymentRefs || []), receipt.ref])];
   rec.verifiedReceivedAmount = receivedTotal(rec, orderValue);
 }
+
+// Shop marks a transfer order PAID: its receipts (net of refunds) must cover the order value.
+// returns { error, status } or { receipts } (to be added after all other validation)
+function payGate(db, rec, orderValue, body) {
+  if (isCashMethod(rec)) return { receipts: [] };
+  const b = body || {};
+  const list = Array.isArray(b.receipts) ? b.receipts : blank(b.paymentRef) && blank(b.receivedAmount) ? [] : [{ amount: b.receivedAmount, paymentRef: b.paymentRef }];
+  if (list.length > MAX_RECEIPTS_PER_CALL) {
+    return { status: 400, error: { error: `Tối đa ${MAX_RECEIPTS_PER_CALL} giao dịch mỗi lần.`, code: 'TOO_MANY_RECEIPTS' } };
+  }
+  const pending = [];
+  for (const x of list) {
+    const chk = checkReceipt(db, rec, orderValue, x && x.amount, x && x.paymentRef, { by: 'shop', pending });
+    if (chk.error) return chk;
+    pending.push(chk.receipt);
+  }
+  const net = receivedTotal(rec, orderValue, { all: true }) + pending.reduce((s, p) => s + p.amount, 0) - (Number(rec.refundedAmount) || 0);
+  if (net < orderValue) {
+    return {
+      status: 400,
+      error: {
+        error: pending.length || net > 0
+          ? `Sao kê mới ghi nhận ${Math.max(0, net).toLocaleString('vi-VN')}đ, còn thiếu ${(orderValue - net).toLocaleString('vi-VN')}đ. Nhập đủ các giao dịch khách đã chuyển.`
+          : 'Đơn chuyển khoản: nhập số tiền và mã giao dịch trên sao kê ngân hàng của shop trước khi xác nhận đã thu tiền.',
+        code: pending.length || net > 0 ? 'PAYMENT_SHORT' : 'PAYMENT_RECEIPT_REQUIRED'
+      }
+    };
+  }
+  return { receipts: pending };
+}
+
+const applyShopReceipts = (rec, orderValue, receipts) => receipts.forEach((r) => addReceipt(rec, orderValue, r, { by: 'shop' }));
+
+// money above the order value (refunding it is not a refund of goods)
+const overpaid = (rec, orderValue) => Math.max(0, receivedTotal(rec, orderValue) - orderValue);
 
 // customers and shops never see bank references, statement amounts or receipt hashes
 function stripRecon(rec) {
@@ -61,4 +119,4 @@ function stripRecon(rec) {
   return rest;
 }
 
-module.exports = { canonRef, refsInUse, receivedTotal, checkReceipt, addReceipt, stripRecon };
+module.exports = { canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, overpaid, stripRecon, isCashMethod };

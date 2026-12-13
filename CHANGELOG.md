@@ -2,6 +2,15 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.9 — Trạng thái PAID gắn với sổ đối soát (P0 của C ở v4.6.8)
+- **Đơn chuyển khoản / VietQR**: shop chỉ đánh dấu "đã thanh toán" (đơn hàng) hoặc hoàn tất đơn mua hộ chuyển khoản khi nhập các giao dịch trên sao kê ngân hàng của shop (`receipts: [{amount, paymentRef}]`, tối đa 5, hoặc `receivedAmount` + `paymentRef`). Tổng giao dịch trừ tiền đã hoàn phải ≥ giá trị đơn, nếu thiếu thì báo `PAYMENT_SHORT`, chưa nhập thì `PAYMENT_RECEIPT_REQUIRED`. Tiền mặt COD không đổi.
+- **Shop khai, Admin xác nhận**: giao dịch shop khai không tính vào hạn mức hoàn tiền. Admin xác nhận bằng cách nhập lại đúng mã và đúng số tiền; lệch số tiền thì bị từ chối (`PAYMENT_REF_USED`).
+- **Vượt gấp đôi giá trị đơn**: Admin ghi nhận ngoại lệ bằng `allowOverCap: true` kèm ghi chú bắt buộc; nhật ký ghi `BANK_RECEIPT_RECORDED_OVER_CAP`.
+- **Điểm thưởng**: hoàn phần chuyển thừa không trừ điểm của hàng đã mua.
+- **AI**: số token phải là số không âm đúng kiểu; chuỗi, NaN, âm, hoặc token cache lớn hơn token đầu vào thì tự ngắt AI trả phí (`BAD_USAGE`).
+- Giao diện: chủ shop nhập từng giao dịch khi bấm "đã thanh toán" (đơn chuyển khoản) và khi hoàn tất đơn mua hộ chuyển khoản.
+- QA: 164/164.
+
 ## v4.6.8 — Sổ đối soát chuyển khoản (P0 của C) và các P1 của C, D ở v4.6.7
 - **Sổ đối soát chuyển khoản** (`server/utils/recon.js`): mỗi khoản tiền trên sao kê là một dòng `{mã GD, số tiền}` của đơn. Khách chuyển nhiều lần thì cộng dồn; chuyển thừa thì hoàn được phần thừa (tổng tối đa gấp đôi giá trị đơn để chặn gõ nhầm). Admin ghi nhận ở API `POST /api/admin/payments/:kind/:id/bank-receipts` hoặc nút "+ Chuyển khoản trên sao kê" trong mục khiếu nại.
 - **Mã giao dịch**: NFKC, bỏ khoảng trắng/ký tự vô hình, viết hoa, chỉ nhận A-Z 0-9 . _ / - (4–80 ký tự, chặn ký tự Unicode giả dạng). Mã đã ghi ở bất kỳ đơn nào, kể cả chính đơn đó, đều bị từ chối. Mã cũ cũng được chuẩn hóa trước khi so.

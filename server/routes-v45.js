@@ -884,6 +884,11 @@ module.exports = function registerV45Routes(app, deps) {
       if (!(req.body && req.body.paymentReceived === true)) {
         return res.status(400).json({ error: 'Xác nhận đã nhận đủ tiền của khách trước khi hoàn tất.', code: 'ERRAND_PAYMENT_CONFIRM_REQUIRED' });
       }
+      const t = totals(e);
+      const due = t.actualTotal != null ? t.actualTotal : t.quotedTotal;
+      const gate = require('./utils/recon').payGate(db, e, due, req.body);
+      if (gate.error) return res.status(gate.status).json(gate.error);
+      require('./utils/recon').applyShopReceipts(e, due, gate.receipts);
       e.paymentStatus = 'PAID';
       e.paidAt = new Date().toISOString();
     }

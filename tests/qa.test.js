@@ -329,7 +329,7 @@ function assert(cond, msg) {
     await req('/api/orders/' + qrOrd.data.order.id + '/status', {
       method: 'PATCH',
       headers: { Authorization: 'Bearer ' + s23Login.data.token },
-      body: JSON.stringify({ status: 'CONFIRMED', paymentStatus: 'PAID' })
+      body: JSON.stringify({ status: 'CONFIRMED', paymentStatus: 'PAID', receivedAmount: qrOrd.data.order.totalAmount, paymentRef: 'FT-QA-18' })
     });
     await req('/api/orders/' + qrOrd.data.order.id + '/status', {
       method: 'PATCH',
@@ -863,7 +863,7 @@ function assert(cond, msg) {
     await req('/api/orders/' + exactFeeOrd.data.order.id + '/status', {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${shop22Token}` },
-      body: JSON.stringify({ status: 'CONFIRMED', paymentStatus: 'PAID' })
+      body: JSON.stringify({ status: 'CONFIRMED', paymentStatus: 'PAID', receivedAmount: exactFeeOrd.data.order.totalAmount, paymentRef: 'FT-QA-48' })
     });
     const cancelPaidAttempt = await req('/api/orders/' + exactFeeOrd.data.order.id + '/status', {
       method: 'PATCH',
@@ -1128,7 +1128,7 @@ function assert(cond, msg) {
     const trDone = await complete(trCode);
     const trProof = { orderCode: trCode, trackingToken: trOrd.data.trackingToken };
     const trBalUnpaid = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000030' }), headers: { 'x-phone-token': tok30 } });
-    const trPaid = await req('/api/orders/' + trCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID' }) });
+    const trPaid = await req('/api/orders/' + trCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID', receivedAmount: trOrd.data.order.totalAmount, paymentRef: 'FT-QA-78' }) });
     await req('/api/orders/' + trCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID', note: 'replay' }) });
     const trBalPaid = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000030' }), headers: { 'x-phone-token': tok30 } });
     assert(trDone.status === 200 && !trDone.data.order.pointsEarned && trBalUnpaid.data.balance === 0 && trPaid.status === 200 && trBalPaid.data.balance === 20, '78. Points are credited only when the order is COMPLETED and PAID, exactly once (transfer paid after delivery)');
@@ -1232,7 +1232,7 @@ function assert(cond, msg) {
     const receipt = await req('/api/shops/me/errands/' + eId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [18000, 175000], note: 'Chợ Hà Lam', receiptImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' }) });
     const deliv = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) });
     const doneNoPay = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED' }) });
-    const done = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED', paymentReceived: true }) });
+    const done = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED', paymentReceived: true, receivedAmount: receipt.data.errand.actualTotal, paymentRef: 'FT-QA-89' }) });
     const custNotifs = await req('/api/errands/' + eCode + '/notifications', { headers: eTok });
     const custNotifsNoTok = await req('/api/errands/' + eCode + '/notifications');
     const custImg = await req('/api/errands/' + eCode + '/receipt-image', { headers: eTok });
@@ -1815,7 +1815,7 @@ function assert(cond, msg) {
     const tCode = tOrd.data.order.orderCode;
     await setStatus(tCode, 'CONFIRMED');
     await setStatus(tCode, 'SHIPPING');
-    await req('/api/orders/' + tCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED', paymentStatus: 'PAID' }) });
+    await req('/api/orders/' + tCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED', paymentStatus: 'PAID', receivedAmount: tOrd.data.order.totalAmount, paymentRef: 'FT-T161' }) });
     const tPaid = store.loadDb().orders.find((o) => o.orderCode === tCode).paymentStatus === 'PAID';
     await post('/api/orders/' + tCode + '/dispute', { type: 'DAMAGED', reason: 'Hàng hỏng khi nhận' }, { 'x-tracking-token': tOrd.data.trackingToken });
     const tRow = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === tCode);
@@ -1852,10 +1852,41 @@ function assert(cond, msg) {
     assert(scratch.meta.aiBudget.halted && scratch.meta.aiBudget.halted.reason === 'UNKNOWN_RESERVATION' && anonTransfer.data.code === 'TRACKING_AUTH_REQUIRED' && (susLogin.status === 403 || minimal(susLogin.data.shop)) && minimal(susAuthMe.data.shop), '163. Unknown AI reservation halts paid AI; dispute state hidden before auth; a suspended shop only gets a minimal profile from login and /api/auth/me');
 
     }
+    {
+      const o = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000097', 1);
+      const code = o.data.order.orderCode;
+      const total = o.data.order.totalAmount;
+      const url = '/api/orders/' + code + '/status';
+      const pay = (b) => req(url, { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID', ...b }) });
+      const p0 = await pay({});
+      const p1 = await pay({ receivedAmount: total - 1000, paymentRef: 'FT164A' });
+      const p2 = await pay({ receipts: [{ amount: total - 1000, paymentRef: 'ft 164a' }, { amount: 1000, paymentRef: 'FT164B' }] });
+      const brUrl = '/api/admin/payments/order/' + o.data.order.id + '/bank-receipts';
+      const cBad = await post(brUrl, { amount: 999, paymentRef: 'ft164b' }, admH);
+      const cOk = await post(brUrl, { amount: 1000, paymentRef: 'ft164b' }, admH);
+      const over = await post(brUrl, { amount: total * 3, paymentRef: 'FT164C', allowOverCap: true }, admH);
+      const overOk = await post(brUrl, { amount: total * 3, paymentRef: 'FT164C', allowOverCap: true, note: 'Khách chuyển nhầm, đã gọi xác nhận' }, admH);
+      const cfg = { inputPricePerM: 1, outputPricePerM: 1, dailyBudgetUsd: 1, monthlyBudgetUsd: 1 };
+      const sc = { meta: {} };
+      const rv = ai.reserveBudget(sc, cfg, 10);
+      ai.settleBudget(sc, cfg, rv.id, { input: 5, output: 1, cached: 9 });
+      const sc2 = { meta: {} };
+      const rv2 = ai.reserveBudget(sc2, cfg, 10);
+      ai.settleBudget(sc2, cfg, rv2.id, { input: '5', output: 1 });
+      assert(
+        p0.data.code === 'PAYMENT_RECEIPT_REQUIRED' && p1.data.code === 'PAYMENT_SHORT' && p2.status === 200 &&
+          store.loadDb().orders.find((x) => x.orderCode === code).paymentStatus === 'PAID' &&
+          cBad.data.code === 'PAYMENT_REF_USED' && cOk.status === 201 && cOk.data.receivedTotal === 1000 &&
+          over.data.code === 'OVERRIDE_NOTE_REQUIRED' && overOk.status === 201 && overOk.data.receivedTotal === 1000 + total * 3 &&
+          sc.meta.aiBudget.halted && sc.meta.aiBudget.halted.reason === 'BAD_USAGE' && sc2.meta.aiBudget.halted && sc2.meta.aiBudget.halted.reason === 'BAD_USAGE',
+        '164. Transfer PAID needs shop statement receipts covering the order (short/missing rejected); Admin confirms a shop receipt only at the same amount; over-cap needs a note; AI cached>input or string tokens halt'
+      );
+    }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
-    const EXPECTED_ASSERTS = 163;
+
+    const EXPECTED_ASSERTS = 164;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

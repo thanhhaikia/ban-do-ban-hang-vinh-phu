@@ -3550,6 +3550,22 @@
       .join('');
   }
 
+  // transfer orders: the shop types each transfer seen on its own bank statement
+  function collectBankReceipts(total) {
+    const receipts = [];
+    let sum = 0;
+    while (receipts.length < 5) {
+      const amount = Number(window.prompt(`Giao dịch ${receipts.length + 1}: số tiền trên sao kê ngân hàng (đ). Đơn ${Number(total).toLocaleString('vi-VN')}đ, đã nhập ${sum.toLocaleString('vi-VN')}đ:`, String(Math.max(0, total - sum))));
+      if (!amount) return null;
+      const paymentRef = window.prompt('Mã giao dịch ngân hàng (chữ A-Z, số, . _ / -):', '');
+      if (!paymentRef) return null;
+      receipts.push({ amount, paymentRef });
+      sum += amount;
+      if (sum >= total || !window.confirm('Chưa đủ tiền đơn. Khách chuyển thêm giao dịch khác?')) break;
+    }
+    return receipts;
+  }
+
   async function updateMerchantOrderStatus(orderId, patchBody) {
     try {
       await apiRequest(`/api/orders/${encodeURIComponent(orderId)}/status`, {
@@ -4761,9 +4777,15 @@
 
       const payBtn = ev.target.closest('[data-next-pay]');
       if (payBtn) {
-        updateMerchantOrderStatus(payBtn.getAttribute('data-order-id'), {
-          paymentStatus: payBtn.getAttribute('data-next-pay')
-        });
+        const oid = payBtn.getAttribute('data-order-id');
+        const patch = { paymentStatus: payBtn.getAttribute('data-next-pay') };
+        const ord = (state.merchantOrders || []).find((o) => o.id === oid);
+        if (patch.paymentStatus === 'PAID' && ord && ord.paymentMethod !== 'CASH_COD') {
+          const receipts = collectBankReceipts(ord.totalAmount);
+          if (!receipts) return;
+          patch.receipts = receipts;
+        }
+        updateMerchantOrderStatus(oid, patch);
         return;
       }
 

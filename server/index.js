@@ -2190,6 +2190,14 @@ function handleUpdateOrderStatus(req, res) {
     nextPayStatusToApply = 'PAID';
   }
 
+  // transfer orders: the shop's own bank-statement receipts must cover the order before PAID
+  let shopReceipts = [];
+  if (nextPayStatusToApply === 'PAID') {
+    const gate = require('./utils/recon').payGate(db, order, Number(order.totalAmount) || 0, body);
+    if (gate.error) return res.status(gate.status).json(gate.error);
+    shopReceipts = gate.receipts;
+  }
+
   let changed = false;
   if (nextStatusToApply) {
     const prevStatus = order.status;
@@ -2219,6 +2227,7 @@ function handleUpdateOrderStatus(req, res) {
   }
 
   if (nextPayStatusToApply) {
+    require('./utils/recon').applyShopReceipts(order, Number(order.totalAmount) || 0, shopReceipts);
     order.paymentStatus = nextPayStatusToApply;
     changed = true;
   }

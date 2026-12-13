@@ -512,7 +512,7 @@
         <input type="number" class="er-amount" min="0" step="500" placeholder="Tiền thực tế" value="${esc(it.actualAmount != null ? it.actualAmount : '')}" ${it.available === false ? 'disabled' : ''} /></div>`
       )
       .join('');
-    return `<div class="errand-card" data-errand-id="${esc(e.id)}">
+    return `<div class="errand-card" data-errand-id="${esc(e.id)}" data-payment="${esc(e.paymentMethod || 'CASH_COD')}">
       <div class="errand-head"><strong>#${esc(e.code)} · ${esc(e.customerName)}</strong><span class="errand-status st-${esc(e.status)}">${esc(VI_ST[e.status] || e.status)}</span></div>
       <div class="errand-meta">📞 <a href="tel:${esc(e.customerPhone)}">${esc(e.customerPhone)}</a> · 📍 ${esc(e.address)} (${esc(e.distanceKm)} km)
         ${e.deliverAt ? `<br>⏰ Nhận lúc ${esc(new Date(e.deliverAt).toLocaleString('vi-VN'))}` : ''}${e.receiveNote ? `<br>📝 ${esc(e.receiveNote)}` : ''}
@@ -593,6 +593,7 @@
       } else {
         let reason = '';
         let paymentReceived;
+        let receipts;
         if (kind === 'CANCELLED' || kind === 'REJECTED') {
           reason = window.prompt('Lý do (khách sẽ nhận được):', '');
           if (!reason) return;
@@ -601,8 +602,21 @@
           const total = card.querySelector('.errand-total b');
           if (!window.confirm(`Xác nhận đã giao hàng và đã nhận đủ ${total ? total.textContent : ''} của khách?`)) return;
           paymentReceived = true;
+          if (card.dataset.payment === 'TRANSFER_ON_DELIVERY') {
+            receipts = [];
+            const due = Number(String(total ? total.textContent : '0').replace(/\D/g, ''));
+            let sum = 0;
+            while (receipts.length < 5) {
+              const amount = Number(window.prompt(`Giao dịch ${receipts.length + 1}: số tiền trên sao kê ngân hàng (đ), đã nhập ${sum.toLocaleString('vi-VN')}đ:`, String(Math.max(0, due - sum))));
+              const paymentRef = amount ? window.prompt('Mã giao dịch ngân hàng (chữ A-Z, số, . _ / -):', '') : '';
+              if (!amount || !paymentRef) return;
+              receipts.push({ amount, paymentRef });
+              sum += amount;
+              if (sum >= due || !window.confirm('Chưa đủ tiền. Khách chuyển thêm giao dịch khác?')) break;
+            }
+          }
         }
-        await api(`/api/shops/me/errands/${id}/status`, { method: 'PATCH', auth: true, body: { status: kind, reason, paymentReceived } });
+        await api(`/api/shops/me/errands/${id}/status`, { method: 'PATCH', auth: true, body: { status: kind, reason, paymentReceived, receipts } });
       }
     } catch (err) {
       A().showToast(err.message, 'error');
