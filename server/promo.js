@@ -233,9 +233,17 @@ function publicLoyalty(shop) {
   return cfg.enabled ? cfg : { enabled: false };
 }
 
+// Spendable points: points earned on orders placed without an OTP-verified phone stay "pending"
+// (the phone owner never proved it) and are not spendable until reconciled.
+const isPendingEarn = (e) => e.type === 'EARN' && e.verified !== true;
 function pointsBalance(db, shopId, phone) {
   return (db.pointsLedger || [])
-    .filter((e) => e.shopId === shopId && e.customerPhone === phone)
+    .filter((e) => e.shopId === shopId && e.customerPhone === phone && !isPendingEarn(e))
+    .reduce((sum, e) => sum + (Number(e.points) || 0), 0);
+}
+function pendingPoints(db, shopId, phone) {
+  return (db.pointsLedger || [])
+    .filter((e) => e.shopId === shopId && e.customerPhone === phone && isPendingEarn(e))
     .reduce((sum, e) => sum + (Number(e.points) || 0), 0);
 }
 
@@ -440,6 +448,7 @@ function earnPointsForOrder(db, order) {
     orderCode: order.orderCode,
     type: 'EARN',
     points: pts,
+    verified: order.phoneVerified === true,
     eventKey: `EARN:${order.id}`
   });
   if (row) order.pointsEarned = pts;
@@ -484,6 +493,7 @@ module.exports = {
   normalizeLoyaltyConfig,
   publicLoyalty,
   pointsBalance,
+  pendingPoints,
   verifyLoyaltyProof,
   applyPromotions,
   commitPromotions,

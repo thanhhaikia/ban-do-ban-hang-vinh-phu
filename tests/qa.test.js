@@ -1059,7 +1059,7 @@ function assert(cond, msg) {
     const tok10 = await verifyPhone('0911000010');
     const tok30 = await verifyPhone('0911000030');
     const tokOther = await verifyPhone('0911000099');
-    const earnOrd = await mkOrder({}, '0911000010', 3);
+    const earnOrd = await mkOrder({ phoneToken: tok10 }, '0911000010', 3);
     const proof = { orderCode: earnOrd.data.order.orderCode, trackingToken: earnOrd.data.trackingToken };
     const balBefore = await req('/api/loyalty/balance', { method: 'POST', headers: { 'x-phone-token': tok10 }, body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }) });
     await complete(earnOrd.data.order.orderCode);
@@ -1121,7 +1121,7 @@ function assert(cond, msg) {
     const spoofRedeem = await mkOrder({ redeemPoints: 5, loyaltyProof: spoofProof }, '0911000010');
     assert(spoofOrd.status === 201 && spoofBal.data.balance === null && spoofRedeem.status === 403, '77. A new undelivered order typed with someone else\'s phone cannot open or spend that phone\'s points');
 
-    const trOrd = await mkOrder({ paymentMethod: 'TRANSFER_ON_DELIVERY' }, '0911000030', 2);
+    const trOrd = await mkOrder({ paymentMethod: 'TRANSFER_ON_DELIVERY', phoneToken: tok30 }, '0911000030', 2);
     const trCode = trOrd.data.order.orderCode;
     const trDone = await complete(trCode);
     const trProof = { orderCode: trCode, trackingToken: trOrd.data.trackingToken };
@@ -1416,6 +1416,65 @@ function assert(cond, msg) {
     aiDelay = 0;
     const alerts = loadDbForQuota().auditLogs.filter((a) => a.action === 'AI_BUDGET_ALERT');
     assert([ca, cb].filter((x) => x.data.mode === 'ai').length === 1 && [ca, cb].some((x) => x.data.note === 'AI_BUDGET_DAY') && aiCalls === callsBefore2 + 1 && alerts.length > 0, '125. Concurrent questions cannot overspend: the budget is reserved before the call (2nd blocked); 50/80/100% alerts logged');
+
+    // ---------------- V4.6.1 hotfixes (Swarm C review of 9362ff5) ----------------
+    const store = require('../server/store');
+    aiReply = { ok: true, json: async () => ({ choices: [{ message: { content: 'Shop gần nhất có bia Tiger.' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }) };
+    await putAi({ dailyBudgetUsd: 100, monthlyBudgetUsd: 100 });
+    aiDelay = 200;
+    const slowChat = chat();
+    await new Promise((r) => setTimeout(r, 50));
+    store.invalidateDbCache();
+    const reloaded = store.loadDb();
+    reloaded.meta.v461Marker = 'keep-me';
+    store.saveDb(reloaded);
+    const slowRes = await slowChat;
+    aiDelay = 0;
+    store.invalidateDbCache();
+    const afterDisk = store.loadDb();
+    const diskLedger = afterDisk.aiUsageLedger[afterDisk.aiUsageLedger.length - 1];
+    assert(slowRes.data.mode === 'ai' && afterDisk.meta.v461Marker === 'keep-me' && diskLedger.inputTokens === 10 && Object.keys(afterDisk.meta.aiBudget.reserved).length === 0, '126. A database reload during the AI call does not overwrite newer data; usage is settled on the current database');
+    assert(ai.estimateTokens('中文'.repeat(100)) >= 600 && ai.estimateTokens('a'.repeat(100)) >= 100, '127. Token reservation uses UTF-8 bytes (upper bound for CJK/Vietnamese text), not characters');
+
+    const raceBase = { ...errBase, customerPhone: '0911000061', items: [{ name: 'Gạo ST25', quantity: 1 }] };
+    const raceErr = await post('/api/errands', raceBase);
+    const rId = raceErr.data.errand.id;
+    const rTok = { 'x-tracking-token': raceErr.data.trackingToken };
+    const rq = await req('/api/shops/me/errands/' + rId + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 100000 }], shippingFee: 15000 }) });
+    await post('/api/errands/' + raceErr.data.errand.code + '/accept', { quoteVersion: rq.data.errand.quoteVersion }, rTok);
+    await req('/api/shops/me/errands/' + rId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) });
+    const bigPng = await sharp({ create: { width: 4000, height: 4000, channels: 3, background: '#ffffff' } }).png().toBuffer();
+    const racePromise = req('/api/shops/me/errands/' + rId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [90000], receiptImage: 'data:image/png;base64,' + bigPng.toString('base64') }) });
+    await new Promise((r) => setTimeout(r, 30));
+    const raceRequote = await req('/api/shops/me/errands/' + rId + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 120000 }], shippingFee: 15000 }) });
+    const raceReceipt = await racePromise;
+    const raceAfter = store.loadDb().errands.find((x) => x.id === rId);
+    assert(raceRequote.status === 200 && raceReceipt.status === 409 && raceReceipt.data.code === 'ERRAND_CHANGED' && !raceAfter.receiptImage && raceAfter.status === 'QUOTED', '128. Quote changed while the receipt photo was being processed: receipt rejected (409), old receipt never written');
+
+    const unvOrd = await mkOrder({}, '0911000062', 3);
+    await complete(unvOrd.data.order.orderCode);
+    const tok62 = await verifyPhone('0911000062');
+    const bal62 = await post('/api/loyalty/balance', { shopId: v44Shop, customerPhone: '0911000062' }, { 'x-phone-token': tok62 });
+    const spend62 = await mkOrder({ redeemPoints: 5, phoneToken: tok62 }, '0911000062');
+    assert(bal62.data.balance === 0 && bal62.data.pendingPoints === 30 && spend62.data.code === 'LOYALTY_INSUFFICIENT_POINTS', '129. Points earned on an order placed without OTP stay pending: verifying the phone later does not make them spendable');
+
+    otpMod.setNow(() => fakeNow);
+    fakeNow = Date.now() + 2 * 3600 * 1000;
+    const sA = await post('/api/otp/request', { phone: '0911000064' });
+    fakeNow += 61000;
+    const sB = await post('/api/otp/request', { phone: '0911000064' });
+    const useOld = await post('/api/otp/verify', { phone: '0911000064', challengeId: sA.data.challengeId, code: sA.data.devCode });
+    const useNew = await post('/api/otp/verify', { phone: '0911000064', challengeId: sB.data.challengeId, code: sB.data.devCode });
+    await req('/api/admin/sms-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'speedsms', apiKey: 'speedsms-secret-token-ABCD', enabled: true, dailyLimit: 1 }) });
+    otpMod.setSmsFetcher(async () => ({ ok: true, json: async () => ({ status: 'success' }) }));
+    const day0 = store.loadDb().meta.smsUsage;
+    if (day0) day0.count = 0;
+    const smsOtp = await post('/api/otp/request', { phone: '0911000065' });
+    const smsTest = await post('/api/admin/sms-config/test', { phone: '0911000066' }, admH);
+    otpMod.setSmsFetcher(null);
+    otpMod.setNow(null);
+    await req('/api/admin/sms-config', { method: 'PUT', headers: admH, body: JSON.stringify({ clearKey: true, enabled: false }) });
+    assert(useOld.data.code === 'OTP_INVALID' && useNew.status === 200 && smsOtp.status === 200 && smsTest.status === 503 && smsTest.data.code === 'OTP_DAILY_LIMIT', '130. A new OTP invalidates the previous one; Admin test SMS shares the same daily SMS quota');
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }

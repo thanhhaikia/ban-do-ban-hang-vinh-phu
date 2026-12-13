@@ -33,14 +33,19 @@ module.exports = function registerV46Routes(app, deps) {
       // development/test only (no SMS provider): the code is shown on screen instead of sent
       return res.json({ ...out, devCode: r.code });
     }
+    // after the await, write to the current database object (the cache may have been reloaded meanwhile)
+    const markSent = (status) => {
+      const live = loadDb();
+      const ch = (live.otpChallenges || []).find((c) => c.id === r.challenge.id);
+      if (ch) ch.sendStatus = status;
+      saveDb(live);
+    };
     try {
       await otp.sendSms(cfg, secret, r.phone, otp.smsText(r.code));
-      r.challenge.sendStatus = 'SENT';
-      saveDb(db);
+      markSent('SENT');
       res.json(out);
     } catch (err) {
-      r.challenge.sendStatus = 'FAILED';
-      saveDb(db);
+      markSent('FAILED');
       console.warn('[otp] SMS send failed:', err.message);
       res.status(502).json({ error: 'Không gửi được tin nhắn, vui lòng thử lại sau.', code: 'OTP_SEND_FAILED' });
     }
@@ -91,10 +96,13 @@ module.exports = function registerV46Routes(app, deps) {
     const { normalizePhone } = require('./utils/auth');
     const phone = normalizePhone((req.body || {}).phone);
     if (!phone) return res.status(400).json({ error: 'Số điện thoại nhận tin thử không hợp lệ.', code: 'PHONE_INVALID' });
+    if (!otp.takeSmsQuota(db, cfg)) return res.status(503).json({ error: 'Đã hết lượt gửi SMS hôm nay.', code: 'OTP_DAILY_LIMIT' });
+    saveDb(db);
     try {
       await otp.sendSms(cfg, getAuthSecret(), phone, 'Tin nhan thu tu Siri Nono - Ban Do Ban Hang Xa Thang Dien.');
-      recordAuditLog(db, { actor: 'admin', action: 'SMS_TEST_SENT', detail: `Gửi tin thử tới ${mask(phone)}` });
-      saveDb(db);
+      const live = loadDb();
+      recordAuditLog(live, { actor: 'admin', action: 'SMS_TEST_SENT', detail: `Gửi tin thử tới ${mask(phone)}` });
+      saveDb(live);
       res.json({ ok: true });
     } catch (err) {
       res.status(502).json({ ok: false, error: `Gửi thử thất bại (${String(err.message).slice(0, 40)}).`, code: 'SMS_TEST_FAILED' });

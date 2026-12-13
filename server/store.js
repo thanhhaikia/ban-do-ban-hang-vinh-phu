@@ -106,6 +106,10 @@ function readLegacyJson() {
   }
 }
 
+function invalidateDbCache() {
+  dbCache = null;
+}
+
 function loadDb() {
   if (dbCache) return dbCache;
   ensureDataDir();
@@ -598,6 +602,7 @@ module.exports = {
   DATA_DIR,
   DB_PATH,
   loadDb,
+  invalidateDbCache,
   saveDb,
   resetDbFromSeed,
   getAuthSecret,

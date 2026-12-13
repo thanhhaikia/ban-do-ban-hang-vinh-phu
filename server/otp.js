@@ -201,6 +201,16 @@ function lockInfo(db, phone) {
 }
 const fail = (status, error, code, extra = {}) => ({ status, error, code, ...extra });
 
+// every SMS (customer OTP or Admin test) consumes the same persisted daily quota before sending
+function takeSmsQuota(db, cfg) {
+  db.meta = db.meta || {};
+  const d = vnDay();
+  const u = db.meta.smsUsage && db.meta.smsUsage.day === d ? db.meta.smsUsage : { day: d, count: 0 };
+  if (u.count >= (Number(cfg.dailyLimit) || 200)) return false;
+  db.meta.smsUsage = { day: d, count: u.count + 1 };
+  return true;
+}
+
 function createChallenge(db, rawPhone, cfg, secret) {
   const phone = normalizePhone(rawPhone);
   if (!phone) return fail(400, 'Số điện thoại không hợp lệ.', 'PHONE_INVALID');
@@ -221,13 +231,9 @@ function createChallenge(db, rawPhone, cfg, secret) {
     return fail(429, 'Số điện thoại này đã nhận quá nhiều mã, vui lòng thử lại sau.', 'OTP_PHONE_LIMIT');
   }
   const real = smsActive(cfg);
-  if (real) {
-    db.meta = db.meta || {};
-    const d = vnDay();
-    const u = db.meta.smsUsage && db.meta.smsUsage.day === d ? db.meta.smsUsage : { day: d, count: 0 };
-    if (u.count >= (Number(cfg.dailyLimit) || 200)) return fail(503, 'Hệ thống đã hết lượt gửi SMS hôm nay, vui lòng thử lại ngày mai.', 'OTP_DAILY_LIMIT');
-    db.meta.smsUsage = { day: d, count: u.count + 1 };
-  }
+  if (real && !takeSmsQuota(db, cfg)) return fail(503, 'Hệ thống đã hết lượt gửi SMS hôm nay, vui lòng thử lại ngày mai.', 'OTP_DAILY_LIMIT');
+  // a new code replaces every older unused code for this phone
+  for (const c of mine) if (!c.consumedAt) c.consumedAt = iso(t);
   const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
   const id = `otp_${t.toString(36)}${crypto.randomBytes(6).toString('hex')}`;
   const challenge = {
@@ -306,6 +312,7 @@ module.exports = {
   smsPublicConfig,
   normalizeSmsInput,
   smsText,
+  takeSmsQuota,
   sendSms,
   createChallenge,
   verifyChallenge,

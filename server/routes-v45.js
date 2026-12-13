@@ -290,7 +290,7 @@ module.exports = function registerV45Routes(app, deps) {
         let settled;
         try {
           const out = await ai.callProvider(cfg, getAuthSecret(db), system, history, message);
-          settled = ai.settleBudget(db, cfg, resv.id, out.usage, { charge: 'max', status: out.usage ? 'OK' : 'OK_NO_USAGE' });
+          settled = ai.settleBudget(loadDb(), cfg, resv.id, out.usage, { charge: 'max', status: out.usage ? 'OK' : 'OK_NO_USAGE' });
           if (ai.verifyReply(out.text, cards)) {
             reply = out.text;
             mode = 'ai';
@@ -299,14 +299,16 @@ module.exports = function registerV45Routes(app, deps) {
             console.warn('[ai] reply mentioned a money amount; using database answer');
           }
         } catch (err) {
-          settled = ai.settleBudget(db, cfg, resv.id, err.usage || null, { charge: err.charge || 'max', status: err.message });
+          settled = ai.settleBudget(loadDb(), cfg, resv.id, err.usage || null, { charge: err.charge || 'max', status: err.message });
           console.warn('[ai] provider call failed:', err.message);
         } finally {
           aiInflight--;
+          // write to the current database object: the cache may have been reloaded during the provider call
+          const live = loadDb();
           if (settled && settled.crossed.length) {
-            recordAuditLog(db, { actor: 'system', action: 'AI_BUDGET_ALERT', detail: `Chi phí AI đã chạm ngưỡng ${settled.crossed.join(', ')}` });
+            recordAuditLog(live, { actor: 'system', action: 'AI_BUDGET_ALERT', detail: `Chi phí AI đã chạm ngưỡng ${settled.crossed.join(', ')}` });
           }
-          saveDb(db);
+          saveDb(live);
         }
       }
     }
@@ -350,12 +352,14 @@ module.exports = function registerV45Routes(app, deps) {
     saveDb(db);
     try {
       const out = await ai.callProvider(cfg, getAuthSecret(db), 'Trả lời đúng một từ: OK', [], 'ping');
-      ai.settleBudget(db, cfg, resv.id, out.usage, { charge: 'max', status: 'OK', kind: 'test' });
-      saveDb(db);
+      const live = loadDb();
+      ai.settleBudget(live, cfg, resv.id, out.usage, { charge: 'max', status: 'OK', kind: 'test' });
+      saveDb(live);
       res.json({ ok: true, sample: out.text.slice(0, 60) });
     } catch (err) {
-      ai.settleBudget(db, cfg, resv.id, err.usage || null, { charge: err.charge || 'max', status: err.message, kind: 'test' });
-      saveDb(db);
+      const live = loadDb();
+      ai.settleBudget(live, cfg, resv.id, err.usage || null, { charge: err.charge || 'max', status: err.message, kind: 'test' });
+      saveDb(live);
       res.status(502).json({ ok: false, error: `Kết nối thất bại (${String(err.message).slice(0, 40)}).`, code: 'AI_TEST_FAILED' });
     }
   });
@@ -712,6 +716,7 @@ module.exports = function registerV45Routes(app, deps) {
     const parsed = amounts.map((a, i) => (e.items[i].available === false ? 0 : money(a, 50000000)));
     if (parsed.some((a) => a === null)) return res.status(400).json({ error: 'Số tiền thực tế không hợp lệ.', code: 'ERRAND_RECEIPT_INVALID' });
     const actualGoods = parsed.reduce((s, a) => s + a, 0);
+    const versionBefore = e.quoteVersion;
     const accepted = e.acceptedQuote || totals(e);
     const lineCaps = accepted.lines || e.items.map((it) => (it.available === false ? 0 : (Number(it.quotedUnitPrice) || 0) * (Number(it.quantity) || 0)));
     const overLine = parsed.findIndex((a, i) => a > lineCaps[i]);
@@ -728,6 +733,8 @@ module.exports = function registerV45Routes(app, deps) {
       });
     }
     let receiptImage = null;
+    let target = e;
+    let targetDb = db;
     if (b.receiptImage) {
       const img = String(b.receiptImage);
       if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(img) || img.length > 7000000) {
@@ -748,21 +755,23 @@ module.exports = function registerV45Routes(app, deps) {
       } finally {
         receiptJobs--;
       }
-      // the request may have raced with another update while the image was decoded
-      const fresh = (req.db.errands || []).find((x) => x.id === e.id);
-      if (!fresh || fresh.status !== 'BUYING' || fresh.quoteVersion !== e.quoteVersion) {
+      // the errand may have changed (or the cache been reloaded) while the image was decoded:
+      // re-read it from the current database and compare with the version captured before the await
+      targetDb = loadDb();
+      target = (targetDb.errands || []).find((x) => x.id === e.id && x.shopId === req.shop.id);
+      if (!target || target.status !== 'BUYING' || target.quoteVersion !== versionBefore) {
         return res.status(409).json({ error: 'Đơn đã thay đổi, vui lòng tải lại.', code: 'ERRAND_CHANGED' });
       }
     }
-    e.items.forEach((it, i) => {
+    target.items.forEach((it, i) => {
       it.actualAmount = parsed[i];
     });
-    e.receipt = { note: clean(b.note, 300), at: new Date().toISOString() };
-    if (receiptImage) e.receiptImage = receiptImage;
-    e.updatedAt = new Date().toISOString();
-    saveDb(db);
+    target.receipt = { note: clean(b.note, 300), at: new Date().toISOString() };
+    if (receiptImage) target.receiptImage = receiptImage;
+    target.updatedAt = new Date().toISOString();
+    saveDb(targetDb);
     flushBroadcasts();
-    res.json({ errand: publicErrand(e, { forShop: true }) });
+    res.json({ errand: publicErrand(target, { forShop: true }) });
   });
 
   app.patch('/api/shops/me/errands/:id/status', requireMemberShop, (req, res) => {

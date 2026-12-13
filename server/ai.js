@@ -103,8 +103,8 @@ function normalizeConfigInput(body, existing, secret) {
     if (m && !MODEL_RE.test(m)) return { error: 'Tên model không hợp lệ.' };
     out.model = m;
   }
-  // token prices belong to one model: changing provider/model clears them unless new prices are sent
-  if (`${out.provider || ''}/${out.model || ''}` !== prevModel && body.inputPricePerM === undefined) {
+  // token prices belong to one model: changing provider/model clears all of them; the new ones must be re-entered
+  if (`${out.provider || ''}/${out.model || ''}` !== prevModel) {
     out.inputPricePerM = 0;
     out.outputPricePerM = 0;
     out.cachedPricePerM = null;
@@ -301,8 +301,8 @@ async function callProvider(cfg, secret, system, history, message) {
     }
     if (!res.ok) {
       const e = new Error(`AI_HTTP_${res.status}`);
-      // a rejected request (4xx) is not billed; a server error may already have been processed
-      e.charge = res.status >= 500 ? 'max' : 'none';
+      // only clear rejections (bad request/auth/not found) are treated as unbilled; 429/5xx may have been processed
+      e.charge = [400, 401, 403, 404, 422].includes(res.status) ? 'none' : 'max';
       throw e;
     }
     const data = await res.json();
@@ -362,9 +362,12 @@ function costNano(cfg, u) {
   return Math.ceil(((input - cached) * inP + cached * cP + (Number(u.output) || 0) * outP) * 1000);
 }
 function estimateTokens(...texts) {
-  // upper bound: providers never produce more tokens than characters for this text
-  return texts.reduce((s, t) => s + String(t || '').length, 0) + 50;
+  // upper bound: byte-level BPE tokenizers never emit more tokens than UTF-8 bytes (CJK = 3 bytes/char);
+  // plus per-message overhead
+  return texts.reduce((s, t) => s + Buffer.byteLength(String(t || ''), 'utf8') + 8, 0) + 100;
 }
+// Gemini thinking models may spend extra "thought" tokens on top of the visible answer
+const outputReserveTokens = (cfg) => MAX_OUTPUT_TOKENS + (cfg.provider === 'gemini' ? 1024 : 0);
 function budgetState(db) {
   db.meta = db.meta || {};
   const d = vnDay();
@@ -392,22 +395,26 @@ function reserveBudget(db, cfg, estInput) {
   const monthLimit = usdToNano(cfg.monthlyBudgetUsd);
   if (dayLimit <= 0 || monthLimit <= 0) return { ok: false, reason: 'AI_BUDGET_ZERO' };
   const st = budgetState(db);
-  const max = costNano(cfg, { input: estInput, output: MAX_OUTPUT_TOKENS, cached: 0 });
+  const max = costNano(cfg, { input: estInput, output: outputReserveTokens(cfg), cached: 0 });
   const held = heldNano(st);
   if (st.daySpentNano + held + max > dayLimit) return { ok: false, reason: 'AI_BUDGET_DAY' };
   if (st.monthSpentNano + held + max > monthLimit) return { ok: false, reason: 'AI_BUDGET_MONTH' };
   const id = crypto.randomBytes(8).toString('hex');
-  st.reserved[id] = { nano: max, at: Date.now() };
+  st.reserved[id] = { nano: max, at: Date.now(), day: st.day, month: st.month };
   return { ok: true, id, max };
 }
-function settleBudget(db, cfg, id, usage, { charge = 'max', status = 'OK', kind = 'chat' } = {}) {
+function settleBudget(db, cfg, id, usage, opts = {}) {
+  const { charge = 'max', kind = 'chat' } = opts;
+  let status = opts.status || 'OK';
   const st = budgetState(db);
   const r = st.reserved[id];
   const max = r ? r.nano : 0;
   delete st.reserved[id];
   const cost = usage ? costNano(cfg, usage) : charge === 'max' ? max : 0;
-  st.daySpentNano += cost;
-  st.monthSpentNano += cost;
+  // charge the day/month the call was reserved in (a call can straddle midnight)
+  if (!r || r.day === st.day) st.daySpentNano += cost;
+  if (!r || r.month === st.month) st.monthSpentNano += cost;
+  if (usage && r && cost > max) status = 'OVER_RESERVE';
   db.aiUsageLedger = Array.isArray(db.aiUsageLedger) ? db.aiUsageLedger : [];
   db.aiUsageLedger.push({
     id: `aiu_${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`,

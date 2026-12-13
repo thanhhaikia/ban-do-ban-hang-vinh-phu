@@ -1705,13 +1705,14 @@ app.post('/api/orders', (req, res) => {
       deliveryRadiusKm: shipping.deliveryRadiusKm
     });
   }
+  const phoneVerified = otp.sessionValid(db, req.get('x-phone-token'), customerPhone, getAuthSecret());
   const promoResult = promo.applyPromotions(db, shop, {
     subtotal,
     baseShippingFee: shipping.shippingFee,
     customerPhone,
     voucherCode: body.voucherCode,
     redeemPoints: body.redeemPoints,
-    phoneVerified: otp.sessionValid(db, req.get('x-phone-token'), customerPhone, getAuthSecret())
+    phoneVerified
   });
   if (promoResult.fail) {
     return res.status(promoResult.fail.status).json(promoResult.fail.body);
@@ -1806,6 +1807,7 @@ app.post('/api/orders', (req, res) => {
     pointsRedeemed: promoResult.pointsRedeemed,
     pointsDiscount: promoResult.pointsDiscount,
     pointsToEarn: promoResult.pointsToEarn,
+    phoneVerified,
     pointsEarned: 0,
     loyaltySnapshot: promoResult.loyaltySnapshot,
     totalAmount,

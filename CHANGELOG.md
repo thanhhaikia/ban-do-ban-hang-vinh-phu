@@ -2,6 +2,14 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.1 — Hotfix 5 lỗi P0 Swarm C nêu ở v4.6
+- **Ảnh hóa đơn**: ghi lại `quoteVersion` trước khi xử lý ảnh; sau khi Sharp xong, đọc lại đơn từ database hiện tại và trả 409 `ERRAND_CHANGED` nếu shop đã sửa báo giá hoặc đổi trạng thái.
+- **Ngân sách AI**: ước lượng token theo số byte UTF-8 (chặn trên cho tiếng Việt/Trung), cộng dư 1024 token "thinking" cho Gemini. Chỉ lỗi 400/401/403/404/422 coi là không tính tiền; 429/5xx/timeout tính đủ phần giữ trước. Phần giữ trước nhớ ngày/tháng để cuộc gọi qua nửa đêm không cộng sai. Đổi model là xóa toàn bộ giá token.
+- **Ghi đè dữ liệu cũ**: sau mọi lệnh chờ (AI, SMS, Sharp) máy chủ đọc lại database hiện tại rồi mới ghi, không ghi đè bằng bản cũ trong bộ nhớ.
+- **Điểm thưởng**: điểm từ đơn đặt không có phiên OTP chỉ ở trạng thái "chờ" (`pendingPoints`), không dùng được kể cả khi số điện thoại xác minh sau.
+- **SMS**: nút gửi SMS thử của Admin dùng chung hạn mức SMS/ngày với OTP khách. Gửi mã OTP mới thì mã cũ hết hiệu lực.
+- QA: 130/130 (thêm test 126–130).
+
 ## v4.6 — Xác minh OTP, ảnh hóa đơn an toàn, ngân sách AI theo tiền
 - **OTP qua SMS**: mã 6 số (crypto), hiệu lực 5 phút, dùng 1 lần, gửi lại sau 60 giây, tối đa 3 mã/giờ và 5 mã/ngày mỗi số, 10 lần/giờ mỗi IP; sai 5 lần khóa 30 phút. Mã và phiên chỉ lưu dạng HMAC. Phiên xác minh SĐT 24 giờ, gửi qua header `x-phone-token`, có đăng xuất.
 - **Điểm thưởng** chỉ xem và dùng được khi đã xác minh OTP đúng số điện thoại (bỏ cách chứng minh bằng mã đơn cũ).

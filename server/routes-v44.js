@@ -233,6 +233,7 @@ module.exports = function registerV44Routes(app, deps) {
       loyalty,
       verified,
       balance: verified ? promo.pointsBalance(db, shop.id, phone) : null,
+      pendingPoints: verified ? promo.pendingPoints(db, shop.id, phone) : null,
       hint: verified ? '' : 'Xác minh số điện thoại bằng mã OTP để xem và dùng điểm.'
     });
   });
