@@ -623,6 +623,7 @@ module.exports = function registerV45Routes(app, deps) {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
     if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    if (e.paymentStatus === 'REFUNDED') return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: chỉ còn hủy đơn.', code: 'ORDER_REFUNDED' });
     if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
     if (e.status !== 'QUOTED') return res.status(400).json({ error: 'Chỉ xác nhận được khi shop đã gửi báo giá.', code: 'ERRAND_NOT_QUOTED' });
     if (quoteExpired(e)) {
@@ -692,6 +693,7 @@ module.exports = function registerV45Routes(app, deps) {
     const db = req.db;
     const e = shopErrand(req, res);
     if (!e) return;
+    if (e.paymentStatus === 'REFUNDED') return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: chỉ còn hủy đơn.', code: 'ORDER_REFUNDED' });
     if (!['REQUESTED', 'QUOTED', 'BUYING'].includes(e.status)) {
       return res.status(400).json({ error: `Không thể báo giá ở trạng thái ${e.status}.`, code: 'ERRAND_INVALID_STATE' });
     }
@@ -773,6 +775,7 @@ module.exports = function registerV45Routes(app, deps) {
     const db = req.db;
     const e = shopErrand(req, res);
     if (!e) return;
+    if (e.paymentStatus === 'REFUNDED') return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: chỉ còn hủy đơn.', code: 'ORDER_REFUNDED' });
     if (e.status !== 'BUYING') return res.status(400).json({ error: 'Chỉ nhập hóa đơn khi đang đi mua hàng.', code: 'ERRAND_INVALID_STATE' });
     const b = req.body || {};
     const amounts = Array.isArray(b.actualAmounts) ? b.actualAmounts : [];

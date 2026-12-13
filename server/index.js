@@ -534,7 +534,7 @@ function computeOrderFingerprint({
 function sanitizeOrderForTracking(order) {
   const { trackingToken, idempotencyKey, idempotencyFingerprint, ...safe } = require('./utils/recon').stripRecon(order);
   const safeShop =
-    safe.shop && !order.vietqrUnlocked
+    safe.shop && (!order.vietqrUnlocked || order.paymentStatus === 'REFUNDED' || order.status === 'CANCELLED')
       ? {
           ...safe.shop,
           bankAccountNo: maskBankAccount(safe.shop.bankAccountNo)
@@ -2037,6 +2037,9 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
       code: 'TRACKING_AUTH_REQUIRED'
     });
   }
+  if (order.paymentStatus === 'REFUNDED') {
+    return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ, không cần chuyển khoản nữa.', code: 'PAYMENT_REFUNDED' });
+  }
   if (order.dispute && order.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
   if (order.paymentMethod === 'CASH_COD') {
     return res.status(400).json({
@@ -2049,9 +2052,6 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
       error: `Đơn hàng đang ở trạng thái ${order.status}, không thể đánh dấu đã chuyển khoản.`,
       code: 'ORDER_CLOSED'
     });
-  }
-  if (order.paymentStatus === 'REFUNDED') {
-    return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ, không cần chuyển khoản nữa.', code: 'PAYMENT_REFUNDED' });
   }
   if (order.paymentStatus === 'PAID') {
     return res.status(400).json({
@@ -2245,7 +2245,7 @@ function handleUpdateOrderStatus(req, res) {
   if (changed) {
     promo.earnPointsForOrder(db, order);
     // a completed order paid again after a revoked payment gets its points back (net, never twice)
-    if (nextPayStatusToApply === 'PAID') promo.syncOrderPoints(db, order, `REPAID:${order.id}:${Date.now()}`);
+    if (nextPayStatusToApply === 'PAID') promo.syncOrderPoints(db, order, `REPAID:${order.id}:${crypto.randomBytes(6).toString('hex')}`);
   }
 
   if (changed || body.note) {

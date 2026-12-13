@@ -2,6 +2,16 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.12 — Hoàn tiền ngoài khiếu nại, tách tiền hàng / tiền chuyển thừa, khóa Đi chợ hộ đã hoàn tiền (P0/P1 của C và D ở v4.6.11)
+- **Hoàn tiền ngoài khiếu nại**: `POST /api/admin/payments/:kind/:id/refund` (bắt buộc ghi lý do, số tiền nguyên). Mặc định hoàn tiền chuyển thừa (OVERPAY), không vượt phần thừa còn lại. Dùng được cả khi đơn đã hủy, đã hoàn tiền hoặc hết lượt khiếu nại. Trong /admin, khiếu nại đã đóng có nút "Hoàn phần còn lại".
+- **Tách tiền hàng / tiền chuyển thừa**: mỗi lần hoàn ghi `goodsAmount` và `overpayAmount`. Hoàn qua khiếu nại tính vào tiền hàng trước. Điểm thưởng chỉ giảm theo phần tiền hàng. Hoàn hết tiền hàng thì đơn chuyển REFUNDED.
+- **refundAmount** dùng cùng bộ kiểm tra số nguyên chặt với giao dịch ngân hàng (`recon.parseAmount`).
+- **Đi chợ hộ REFUNDED**: chặn báo giá, nhập hóa đơn và khách chấp nhận báo giá (`ORDER_REFUNDED`).
+- **Theo dõi đơn**: đơn đã hoàn tiền hoặc đã hủy thì che số tài khoản. Bấm "đã chuyển khoản" trên đơn REFUNDED báo `PAYMENT_REFUNDED` trước mọi lỗi khác.
+- **Giao dịch VERIFIED** phải có dấu Admin (`by: 'admin'` hoặc `verifiedBy`); bản ghi cũ `verifiedReceivedAmount` chỉ nhận số nguyên.
+- **Điểm**: Admin ghi thêm giao dịch thì tính lại điểm. Mỗi lần điều chỉnh có eventKey ngẫu nhiên, không trùng.
+- QA: 167/167.
+
 ## v4.6.11 — Đơn đã hoàn tiền bị khóa thanh toán, giao dịch chỉ tính khi Admin ghi rõ, điểm thưởng tính ròng (P0/P1 của C và D ở v4.6.10)
 - **Đơn REFUNDED**: khách không bấm "đã chuyển khoản" được (`PAYMENT_REFUNDED`), mã QR bị ẩn; shop chỉ còn hủy đơn (`ORDER_REFUNDED` cho mọi trạng thái khác). Đơn mua hộ đang giao mà đã hoàn tiền toàn bộ thì hủy được.
 - **Hoàn tiền khi khách chuyển thừa**: hoàn đủ giá trị đơn là chuyển `REFUNDED`, phần chuyển thừa vẫn hoàn tiếp được.

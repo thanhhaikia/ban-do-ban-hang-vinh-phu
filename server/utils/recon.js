@@ -13,7 +13,9 @@ const isCashMethod = (rec) => rec.paymentMethod === 'CASH_COD';
 // receipt status: DECLARED (shop, from its own statement) → VERIFIED by Admin, or REJECTED (ignored, ref released)
 const live = (x) => x.status !== 'REJECTED';
 // only an explicit Admin record counts as verified; a receipt with a missing/odd `by` or status is just a declaration
-const adminOk = (x) => live(x) && (x.status === 'VERIFIED' || (x.status === undefined && x.by === 'admin'));
+const adminOk = (x) => live(x) && ((x.status === 'VERIFIED' && (x.by === 'admin' || Boolean(x.verifiedBy))) || (x.status === undefined && x.by === 'admin'));
+// plain decimal đồng only: no booleans, arrays, hex, exponents or fractions
+const parseAmount = (v) => (typeof v === 'number' ? (Number.isSafeInteger(v) ? v : NaN) : typeof v === 'string' && /^\d{1,12}$/.test(v.trim()) ? Number(v.trim()) : NaN);
 const posAmount = (x) => (Number.isSafeInteger(x.amount) && x.amount > 0 ? x.amount : 0);
 const blank = (v) => v === undefined || v === null || v === '';
 
@@ -32,13 +34,12 @@ function receivedTotal(rec, orderValue, { all = false } = {}) {
   if (Array.isArray(rec.bankReceipts) && rec.bankReceipts.length) {
     return rec.bankReceipts.filter((x) => (all ? live(x) : adminOk(x))).reduce((s, x) => s + (x.legacy ? Math.min(posAmount(x), orderValue) : posAmount(x)), 0);
   }
-  return Math.min(Math.max(0, Number(rec.verifiedReceivedAmount) || 0), orderValue);
+  return Math.min(Number.isSafeInteger(rec.verifiedReceivedAmount) && rec.verifiedReceivedAmount > 0 ? rec.verifiedReceivedAmount : 0, orderValue);
 }
 
 // returns { error, status } or { receipt, confirm } without touching the record
 function checkReceipt(db, rec, orderValue, amountRaw, refRaw, { by = 'admin', allowOverCap = false, pending = [] } = {}) {
-  // plain decimal đồng only: no booleans, arrays, hex, exponents or fractions
-  const amount = typeof amountRaw === 'number' ? amountRaw : typeof amountRaw === 'string' && /^\d{1,12}$/.test(amountRaw.trim()) ? Number(amountRaw.trim()) : NaN;
+  const amount = parseAmount(amountRaw);
   const ref = canonRef(refRaw);
   if (!Number.isSafeInteger(amount) || amount <= 0 || !ref) {
     return { status: 400, error: { error: 'Nhập số tiền thực nhận trên sao kê (số nguyên, đồng) và mã giao dịch ngân hàng.', code: 'REFUND_RECEIPT_REQUIRED' } };
@@ -148,4 +149,4 @@ function stripDeep(v, depth) {
 }
 const stripRecon = (rec) => stripDeep(rec, 0);
 
-module.exports = { canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, rejectReceipt, declaredReceipts, netReceived, overpaid, stripRecon, isCashMethod };
+module.exports = { parseAmount, canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, rejectReceipt, declaredReceipts, netReceived, overpaid, stripRecon, isCashMethod };

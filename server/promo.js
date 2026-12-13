@@ -443,7 +443,8 @@ function releasePromotions(db, order) {
 function entitledPoints(order) {
   const total = Number(order.totalAmount) || 0;
   if (order.status !== 'COMPLETED' || !['PAID', 'REFUNDED'].includes(order.paymentStatus) || total <= 0) return 0;
-  const goodsRefunded = Math.max(0, (Number(order.refundedAmount) || 0) - require('./utils/recon').overpaid(order, total));
+  // each refund row records its goods part (older rows without it count fully as goods)
+  const goodsRefunded = (order.refunds || []).reduce((s, r) => s + (Number.isSafeInteger(r.goodsAmount) ? r.goodsAmount : Number(r.amount) || 0), 0);
   return Math.floor(((Number(order.pointsToEarn) || 0) * Math.max(0, total - goodsRefunded)) / total);
 }
 

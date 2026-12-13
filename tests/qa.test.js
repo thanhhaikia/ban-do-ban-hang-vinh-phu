@@ -1964,12 +1964,48 @@ function assert(cond, msg) {
           d1 === -10 && d1b === 0 && d2 === -7 && bal0[0] === 0 && bal0[1] === 0 && d3 === 10 && bal1 === 10,
         '166. Fully refunded order: no transfer claim, no QR, cancel only (errand out for delivery too); refunding the order value of an overpaid transfer closes the payment; only explicit Admin receipts count, legacy capped, strict amounts, deep strip; points net over the ledger (revoke → re-pay restores once, pending stays pending)'
       );
+      // 167: refunds outside a dispute, goods vs overpayment, refunded errands frozen, account masked, VERIFIED needs an Admin stamp
+      const o3 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000096', 1);
+      const id3 = o3.data.order.id;
+      const t3 = o3.data.order.totalAmount;
+      await post('/api/admin/payments/order/' + id3 + '/bank-receipts', { amount: t3, paymentRef: 'FT167A' }, admH);
+      await post('/api/admin/payments/order/' + id3 + '/bank-receipts', { amount: 30000, paymentRef: 'FT167B' }, admH);
+      await post('/api/orders/' + o3.data.order.orderCode + '/dispute', { type: 'PAYMENT', reason: 'Shop hết hàng, xin hoàn tiền' }, { 'x-tracking-token': o3.data.trackingToken });
+      const row3 = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.id === id3);
+      const looseRefund = await req('/api/admin/disputes/order/' + id3, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: row3.dispute.id, resolution: 'REFUNDED', refundAmount: String(t3) + '.5', note: 'Hoàn' }) });
+      const goods3 = await req('/api/admin/disputes/order/' + id3, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: row3.dispute.id, resolution: 'REFUNDED', refundAmount: t3, note: 'Hoàn tiền hàng' }) });
+      const o3a = JSON.parse(JSON.stringify(store.loadDb().orders.find((x) => x.id === id3)));
+      const rfUrl = '/api/admin/payments/order/' + id3 + '/refund';
+      const rfNoNote = await post(rfUrl, { amount: 30000 }, admH);
+      const rfBad = await post(rfUrl, { amount: '3e4', note: 'Hoàn tiền thừa' }, admH);
+      const rfOver = await post(rfUrl, { amount: 40000, note: 'Hoàn tiền thừa' }, admH);
+      const rfOk = await post(rfUrl, { amount: '30000', note: 'Hoàn tiền thừa' }, admH);
+      const rfMore = await post(rfUrl, { amount: 1, note: 'Hoàn tiền thừa' }, admH);
+      const ent0 = promo.entitledPoints({ status: 'COMPLETED', paymentStatus: 'REFUNDED', totalAmount: 100000, pointsToEarn: 10, refunds: [{ amount: 100000, goodsAmount: 100000, overpayAmount: 0 }] });
+      const ent1 = promo.entitledPoints({ status: 'COMPLETED', paymentStatus: 'PAID', totalAmount: 100000, pointsToEarn: 10, refunds: [{ amount: 50000, goodsAmount: 0, overpayAmount: 50000 }] });
+      const edb = store.loadDb();
+      edb.errands.push({ ...JSON.parse(JSON.stringify(srcE)), id: 'err_t167', code: 'MH-T167', status: 'BUYING', paymentStatus: 'REFUNDED', dispute: null });
+      store.saveDb(edb);
+      const eQuote = await req('/api/shops/me/errands/err_t167/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ quotedPrices: [1000] }) });
+      const eRcpt = await req('/api/shops/me/errands/err_t167/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [1000] }) });
+      const view2 = await req('/api/orders/' + code, { headers: tokH });
+      const acct = (store.loadDb().shops.find((x) => x.id === v44Shop) || {}).bankAccountNo;
+      const shown = ((view2.data.order || view2.data).shop || {}).bankAccountNo;
+      const stampless = recon.receivedTotal({ bankReceipts: [{ ref: 'V1', amount: 100, status: 'VERIFIED' }, { ref: 'V2', amount: 50, status: 'VERIFIED', by: 'shop', verifiedBy: 'admin' }] }, 1000);
+      assert(
+        looseRefund.data.code === 'REFUND_AMOUNT_INVALID' && goods3.status === 200 && o3a.paymentStatus === 'REFUNDED' && o3a.refunds[0].goodsAmount === t3 && o3a.refunds[0].overpayAmount === 0 &&
+          rfNoNote.data.code === 'REFUND_NOTE_REQUIRED' && rfBad.data.code === 'REFUND_AMOUNT_INVALID' && rfOver.data.code === 'REFUND_AMOUNT_INVALID' &&
+          rfOk.status === 201 && rfOk.data.refund.overpayAmount === 30000 && rfOk.data.refundedAmount === t3 + 30000 && rfMore.data.code === 'REFUND_AMOUNT_INVALID' &&
+          ent0 === 0 && ent1 === 10 && eQuote.data.code === 'ORDER_REFUNDED' && eRcpt.data.code === 'ORDER_REFUNDED' &&
+          (!acct || (shown && shown !== acct)) && stampless === 50,
+        '167. Admin refunds outside a dispute (overpayment after the dispute closed; note + strict integer amount; capped by the overpayment); refund rows split goods / overpayment and points follow the goods part; refunded errands cannot be re-quoted or re-receipted; closed orders mask the bank account; VERIFIED needs an Admin stamp'
+      );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 166;
+    const EXPECTED_ASSERTS = 167;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
