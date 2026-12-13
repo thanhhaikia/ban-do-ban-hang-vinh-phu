@@ -41,8 +41,20 @@ function verifyBackup(file) {
 // on <db>.lock.sqlite, held for the whole life of the server/restore. The kernel drops it when the process dies,
 // so there is no stale-lock cleanup at all. <db>.lock only records who holds it (informational).
 // The lock database is never deleted (deleting it could let two processes lock different inodes).
-const lockPath = (dbPath) => `${dbPath}.lock`;
-const lockDbPath = (dbPath) => `${dbPath}.lock.sqlite`;
+// one lock per real file: symlinked / relative / aliased paths to the same database share it
+function realDb(dbPath) {
+  try {
+    return fs.realpathSync(dbPath);
+  } catch (_) {
+    try {
+      return path.join(fs.realpathSync(path.dirname(path.resolve(dbPath))), path.basename(dbPath));
+    } catch (__) {
+      return path.resolve(dbPath);
+    }
+  }
+}
+const lockPath = (dbPath) => `${realDb(dbPath)}.lock`;
+const lockDbPath = (dbPath) => `${realDb(dbPath)}.lock.sqlite`;
 function refuseOddFile(p) {
   try {
     const st = fs.lstatSync(p);

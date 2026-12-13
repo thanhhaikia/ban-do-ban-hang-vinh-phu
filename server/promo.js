@@ -235,7 +235,8 @@ function publicLoyalty(shop) {
 
 // Spendable points: points earned on orders placed without an OTP-verified phone stay "pending"
 // (the phone owner never proved it) and are not spendable until reconciled.
-const isPendingEarn = (e) => (e.type === 'EARN' && e.verified !== true) || (e.type === 'REFUND_REVERSAL' && e.verified === false);
+const ORDER_POINT_TYPES = ['EARN', 'REFUND_REVERSAL', 'PAYMENT_REVOKED', 'POINTS_RESTORED'];
+const isPendingEarn = (e) => (e.type === 'EARN' && e.verified !== true) || (ORDER_POINT_TYPES.includes(e.type) && e.type !== 'EARN' && e.verified === false);
 function pointsBalance(db, shopId, phone) {
   return (db.pointsLedger || [])
     .filter((e) => e.shopId === shopId && e.customerPhone === phone && !isPendingEarn(e))
@@ -437,15 +438,34 @@ function releasePromotions(db, order) {
 }
 
 // Order completed: credit the points promised at checkout exactly once
+// Points an order deserves right now: only once completed and paid (kept money); refunds of goods
+// reduce them in proportion, refunding an overpayment does not
+function entitledPoints(order) {
+  const total = Number(order.totalAmount) || 0;
+  if (order.status !== 'COMPLETED' || !['PAID', 'REFUNDED'].includes(order.paymentStatus) || total <= 0) return 0;
+  const goodsRefunded = Math.max(0, (Number(order.refundedAmount) || 0) - require('./utils/recon').overpaid(order, total));
+  return Math.floor(((Number(order.pointsToEarn) || 0) * Math.max(0, total - goodsRefunded)) / total);
+}
+
+// Bring the order's net points (EARN + every later adjustment) to entitledPoints(); returns the change
+function syncOrderPoints(db, order, eventKey) {
+  const ledger = db.pointsLedger || [];
+  const earn = ledger.find((e) => e.eventKey === `EARN:${order.id}`);
+  if (!earn) return 0;
+  const net = ledger.filter((e) => e.orderId === order.id && ORDER_POINT_TYPES.includes(e.type)).reduce((s, e) => s + (Number(e.points) || 0), 0);
+  const delta = entitledPoints(order) - net;
+  if (!delta) return 0;
+  const type = delta > 0 ? 'POINTS_RESTORED' : ['PAID', 'REFUNDED'].includes(order.paymentStatus) ? 'REFUND_REVERSAL' : 'PAYMENT_REVOKED';
+  const row = addLedgerEntry(db, { shopId: earn.shopId, customerPhone: earn.customerPhone, orderId: order.id, orderCode: order.orderCode, type, points: delta, verified: earn.verified === true, eventKey });
+  if (!row) return 0;
+  order.pointsEarned = Math.max(0, net + delta);
+  return delta;
+}
+
 function earnPointsForOrder(db, order) {
   if (order.status !== 'COMPLETED' || order.paymentStatus !== 'PAID') return null;
-  // money refunded before completion reduces the points in proportion
-  const total = Number(order.totalAmount) || 0;
-  const refunded = Number(order.refundedAmount) || 0;
-  let pts = Number(order.pointsToEarn) || 0;
-  // refunding an overpayment is not a refund of goods (same rule as the dispute refund)
-  const goodsRefunded = Math.max(0, refunded - require('./utils/recon').overpaid(order, total));
-  if (goodsRefunded > 0 && total > 0) pts = Math.floor((pts * Math.max(0, total - goodsRefunded)) / total);
+  if ((db.pointsLedger || []).some((e) => e.eventKey === `EARN:${order.id}`)) return null;
+  const pts = entitledPoints(order);
   if (pts <= 0) return null;
   const row = addLedgerEntry(db, {
     shopId: order.shopId,
@@ -505,6 +525,8 @@ module.exports = {
   commitPromotions,
   releasePromotions,
   earnPointsForOrder,
+  entitledPoints,
+  syncOrderPoints,
   addLedgerEntry,
   normalizePrizePolicy
 };

@@ -540,10 +540,11 @@ function sanitizeOrderForTracking(order) {
           bankAccountNo: maskBankAccount(safe.shop.bankAccountNo)
         }
       : safe.shop;
+  // a fully refunded order shows no payment QR any more
   return {
     ...safe,
     shop: safeShop,
-    vietqr: order.vietqrUnlocked ? order.vietqr : null
+    vietqr: order.vietqrUnlocked && order.paymentStatus !== 'REFUNDED' ? order.vietqr : null
   };
 }
 
@@ -2049,6 +2050,9 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
       code: 'ORDER_CLOSED'
     });
   }
+  if (order.paymentStatus === 'REFUNDED') {
+    return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ, không cần chuyển khoản nữa.', code: 'PAYMENT_REFUNDED' });
+  }
   if (order.paymentStatus === 'PAID') {
     return res.status(400).json({
       error: 'Đơn hàng đã được chủ shop xác nhận thanh toán trước đó.',
@@ -2189,8 +2193,9 @@ function handleUpdateOrderStatus(req, res) {
     });
   }
   // Cash on delivery: handing the goods over means the cash was collected
-  if (nextStatusToApply === 'COMPLETED' && order.paymentStatus === 'REFUNDED') {
-    return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: hủy đơn thay vì hoàn tất.', code: 'ORDER_REFUNDED' });
+  // fully refunded: the only move left is cancelling the order
+  if (nextStatusToApply && nextStatusToApply !== 'CANCELLED' && order.paymentStatus === 'REFUNDED') {
+    return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: chỉ còn hủy đơn.', code: 'ORDER_REFUNDED' });
   }
   if (nextStatusToApply === 'COMPLETED' && order.paymentMethod === 'CASH_COD' && finalPay !== 'PAID') {
     nextPayStatusToApply = 'PAID';
@@ -2239,6 +2244,8 @@ function handleUpdateOrderStatus(req, res) {
   }
   if (changed) {
     promo.earnPointsForOrder(db, order);
+    // a completed order paid again after a revoked payment gets its points back (net, never twice)
+    if (nextPayStatusToApply === 'PAID') promo.syncOrderPoints(db, order, `REPAID:${order.id}:${Date.now()}`);
   }
 
   if (changed || body.note) {

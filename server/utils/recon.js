@@ -12,8 +12,9 @@ const canonRef = (v) =>
 const isCashMethod = (rec) => rec.paymentMethod === 'CASH_COD';
 // receipt status: DECLARED (shop, from its own statement) → VERIFIED by Admin, or REJECTED (ignored, ref released)
 const live = (x) => x.status !== 'REJECTED';
-const adminOk = (x) => live(x) && (x.status === 'VERIFIED' || Boolean(x.verifiedBy) || (x.by !== 'shop' && !x.status));
-const posAmount = (x) => (Number.isFinite(Number(x.amount)) && Number(x.amount) > 0 ? Number(x.amount) : 0);
+// only an explicit Admin record counts as verified; a receipt with a missing/odd `by` or status is just a declaration
+const adminOk = (x) => live(x) && (x.status === 'VERIFIED' || (x.status === undefined && x.by === 'admin'));
+const posAmount = (x) => (Number.isSafeInteger(x.amount) && x.amount > 0 ? x.amount : 0);
 const blank = (v) => v === undefined || v === null || v === '';
 
 function refOwners(db) {
@@ -29,14 +30,15 @@ function refOwners(db) {
 // legacy records (before bankReceipts) only kept one Admin-verified amount: clamp it to the order value
 function receivedTotal(rec, orderValue, { all = false } = {}) {
   if (Array.isArray(rec.bankReceipts) && rec.bankReceipts.length) {
-    return rec.bankReceipts.filter((x) => (all ? live(x) : adminOk(x))).reduce((s, x) => s + posAmount(x), 0);
+    return rec.bankReceipts.filter((x) => (all ? live(x) : adminOk(x))).reduce((s, x) => s + (x.legacy ? Math.min(posAmount(x), orderValue) : posAmount(x)), 0);
   }
   return Math.min(Math.max(0, Number(rec.verifiedReceivedAmount) || 0), orderValue);
 }
 
 // returns { error, status } or { receipt, confirm } without touching the record
 function checkReceipt(db, rec, orderValue, amountRaw, refRaw, { by = 'admin', allowOverCap = false, pending = [] } = {}) {
-  const amount = typeof amountRaw === 'string' && amountRaw.trim() === '' ? NaN : Number(amountRaw);
+  // plain decimal đồng only: no booleans, arrays, hex, exponents or fractions
+  const amount = typeof amountRaw === 'number' ? amountRaw : typeof amountRaw === 'string' && /^\d{1,12}$/.test(amountRaw.trim()) ? Number(amountRaw.trim()) : NaN;
   const ref = canonRef(refRaw);
   if (!Number.isSafeInteger(amount) || amount <= 0 || !ref) {
     return { status: 400, error: { error: 'Nhập số tiền thực nhận trên sao kê (số nguyên, đồng) và mã giao dịch ngân hàng.', code: 'REFUND_RECEIPT_REQUIRED' } };
@@ -131,10 +133,19 @@ const applyShopReceipts = (rec, orderValue, receipts) => receipts.forEach((r) =>
 const overpaid = (rec, orderValue) => Math.max(0, receivedTotal(rec, orderValue) - orderValue);
 
 // customers and shops never see bank references, statement amounts or receipt hashes
-function stripRecon(rec) {
-  const { verifiedReceivedAmount, paymentRefs, bankReceipts, receiptHashes, refunds, ...rest } = rec;
-  if (Array.isArray(refunds)) rest.refunds = refunds.map((r) => ({ id: r.id, disputeId: r.disputeId, amount: r.amount, at: r.at }));
-  return rest;
+// (recursively: dispute snapshots and history entries may carry copies)
+const RECON_KEYS = new Set(['verifiedReceivedAmount', 'paymentRefs', 'bankReceipts', 'receiptHashes', 'paymentRef', 'receipts']);
+function stripDeep(v, depth) {
+  if (Array.isArray(v)) return depth > 6 ? [] : v.map((x) => stripDeep(x, depth + 1));
+  if (!v || typeof v !== 'object') return v;
+  if (depth > 6) return {};
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    if (RECON_KEYS.has(k)) continue;
+    out[k] = k === 'refunds' && Array.isArray(x) ? x.map((r) => ({ id: r && r.id, disputeId: r && r.disputeId, amount: r && r.amount, at: r && r.at })) : stripDeep(x, depth + 1);
+  }
+  return out;
 }
+const stripRecon = (rec) => stripDeep(rec, 0);
 
 module.exports = { canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, rejectReceipt, declaredReceipts, netReceived, overpaid, stripRecon, isCashMethod };

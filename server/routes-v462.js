@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { loadDb, saveDb, DB_PATH } = require('./store');
 const ops = require('./ops');
 const { totals: errandTotals } = require('./routes-v45');
-const { addLedgerEntry } = require('./promo');
+const { syncOrderPoints } = require('./promo');
 const MAX_DISPUTES = 3;
 const PREPAID_METHODS = ['VIETQR_NOW'];
 
@@ -197,23 +197,14 @@ module.exports = function registerV462Routes(app, deps) {
       rec.refunds = [...(rec.refunds || []), refundRow];
       rec.refundedAmount = (Number(rec.refundedAmount) || 0) + refund;
       // everything received has been returned: the payment is closed (no PAID, no completion, no points)
-      if (refund === remaining) {
+      // (also when the whole order value went back, even if an overpayment is still to be returned)
+      if (refund === remaining || rec.refundedAmount >= orderValue) {
         rec.paymentStatus = 'REFUNDED';
         rec.refundedFullyAt = refundRow.at;
       }
       // take back the spendable points this order earned, in proportion to the money returned
-      if (kind === 'order' && Number(rec.pointsEarned) > 0) {
-        // pending (phone not yet verified) points are reversed as well
-        const earn = (db.pointsLedger || []).find((e) => e.eventKey === `EARN:${rec.id}`);
-        const total = kinds[kind].paidTotal(rec);
-        const already = (db.pointsLedger || []).filter((e) => e.orderId === rec.id && e.type === 'REFUND_REVERSAL').reduce((s, e) => s - e.points, 0);
-        // points the order is still entitled to after all refunds (same rule as earnPointsForOrder)
-        const entitled = total > 0 ? Math.floor(((Number(rec.pointsToEarn) || 0) * Math.max(0, total - Math.max(0, rec.refundedAmount - recon.overpaid(rec, total)))) / total) : 0;
-        reversed = earn ? Math.max(0, earn.points - entitled - already) : 0;
-        if (reversed > 0) {
-          addLedgerEntry(db, { shopId: rec.shopId, customerPhone: earn.customerPhone, orderId: rec.id, orderCode: code, type: 'REFUND_REVERSAL', points: -reversed, verified: earn.verified === true, eventKey: `REFUND:${refundRow.id}` });
-        }
-      }
+      // pending (phone not yet verified) points are adjusted as well; net over the whole ledger, never twice
+      if (kind === 'order') reversed = Math.max(0, -syncOrderPoints(db, rec, `REFUND:${refundRow.id}`));
     }
     Object.assign(rec.dispute, { status: 'CLOSED', resolution: b.resolution, note, refundAmount: refund, refundId: refundRow ? refundRow.id : null, pointsReversed: reversed, resolvedAt: new Date().toISOString() });
     const label = { REFUNDED: `Hoàn tiền ${refund.toLocaleString('vi-VN')}đ`, RESOLVED: 'Đã giải quyết', REJECTED: 'Không chấp nhận khiếu nại' }[b.resolution];
@@ -271,13 +262,7 @@ module.exports = function registerV462Routes(app, deps) {
       rec.paymentStatus = 'UNPAID';
       rec.paymentRevokedAt = new Date().toISOString();
       revoked = true;
-      const earn = (db.pointsLedger || []).find((e) => e.eventKey === `EARN:${rec.id}`);
-      if (earn) {
-        const already = (db.pointsLedger || []).filter((e) => e.orderId === rec.id && ['REFUND_REVERSAL', 'PAYMENT_REVOKED'].includes(e.type)).reduce((s, e) => s - e.points, 0);
-        reversed = Math.max(0, earn.points - already);
-        if (reversed > 0) addLedgerEntry(db, { shopId: rec.shopId, customerPhone: earn.customerPhone, orderId: rec.id, orderCode: code, type: 'PAYMENT_REVOKED', points: -reversed, verified: earn.verified === true, eventKey: `REVOKE:${rec.id}:${out.entry.rejectedAt}` });
-        rec.pointsEarned = Math.max(0, (Number(rec.pointsEarned) || 0) - reversed);
-      }
+      if (kind === 'order') reversed = Math.max(0, -syncOrderPoints(db, rec, `REVOKE:${rec.id}:${out.entry.rejectedAt}`));
     }
     const msg = `Admin không thấy giao dịch ${out.entry.ref} (${Number(out.entry.amount).toLocaleString('vi-VN')}đ) trên sao kê: ${note}${revoked ? '. Đơn chuyển về chưa thanh toán.' : ''}`;
     const cast = notify(db, kind, rec, 'SHOP', 'PAYMENT_RECEIPT_REJECTED', `Đơn #${code}: giao dịch bị từ chối`, msg);

@@ -871,7 +871,12 @@ module.exports = function registerV45Routes(app, deps) {
     const e = shopErrand(req, res);
     if (!e) return;
     const next = String((req.body && req.body.status) || '').toUpperCase();
-    if (!ERRAND_STATUSES.includes(next) || !(ERRAND_FLOW[e.status] || []).includes(next)) {
+    // fully refunded: nothing left but cancelling (also while delivering)
+    const refundedClose = e.paymentStatus === 'REFUNDED' && next === 'CANCELLED' && !['COMPLETED', 'CANCELLED', 'REJECTED'].includes(e.status);
+    if (e.paymentStatus === 'REFUNDED' && ERRAND_STATUSES.includes(next) && next !== 'CANCELLED') {
+      return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: chỉ còn hủy đơn.', code: 'ORDER_REFUNDED' });
+    }
+    if (!ERRAND_STATUSES.includes(next) || (!refundedClose && !(ERRAND_FLOW[e.status] || []).includes(next))) {
       return res.status(400).json({ error: `Không thể chuyển từ ${e.status} sang ${next}.`, code: 'INVALID_STATE_TRANSITION' });
     }
     if (next === 'DELIVERING' && (!e.receipt || !e.receiptImage)) {
@@ -879,9 +884,6 @@ module.exports = function registerV45Routes(app, deps) {
     }
     if (next === 'COMPLETED' && e.dispute && e.dispute.status === 'OPEN') {
       return res.status(409).json({ error: 'Đơn đang có khiếu nại của khách, chờ Admin xử lý trước khi hoàn tất.', code: 'DISPUTE_OPEN' });
-    }
-    if (next === 'COMPLETED' && e.paymentStatus === 'REFUNDED') {
-      return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: hủy đơn thay vì hoàn tất.', code: 'ORDER_REFUNDED' });
     }
     if (next === 'COMPLETED') {
       if (!(req.body && req.body.paymentReceived === true)) {

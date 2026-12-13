@@ -399,8 +399,10 @@ function budgetState(db) {
   for (const [id, r] of Object.entries(st.reserved)) {
     // a reservation left behind by a crash is charged in full (conservative), in the period it was made
     if (t - r.at > RESERVATION_TTL_MS) {
-      if (r.day === st.day) st.daySpentNano += r.nano;
-      if (r.month === st.month) st.monthSpentNano += r.nano;
+      // a corrupted reservation is charged as the whole budget (fail closed)
+      if (!(Number.isSafeInteger(r.nano) && r.nano >= 0)) r.nano = Number.MAX_SAFE_INTEGER;
+      if (r.day === st.day) st.daySpentNano = Math.min(Number.MAX_SAFE_INTEGER, st.daySpentNano + r.nano);
+      if (r.month === st.month) st.monthSpentNano = Math.min(Number.MAX_SAFE_INTEGER, st.monthSpentNano + r.nano);
       st.expired = st.expired || {};
       st.expired[id] = { nano: r.nano, at: t, day: r.day, month: r.month, price: r.price };
       db.aiUsageLedger = Array.isArray(db.aiUsageLedger) ? db.aiUsageLedger : [];
@@ -411,7 +413,7 @@ function budgetState(db) {
   db.meta.aiBudget = st;
   return st;
 }
-const heldNano = (st) => Object.values(st.reserved).reduce((s, r) => s + r.nano, 0);
+const heldNano = (st) => Object.values(st.reserved).reduce((s, r) => s + (r && Number.isSafeInteger(r.nano) && r.nano >= 0 ? r.nano : Number.MAX_SAFE_INTEGER), 0);
 function reserveBudget(db, cfg, estInput) {
   if (!priceKnown(cfg)) return { ok: false, reason: 'AI_PRICE_UNKNOWN' };
   const dayLimit = usdToNano(cfg.dailyBudgetUsd);
@@ -423,6 +425,7 @@ function reserveBudget(db, cfg, estInput) {
   const inP = Number(cfg.inputPricePerM) || 0;
   const cP = cfg.cachedPricePerM === null || cfg.cachedPricePerM === undefined ? inP : Number(cfg.cachedPricePerM);
   const max = costNano({ ...cfg, inputPricePerM: Math.max(inP, cP) }, { input: estInput, output: outputReserveTokens(cfg), cached: 0 });
+  if (!(Number.isSafeInteger(max) && max > 0)) return { ok: false, reason: 'AI_PRICE_UNKNOWN' };
   const held = heldNano(st);
   if (st.daySpentNano + held + max > dayLimit) return { ok: false, reason: 'AI_BUDGET_DAY' };
   if (st.monthSpentNano + held + max > monthLimit) return { ok: false, reason: 'AI_BUDGET_MONTH' };

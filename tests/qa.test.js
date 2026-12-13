@@ -1897,13 +1897,13 @@ function assert(cond, msg) {
       const paid2 = await pay({ receivedAmount: total, paymentRef: 'ft165a' });
       const conf = await post('/api/admin/payments/order/' + oid + '/bank-receipts', { amount: total, paymentRef: 'FT165A' }, admH);
       const rejVerified = await post(rejUrl, { note: 'Thử từ chối lại' }, admH);
+      await setStatus(code, 'CONFIRMED');
+      await setStatus(code, 'SHIPPING');
       await post('/api/orders/' + code + '/dispute', { type: 'PAYMENT', reason: 'Shop hết hàng, xin hoàn tiền' }, { 'x-tracking-token': o.data.trackingToken });
       const row = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === code);
       const full = await req('/api/admin/disputes/order/' + oid, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: row.dispute.id, resolution: 'REFUNDED', refundAmount: total, note: 'Hoàn toàn bộ' }) });
       const afterFull = store.loadDb().orders.find((x) => x.id === oid);
       const repay = await pay({ receivedAmount: total, paymentRef: 'FT165B' });
-      await setStatus(code, 'CONFIRMED');
-      await setStatus(code, 'SHIPPING');
       const finish = await req('/api/orders/' + code + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED' }) });
       const noOut = ai.parseUsage('openai', { usage: { prompt_tokens: 10 } });
       assert(
@@ -1913,12 +1913,63 @@ function assert(cond, msg) {
           full.status === 200 && afterFull.paymentStatus === 'REFUNDED' && repay.data.code === 'PAYMENT_REFUNDED' && finish.data.code === 'ORDER_REFUNDED' && noOut === null,
         '165. Admin rejects a declared transfer (note required): ref released, order back to UNPAID; verified receipts cannot be rejected; full refund closes payment as REFUNDED (no re-PAID, no completion); missing AI output tokens = unknown usage'
       );
+      // 166: a fully refunded order is closed for payment: no customer transfer claim, no QR, only cancelling
+      const tokH = { 'x-tracking-token': o.data.trackingToken };
+      const claim = await post('/api/orders/' + code + '/confirm-transfer', { transferNote: 'đã chuyển' }, tokH);
+      const view = await req('/api/orders/' + code, { headers: tokH });
+      const viewOrder = view.data.order || view.data;
+      const cancel = await req('/api/orders/' + code + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'CANCELLED', note: 'Đã hoàn tiền' }) });
+      // fully refunded errand that is out for delivery can be cancelled (and nothing else)
+      const sdb = store.loadDb();
+      const srcE = sdb.errands.find((x) => x.shopId === v44Shop);
+      sdb.errands.push({ ...JSON.parse(JSON.stringify(srcE)), id: 'err_t166', code: 'MH-T166', status: 'DELIVERING', paymentStatus: 'REFUNDED', dispute: null });
+      store.saveDb(sdb);
+      const eUrl = '/api/shops/me/errands/err_t166/status';
+      const eDone = await req(eUrl, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED', paymentReceived: true }) });
+      const eCancel = await req(eUrl, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'CANCELLED', reason: 'Đã hoàn tiền cho khách' }) });
+      // overpaid transfer: refunding the whole order value closes the payment, the overpayment stays refundable
+      const o2 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000097', 1);
+      const id2 = o2.data.order.id;
+      const t2 = o2.data.order.totalAmount;
+      await post('/api/admin/payments/order/' + id2 + '/bank-receipts', { amount: t2, paymentRef: 'FT166A' }, admH);
+      await post('/api/admin/payments/order/' + id2 + '/bank-receipts', { amount: 20000, paymentRef: 'FT166B' }, admH);
+      await post('/api/orders/' + o2.data.order.orderCode + '/dispute', { type: 'PAYMENT', reason: 'Shop hết hàng, xin hoàn tiền' }, { 'x-tracking-token': o2.data.trackingToken });
+      const row2 = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.id === id2);
+      const ref2 = await req('/api/admin/disputes/order/' + id2, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: row2.dispute.id, resolution: 'REFUNDED', refundAmount: t2, note: 'Hoàn giá trị đơn' }) });
+      const o2db = store.loadDb().orders.find((x) => x.id === id2);
+      // strict receipt data: odd `by`, string amounts, legacy above the order value; strict amount input
+      const recon = require('../server/utils/recon');
+      const promo = require('../server/promo');
+      const loose = recon.receivedTotal({ bankReceipts: [{ ref: 'A1', amount: 100 }, { ref: 'A2', amount: 100, by: 'ADMIN' }, { ref: 'A3', amount: '100', by: 'admin' }, { ref: 'A4', amount: 100, by: 'admin', verifiedBy: 'x', status: 'DECLARED' }] }, 1000);
+      const legacy = recon.receivedTotal({ bankReceipts: [{ ref: 'L1', amount: 5000, by: 'admin', status: 'VERIFIED', legacy: true }] }, 1000);
+      const badAmts = [true, '0x10', '1e5', [5], '12.5', ' '].map((a) => recon.checkReceipt({ orders: [], errands: [] }, { bankReceipts: [] }, 1000, a, 'FT166X').error.code);
+      const goodAmt = recon.checkReceipt({ orders: [], errands: [] }, { bankReceipts: [] }, 1000, ' 900 ', 'FT166X').receipt;
+      const deep = recon.stripRecon({ id: 'x', dispute: { snapshot: { paymentRefs: ['A'], bankReceipts: [{ ref: 'A' }], paymentRef: 'A' } }, disputeHistory: [{ refunds: [{ id: 'r', amount: 1, paymentRef: 'A' }] }] });
+      // points: revoke then pay again nets to the entitlement, pending points stay pending
+      const pdb = { pointsLedger: [{ eventKey: 'EARN:o166', type: 'EARN', orderId: 'o166', points: 10, verified: true, shopId: 's166', customerPhone: 'p' }, { eventKey: 'EARN:o167', type: 'EARN', orderId: 'o167', points: 7, verified: false, shopId: 's166', customerPhone: 'p' }] };
+      const po = { id: 'o166', status: 'COMPLETED', paymentStatus: 'UNPAID', paymentMethod: 'VIETQR_NOW', totalAmount: 100000, pointsToEarn: 10 };
+      const pq = { id: 'o167', status: 'COMPLETED', paymentStatus: 'UNPAID', paymentMethod: 'VIETQR_NOW', totalAmount: 100000, pointsToEarn: 7 };
+      const d1 = promo.syncOrderPoints(pdb, po, 'k1');
+      const d1b = promo.syncOrderPoints(pdb, po, 'k1b');
+      const d2 = promo.syncOrderPoints(pdb, pq, 'k2');
+      const bal0 = [promo.pointsBalance(pdb, 's166', 'p'), promo.pendingPoints(pdb, 's166', 'p')];
+      po.paymentStatus = 'PAID';
+      const d3 = promo.syncOrderPoints(pdb, po, 'k3');
+      const bal1 = promo.pointsBalance(pdb, 's166', 'p');
+      assert(
+        claim.data.code === 'PAYMENT_REFUNDED' && view.status === 200 && viewOrder.vietqr === null && cancel.status === 200 &&
+          eDone.data.code === 'ORDER_REFUNDED' && eCancel.status === 200 && ref2.status === 200 && o2db.paymentStatus === 'REFUNDED' &&
+          loose === 0 && legacy === 1000 && badAmts.every((c) => c === 'REFUND_RECEIPT_REQUIRED') && goodAmt && goodAmt.amount === 900 &&
+          !JSON.stringify(deep).includes('"A"') && deep.disputeHistory[0].refunds[0].amount === 1 &&
+          d1 === -10 && d1b === 0 && d2 === -7 && bal0[0] === 0 && bal0[1] === 0 && d3 === 10 && bal1 === 10,
+        '166. Fully refunded order: no transfer claim, no QR, cancel only (errand out for delivery too); refunding the order value of an overpaid transfer closes the payment; only explicit Admin receipts count, legacy capped, strict amounts, deep strip; points net over the ledger (revoke → re-pay restores once, pending stays pending)'
+      );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 165;
+    const EXPECTED_ASSERTS = 166;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

@@ -2,6 +2,16 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.11 — Đơn đã hoàn tiền bị khóa thanh toán, giao dịch chỉ tính khi Admin ghi rõ, điểm thưởng tính ròng (P0/P1 của C và D ở v4.6.10)
+- **Đơn REFUNDED**: khách không bấm "đã chuyển khoản" được (`PAYMENT_REFUNDED`), mã QR bị ẩn; shop chỉ còn hủy đơn (`ORDER_REFUNDED` cho mọi trạng thái khác). Đơn mua hộ đang giao mà đã hoàn tiền toàn bộ thì hủy được.
+- **Hoàn tiền khi khách chuyển thừa**: hoàn đủ giá trị đơn là chuyển `REFUNDED`, phần chuyển thừa vẫn hoàn tiếp được.
+- **Giao dịch**: chỉ tính là Admin xác nhận khi `status: VERIFIED` hoặc bản ghi cũ có `by: 'admin'`; thiếu/sai `by` thì coi là shop khai. Số tiền phải là số nguyên (không nhận true, mảng, hex, 1e5, số lẻ); bản ghi LEGACY không vượt giá trị đơn.
+- **Ẩn dữ liệu đối soát**: bỏ mã giao dịch / sao kê ở mọi tầng lồng nhau (khiếu nại, lịch sử).
+- **Điểm thưởng**: một hàm `syncOrderPoints` đưa tổng điểm ròng của đơn về đúng mức được hưởng sau mỗi lần hoàn tiền, thu hồi thanh toán hoặc thanh toán lại. Không trừ hai lần, thanh toán lại thì cộng lại đúng một lần, điểm "chờ" vẫn ở trạng thái chờ.
+- **AI**: khoản giữ trước bị hỏng (không phải số nguyên) được tính như hết ngân sách, không làm tổng thành NaN.
+- **Khóa database**: dùng đường dẫn thật (realpath), symlink hay đường dẫn tương đối tới cùng database dùng chung một khóa.
+- QA: 166/166.
+
 ## v4.6.10 — Admin từ chối giao dịch shop khai, đóng đơn hoàn tiền toàn bộ (2 P0 + 2 P1 của C ở v4.6.9)
 - **Trạng thái giao dịch**: DECLARED (shop khai) → VERIFIED (Admin xác nhận đúng mã + số tiền) hoặc REJECTED. Giao dịch bị từ chối không còn được tính và mã giao dịch được trả lại để dùng đúng chỗ.
 - **Admin từ chối**: `POST /api/admin/payments/:kind/:id/bank-receipts/:ref/reject`, bắt buộc ghi lý do. Nếu sau khi từ chối đơn không còn đủ tiền thì đơn chuyển về "chưa thanh toán" (UNPAID) và thu hồi điểm đã cộng. Shop nhận thông báo, nhật ký ghi `BANK_RECEIPT_REJECTED`. Giao dịch đã xác nhận thì không từ chối được.
