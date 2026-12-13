@@ -250,22 +250,53 @@ function createRateLimiter(maxRequests, windowMs) {
 const adminLoginLimiter = createRateLimiter(30, 15 * 60 * 1000);
 const orderLookupLimiter = createRateLimiter(120, 15 * 60 * 1000);
 
-function computeOrderFingerprint(customerPhone, paymentMethod, items) {
+function computeOrderFingerprint({
+  customerPhone,
+  customerName,
+  customerEmail,
+  customerAddress,
+  customerLandmark,
+  customerLat,
+  customerLng,
+  note,
+  paymentMethod,
+  items
+}) {
   const normItems = (Array.isArray(items) ? items : [])
     .map((it) => `${it.productId}:${Number(it.quantity) || 0}:${String(it.selectedUnit || it.unit || '').trim().toLowerCase()}`)
     .sort()
     .join('|');
+  const parts = [
+    normalizePhone(customerPhone),
+    String(customerName || '').trim().toLowerCase(),
+    String(customerEmail || '').trim().toLowerCase(),
+    String(customerAddress || '').trim().toLowerCase(),
+    String(customerLandmark || '').trim().toLowerCase(),
+    Number.isFinite(Number(customerLat)) ? Number(customerLat).toFixed(5) : '',
+    Number.isFinite(Number(customerLng)) ? Number(customerLng).toFixed(5) : '',
+    String(note || '').trim().toLowerCase(),
+    String(paymentMethod || '').toUpperCase(),
+    normItems
+  ];
   return crypto
     .createHash('sha256')
-    .update(`${normalizePhone(customerPhone)}::${String(paymentMethod || '').toUpperCase()}::${normItems}`)
+    .update(parts.join('::'))
     .digest('hex')
-    .slice(0, 24);
+    .slice(0, 32);
 }
 
 function sanitizeOrderForTracking(order) {
   const { trackingToken, idempotencyKey, idempotencyFingerprint, ...safe } = order;
+  const safeShop =
+    safe.shop && !order.vietqrUnlocked
+      ? {
+          ...safe.shop,
+          bankAccountNo: maskBankAccount(safe.shop.bankAccountNo)
+        }
+      : safe.shop;
   return {
     ...safe,
+    shop: safeShop,
     vietqr: order.vietqrUnlocked ? order.vietqr : null
   };
 }
@@ -290,14 +321,17 @@ app.get('/api/health', (req, res) => {
 
 app.get('/api/config', (req, res) => {
   const db = loadDb();
-  const demoShops = db.shops.slice(0, 5).map((s) => ({
-    shopId: s.id,
-    shopName: s.shopName,
-    phone: s.phone,
-    email: s.email,
-    commune: s.commune,
-    category: s.category
-  }));
+  const isProd = process.env.NODE_ENV === 'production';
+  const demoShops = isProd
+    ? []
+    : db.shops.slice(0, 5).map((s) => ({
+        shopId: s.id,
+        shopName: s.shopName,
+        phone: s.phone,
+        email: s.email,
+        commune: s.commune,
+        category: s.category
+      }));
 
   res.json({
     appName: CENTER.appName,
@@ -988,7 +1022,7 @@ app.get('/api/shops/me/orders', requireMemberShop, (req, res) => {
     orders = orders.filter((o) => o.status === statusFilter);
   }
   orders.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  res.json({ orders, total: orders.length });
+  res.json({ orders: orders.map(sanitizeOrderForTracking), total: orders.length });
 });
 
 // Public Shop Directory & Detail
@@ -1303,7 +1337,18 @@ app.post('/api/orders', (req, res) => {
   }
 
   const idempotencyKey = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
-  const idempotencyFingerprint = computeOrderFingerprint(customerPhone, paymentMethod, body.items);
+  const idempotencyFingerprint = computeOrderFingerprint({
+    customerPhone,
+    customerName,
+    customerEmail,
+    customerAddress,
+    customerLandmark,
+    customerLat: custLat,
+    customerLng: custLng,
+    note,
+    paymentMethod,
+    items: body.items
+  });
   if (idempotencyKey) {
     const existingOrder = (db.orders || []).find(
       (o) => o.shopId === shop.id && o.idempotencyKey && o.idempotencyKey === idempotencyKey
@@ -1319,10 +1364,10 @@ app.post('/api/orders', (req, res) => {
           code: 'IDEMPOTENCY_CONFLICT'
         });
       }
-      const replayQr = existingOrder.vietqrUnlocked ? existingOrder.vietqr : null;
+      const safeReplay = sanitizeOrderForTracking(existingOrder);
       return res.status(200).json({
-        order: { ...existingOrder, vietqr: replayQr },
-        vietqr: replayQr,
+        order: safeReplay,
+        vietqr: safeReplay.vietqr,
         idempotentReplay: true
       });
     }
@@ -1510,12 +1555,11 @@ app.post('/api/orders', (req, res) => {
   db.orders.push(order);
   saveDb(db);
 
+  const safeCreated = sanitizeOrderForTracking(order);
   return res.status(201).json({
-    order: {
-      ...order,
-      vietqr: order.vietqrUnlocked ? order.vietqr : null
-    },
-    vietqr: order.vietqrUnlocked ? order.vietqr : null
+    trackingToken: order.trackingToken,
+    order: safeCreated,
+    vietqr: safeCreated.vietqr
   });
 });
 
@@ -1551,7 +1595,7 @@ app.get('/api/orders/:orderCode', orderLookupLimiter, (req, res) => {
 
   return res.json({
     order: safeOrder,
-    shop: order.shop,
+    shop: safeOrder.shop,
     vietqr: safeOrder.vietqr
   });
 });
@@ -1568,6 +1612,24 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
     return res.status(403).json({
       error: 'Không có quyền xác nhận chuyển khoản cho đơn hàng này (thiếu trackingToken hoặc SĐT đặt hàng).',
       code: 'TRACKING_AUTH_REQUIRED'
+    });
+  }
+  if (order.paymentMethod === 'CASH_COD') {
+    return res.status(400).json({
+      error: 'Đơn hàng thanh toán tiền mặt (COD) không hỗ trợ xác nhận chuyển khoản VietQR.',
+      code: 'INVALID_PAYMENT_METHOD'
+    });
+  }
+  if (order.status === 'CANCELLED' || order.status === 'COMPLETED') {
+    return res.status(400).json({
+      error: `Đơn hàng đang ở trạng thái ${order.status}, không thể đánh dấu đã chuyển khoản.`,
+      code: 'ORDER_CLOSED'
+    });
+  }
+  if (order.paymentStatus === 'PAID') {
+    return res.status(400).json({
+      error: 'Đơn hàng đã được chủ shop xác nhận thanh toán trước đó.',
+      code: 'ALREADY_PAID'
     });
   }
   if (!order.vietqrUnlocked) {
@@ -1705,7 +1767,7 @@ function handleUpdateOrderStatus(req, res) {
     saveDb(db);
   }
 
-  return res.json({ order });
+  return res.json({ order: sanitizeOrderForTracking(order) });
 }
 
 app.patch('/api/orders/:id/status', requireMemberShop, handleUpdateOrderStatus);

@@ -74,7 +74,7 @@
       maxRadiusKm: 50,
       categories: [...DEFAULT_CATEGORIES],
       banks: [...DEFAULT_BANKS],
-      demoCredentials: { login: '0905111222', password: '123456' },
+      adminUnits50km: [],
       demoShops: []
     },
     customerLoc: loadJson(STORAGE_KEYS.CUSTOMER_LOC, {
@@ -508,8 +508,19 @@
       const script = document.createElement('script');
       script.src = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js';
       script.async = true;
-      script.onload = () => (window.maplibregl ? resolve(window.maplibregl) : reject(new Error('MapLibre không khởi tạo được')));
-      script.onerror = () => reject(new Error('Không thể tải thư viện bản đồ 3D (MapLibre GL JS)'));
+      script.onload = () => {
+        if (window.maplibregl) {
+          resolve(window.maplibregl);
+        } else {
+          mapLibrePromise = null;
+          reject(new Error('MapLibre không khởi tạo được'));
+        }
+      };
+      script.onerror = () => {
+        mapLibrePromise = null;
+        script.remove();
+        reject(new Error('Không thể tải thư viện bản đồ 3D (MapLibre GL JS)'));
+      };
       document.head.appendChild(script);
     });
     return mapLibrePromise;
@@ -641,24 +652,27 @@
             type: 'raster',
             tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
             tileSize: 256,
-            attribution: 'Tiles © Esri'
+            attribution: 'Tiles © Esri, Maxar, Earthstar Geographics'
           },
           esriLabels: {
             type: 'raster',
             tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
-            tileSize: 256
+            tileSize: 256,
+            attribution: 'Labels © Esri'
           },
           esriRoads: {
             type: 'raster',
             tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'],
-            tileSize: 256
+            tileSize: 256,
+            attribution: 'Roads © Esri'
           },
           terrainDem: {
             type: 'raster-dem',
             tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
             encoding: 'terrarium',
             tileSize: 256,
-            maxzoom: 14
+            maxzoom: 14,
+            attribution: 'Terrain © Mapzen / AWS Elevation Tiles'
           }
         },
         layers: [
@@ -694,9 +708,18 @@
       syncMap3DMarkers();
     });
 
+    map3d.on('error', (ev) => {
+      const msg = String(ev?.error?.message || '');
+      if (msg.toLowerCase().includes('webgl')) {
+        showToast('Thiết bị không hỗ trợ WebGL 3D, tự động chuyển về chế độ Vệ tinh 2D.', 'error');
+        switchBaseLayer('satellite');
+      }
+    });
+
     map3d.on('click', (e) => {
       if (state.pickerMode && e.lngLat) {
         handleMapPickerClick(e.lngLat.lat, e.lngLat.lng);
+        syncMap3DMarkers();
       }
     });
 
@@ -1899,6 +1922,9 @@
       if (res.vietqr && !order.vietqr) {
         order.vietqr = res.vietqr;
       }
+      if (res.trackingToken) {
+        order.trackingToken = res.trackingToken;
+      }
 
       // Persist customer profile & recent order
       state.customerProfile = { name: customerName, phone: customerPhone, email: customerEmail, address: customerAddress };
@@ -2389,25 +2415,16 @@
 
   function renderDemoCredentialButtons() {
     const container = document.getElementById('demoShopButtons');
-    const demos = Array.isArray(state.config.demoShops) && state.config.demoShops.length > 0
-      ? state.config.demoShops.slice(0, 4)
-      : state.searchResults.slice(0, 3).map((r) => ({
-          shopName: r.shop.shopName,
-          phone: r.shop.phone,
-          commune: r.shop.commune,
-          demoPassword: '123456'
-        }));
+    const demoBox = container ? container.closest('.demo-credentials-box') : null;
+    const demos = Array.isArray(state.config.demoShops) ? state.config.demoShops.slice(0, 4) : [];
 
     if (!demos.length) {
-      const def = state.config.demoCredentials || { login: '0905111222', password: '123456' };
-      container.innerHTML = `
-        <button type="button" class="btn btn-outline btn-block" data-demo-login="${esc(def.login)}" data-demo-pass="${esc(def.password)}">
-          🔑 Điền tài khoản Shop mẫu (${esc(def.login)} / ${esc(def.password)})
-        </button>
-      `;
+      if (container) container.innerHTML = '';
+      if (demoBox) demoBox.classList.add('hidden');
       return;
     }
 
+    if (demoBox) demoBox.classList.remove('hidden');
     container.innerHTML = demos
       .map(
         (d, i) => `
@@ -2416,9 +2433,9 @@
             class="btn ${i === 0 ? 'btn-primary' : 'btn-outline'} btn-block"
             style="justify-content:flex-start;text-align:left;"
             data-demo-login="${esc(d.phone)}"
-            data-demo-pass="${esc(d.demoPassword || '123456')}"
+            data-demo-pass=""
           >
-            🔑 Điền mẫu #${i + 1}: ${esc(d.shopName)} (${esc(d.phone)})
+            🔑 Chọn nhanh SĐT mẫu #${i + 1}: ${esc(d.shopName)} (${esc(d.phone)})
           </button>
         `
       )
@@ -3740,7 +3757,20 @@
       if (cfg && cfg.maxRadiusKm) state.config.maxRadiusKm = cfg.maxRadiusKm;
       if (cfg && Array.isArray(cfg.categories) && cfg.categories.length) state.config.categories = cfg.categories;
       if (cfg && Array.isArray(cfg.banks) && cfg.banks.length) state.config.banks = cfg.banks;
-      if (cfg && cfg.demoCredentials) state.config.demoCredentials = cfg.demoCredentials;
+      if (cfg && Array.isArray(cfg.adminUnits50km)) {
+        state.config.adminUnits50km = cfg.adminUnits50km;
+        const dl = document.getElementById('communeSuggestions');
+        if (dl && cfg.adminUnits50km.length) {
+          dl.innerHTML = cfg.adminUnits50km
+            .map((u) => {
+              const label = u.legacyNames && u.legacyNames.length
+                ? `${u.name}, TP. Đà Nẵng (${u.legacyNames.slice(0, 3).join(', ')} cũ)`
+                : `${u.name}, TP. Đà Nẵng`;
+              return `<option value="${esc(label)}"></option>`;
+            })
+            .join('');
+        }
+      }
       if (cfg && Array.isArray(cfg.demoShops)) state.config.demoShops = cfg.demoShops;
     } catch (_) {
       // Uses built-in Vinh Phú fallback config if /api/config hasn't responded yet

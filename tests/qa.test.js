@@ -166,19 +166,27 @@ function assert(cond, msg) {
       unauthTrack.status === 403 && unauthConfirm.status === 403,
       '12. Order lookup & confirm-transfer reject unauthenticated requests (403)'
     );
+    assert(
+      ord1.data.order.trackingToken === undefined &&
+        ord1.data.order.idempotencyKey === undefined &&
+        typeof ord1.data.trackingToken === 'string' &&
+        ord1.data.trackingToken.length >= 16,
+      '11b. Order creation strips internal tokens from order object and returns trackingToken once at top level'
+    );
     const authTrack = await req(
-      `/api/orders/${ord1.data.order.orderCode}?token=${encodeURIComponent(ord1.data.order.trackingToken)}`
+      `/api/orders/${ord1.data.order.orderCode}?token=${encodeURIComponent(ord1.data.trackingToken)}`
     );
     assert(
       authTrack.status === 200 &&
         authTrack.data.vietqr === null &&
         authTrack.data.order.trackingToken === undefined &&
-        authTrack.data.order.idempotencyKey === undefined,
-      '13. Valid trackingToken retrieves order with VietQR locked & trackingToken/idempotencyKey stripped'
+        authTrack.data.order.idempotencyKey === undefined &&
+        String(authTrack.data.shop.bankAccountNo || '').includes('*'),
+      '13. Valid trackingToken retrieves order with VietQR locked, bankAccountNo masked & tokens stripped'
     );
     const earlyConfirm = await req('/api/orders/' + ord1.data.order.orderCode + '/confirm-transfer', {
       method: 'POST',
-      body: JSON.stringify({ trackingToken: ord1.data.order.trackingToken, transferNote: 'Too early' })
+      body: JSON.stringify({ trackingToken: ord1.data.trackingToken, transferNote: 'Too early' })
     });
     assert(
       earlyConfirm.status === 400 && earlyConfirm.data.code === 'VIETQR_LOCKED',
@@ -199,6 +207,26 @@ function assert(cond, msg) {
     assert(
       crossCustomerReplay.status === 409 && crossCustomerReplay.data.code === 'IDEMPOTENCY_CONFLICT',
       '13c. Cross-customer idempotencyKey reuse returns 409 IDEMPOTENCY_CONFLICT'
+    );
+    const diffAddrReplay = await req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: 'shop-22',
+        idempotencyKey: idemKey,
+        customerName: 'Khach QA',
+        customerPhone: '0905777888',
+        customerAddress: 'Địa chỉ giao hàng KHÁC hoàn toàn',
+        paymentMethod: 'TRANSFER_ON_DELIVERY',
+        items: [
+          { productId: 'prod-22-duabd', quantity: 1, selectedUnit: 'bao 30 trái' },
+          { productId: 'prod-22-duabd', quantity: 1, selectedUnit: 'chục 10 trái' },
+          { productId: 'prod-22-duabd', quantity: 5, selectedUnit: 'trái' }
+        ]
+      })
+    });
+    assert(
+      diffAddrReplay.status === 409 && diffAddrReplay.data.code === 'IDEMPOTENCY_CONFLICT',
+      '13d. Same customer changing delivery address with same idempotencyKey returns 409 IDEMPOTENCY_CONFLICT'
     );
 
     // 14-15. Unlock at SHIPPING, cancel restores stock to 600, State Machine blocks reopening CANCELLED
@@ -225,6 +253,18 @@ function assert(cond, msg) {
       reopenAttempt.status === 400 && reopenAttempt.data.code === 'INVALID_STATE_TRANSITION' && pDuaRestored.stockQty === 600,
       '15. Cancel restores stock to 600 & State Machine blocks reopening CANCELLED order'
     );
+    const confirmOnCancelled = await req('/api/orders/' + ord1.data.order.orderCode + '/confirm-transfer', {
+      method: 'POST',
+      body: JSON.stringify({ trackingToken: ord1.data.trackingToken, transferNote: 'Late fake' })
+    });
+    assert(
+      confirmOnCancelled.status === 400 && confirmOnCancelled.data.code === 'ORDER_CLOSED',
+      '15b. confirm-transfer blocked (400 ORDER_CLOSED) on CANCELLED order'
+    );
+    assert(
+      String(s22Restored.data.shop.bankAccountNo || '').includes('*'),
+      '15c. Public /api/shops/:id masks bankAccountNo so locked VietQR cannot be bypassed'
+    );
 
     // 16-18. VIETQR_NOW 3-step payment with trackingToken, State Machine blocks cancelling COMPLETED & reverting PAID
     const qrOrd = await req('/api/orders', {
@@ -244,11 +284,20 @@ function assert(cond, msg) {
     assert(qrOrd.data.order.paymentStatus === 'UNPAID' && qrOrd.data.order.vietqrUnlocked === true, '16. VIETQR_NOW starts UNPAID with QR unlocked');
     const markRes = await req('/api/orders/' + qrOrd.data.order.orderCode + '/confirm-transfer', {
       method: 'POST',
-      body: JSON.stringify({ trackingToken: qrOrd.data.order.trackingToken, transferNote: 'Da CK' })
+      body: JSON.stringify({ trackingToken: qrOrd.data.trackingToken, transferNote: 'Da CK' })
     });
     assert(markRes.data.order.paymentStatus === 'CUSTOMER_MARKED_PAID', '17. Authorized customer transfer claim -> CUSTOMER_MARKED_PAID');
 
     const s23Login = await req('/api/auth/login', { method: 'POST', body: JSON.stringify({ login: '0905823023', password: '123456' }) });
+    const shopOrdersList = await req('/api/shops/me/orders', {
+      headers: { Authorization: 'Bearer ' + s23Login.data.token }
+    });
+    assert(
+      shopOrdersList.status === 200 &&
+        shopOrdersList.data.orders.length > 0 &&
+        shopOrdersList.data.orders.every((o) => o.trackingToken === undefined && o.idempotencyKey === undefined),
+      '17b. Shop /api/shops/me/orders strips trackingToken & idempotencyKey'
+    );
     await req('/api/orders/' + qrOrd.data.order.id + '/status', {
       method: 'PATCH',
       headers: { Authorization: 'Bearer ' + s23Login.data.token },
@@ -313,7 +362,7 @@ function assert(cond, msg) {
       body: JSON.stringify({ approve: true })
     });
     const oldOrderAfterApprove = await req(
-      `/api/orders/${qrOrd.data.order.orderCode}?token=${encodeURIComponent(qrOrd.data.order.trackingToken)}`
+      `/api/orders/${qrOrd.data.order.orderCode}?token=${encodeURIComponent(qrOrd.data.trackingToken)}`
     );
     assert(
       bankApprove.status === 200 &&

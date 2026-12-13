@@ -30,18 +30,47 @@ function roundDecimal(val, decimals = 4) {
   return Math.round(num * factor) / factor;
 }
 
+function maskBankAccountPublic(accountNo) {
+  const s = String(accountNo || '').trim();
+  if (!s) return '';
+  if (s.length <= 4) return '*'.repeat(s.length);
+  return `${'*'.repeat(s.length - 4)}${s.slice(-4)}`;
+}
+
 function saveDb(db = dbCache) {
   if (!db) return;
   ensureDataDir();
   db.meta = db.meta || {};
   db.meta.updatedAt = new Date().toISOString();
-  const payload = JSON.stringify(db, null, 2);
+  // Never persist env-provided AUTH_SECRET plaintext into db.json
+  const dbToWrite =
+    process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim() && db.meta.authSecret
+      ? {
+          ...db,
+          meta: (() => {
+            const { authSecret, ...restMeta } = db.meta;
+            return restMeta;
+          })()
+        }
+      : db;
+  const payload = JSON.stringify(dbToWrite, null, 2);
   const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
+  let fd = null;
   try {
-    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fd = fs.openSync(tmpPath, 'w', 0o600);
+    fs.writeSync(fd, payload, 0, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
     fs.renameSync(tmpPath, DB_PATH);
+    try {
+      const dirFd = fs.openSync(DATA_DIR, 'r');
+      fs.fsyncSync(dirFd);
+      fs.closeSync(dirFd);
+    } catch (_) {}
   } catch (err) {
     try {
+      if (fd !== null) fs.closeSync(fd);
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch (__) {}
     throw new Error(`Không thể lưu database an toàn: ${err.message}`);
@@ -82,8 +111,7 @@ function loadDb() {
         meta: {
           version: '4.2.0',
           createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          authSecret: process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex')
+          updatedAt: new Date().toISOString()
         },
         shops: [],
         products: [],
@@ -100,7 +128,7 @@ function loadDb() {
   }
 
   dbCache.meta = dbCache.meta || {};
-  if (!dbCache.meta.authSecret) {
+  if (!process.env.AUTH_SECRET && !dbCache.meta.authSecret) {
     dbCache.meta.authSecret = crypto.randomBytes(32).toString('hex');
     saveDb(dbCache);
   }
@@ -432,7 +460,10 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
     ? rawSafe
     : (() => {
         const { businessCode, pendingBankChange, ...pubOnly } = rawSafe;
-        return pubOnly;
+        return {
+          ...pubOnly,
+          bankAccountNo: maskBankAccountPublic(pubOnly.bankAccountNo)
+        };
       })();
   const cat = findCategory(safeShop.category);
   const bank = findBank(safeShop.bankBin) || findBank(safeShop.bankShortName);

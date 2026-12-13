@@ -203,7 +203,7 @@
         </div>
         <button type="submit" class="btn btn-primary" style="width:100%;padding:11px;">Đăng nhập Trang Quản trị</button>
       </form>
-      <p style="margin-top:12px;font-size:12px;color:#64748b;">Cấu hình qua biến môi trường <code>ADMIN_USER</code> / <code>ADMIN_PASS</code> (môi trường demo: <strong>admin</strong> / <strong>admin123</strong>).</p>
+      <p style="margin-top:12px;font-size:12px;color:#64748b;">Tài khoản quản trị được cấu hình bảo mật qua biến môi trường <code>ADMIN_USER</code> / <code>ADMIN_PASS</code> trên máy chủ.</p>
     </section>
 
     <!-- DASHBOARD VIEW -->
@@ -342,12 +342,25 @@
             <td>
               <div>${esc(s.address)}</div>
               <div class="sub-line">📍 Mốc: ${esc(s.landmark || '—')}</div>
-              <div class="sub-line">Cách tâm Vinh Phú: <strong>${s.distanceFromCenterKm} km</strong> · <a href="${esc(s.googleMapsUrl)}" target="_blank">Xem bản đồ ↗</a></div>
+              <div class="sub-line">Cách tâm Xã Thăng Điền: <strong>${s.distanceFromCenterKm} km</strong> · <a href="${esc(s.googleMapsUrl)}" target="_blank">Xem bản đồ ↗</a></div>
             </td>
             <td>
               <strong>${esc(s.bankShortName || '—')}</strong>
               <div class="sub-line">STK: ${esc(s.bankAccountNo || 'Chưa cài')}</div>
               <div class="sub-line">${esc(s.bankAccountName || '')}</div>
+              ${
+                s.pendingBankChange
+                  ? `<div style="margin-top:6px;padding:6px 8px;border-radius:8px;background:#fef3c7;border:1px solid #f59e0b;font-size:11.5px;color:#92400e;">
+                      <strong>⏳ Chờ duyệt đổi STK:</strong><br/>
+                      ${esc(s.pendingBankChange.bankShortName || '')} · ${esc(s.pendingBankChange.bankAccountNo || '')}<br/>
+                      ${esc(s.pendingBankChange.bankAccountName || '')}
+                      <div style="display:flex;gap:4px;margin-top:5px;">
+                        <button type="button" class="btn btn-ok btn-xs" onclick="reviewBankChange('${esc(s.id)}', true)">Duyệt STK</button>
+                        <button type="button" class="btn btn-danger btn-xs" onclick="reviewBankChange('${esc(s.id)}', false)">Từ chối STK</button>
+                      </div>
+                    </div>`
+                  : ''
+              }
             </td>
             <td>
               <strong>${s.productCount}</strong> SP<br/>
@@ -379,6 +392,26 @@
         ? logs.slice(0, 15).map((l) => `<div style="padding:7px 0;border-bottom:1px solid var(--border);font-size:12px;"><strong>${esc(l.action)}</strong> · ${esc(l.shopName)}<div class="sub-line">${esc(l.detail)} (${new Date(l.at).toLocaleString('vi-VN')})</div></div>`).join('')
         : '<p style="color:var(--muted);font-size:13px;">Chưa có nhật ký thay đổi.</p>';
     }
+
+    window.reviewBankChange = async function(shopId, approve) {
+      let reason = '';
+      if (!approve) {
+        const input = prompt('Nhập lý do từ chối yêu cầu đổi STK VietQR (Cancel để hủy):');
+        if (input === null) return;
+        reason = input.trim() || 'Admin từ chối yêu cầu đổi STK';
+      } else if (!confirm('Xác nhận duyệt đổi tài khoản VietQR mới cho cửa hàng này?')) {
+        return;
+      }
+      try {
+        await adminFetch('/api/admin/shops/' + encodeURIComponent(shopId) + '/bank-approval', {
+          method: 'PATCH',
+          body: JSON.stringify({ approve: Boolean(approve), reason })
+        });
+        await loadAdminData();
+      } catch (err) {
+        alert(err.message);
+      }
+    };
 
     window.setShopStatus = async function(shopId, status) {
       let reason = 'Admin xác nhận hợp lệ';
