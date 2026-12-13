@@ -2293,12 +2293,30 @@ function assert(cond, msg) {
         stockOk && inbox174 && dspNoRef.data.code === 'REFUND_REF_REQUIRED' && stillOpen && plainOffsiteRefused && !nb.bankBin,
         '174. V4.7.1: stockVersion blocks a stale stock save after an order (prices still save); stock edits need a version; "in stock" with 0 refused; inbox has one row per order and a type filter; dispute refunds need the bank reference when REQUIRE_REFUND_REF=1; off-site folder without key refused; no default bank in the shop profile' + JSON.stringify([stockOk, inbox174, dspNoRef.data, stillOpen, plainOffsiteRefused, nb.bankBin, sold.status, overwrite.status, noVersion.status, contradiction.status, priceOnly.status, fresh.status])
       );
+      // 175: V4.7.2 the ordinary product form and the one-touch switch follow the same stock rules
+      const putP = (body) => req('/api/shops/me/products/' + pid, { method: 'PUT', headers: v44H, body: JSON.stringify(body) });
+      const fa175 = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid);
+      const sold175 = await mkOrder({}, '0911000175', 1);
+      const staleForm = await putP({ name: fa175.name, price: fa175.price, unit: fa175.unit, stockQty: fa175.stockQty, inStock: true, expectedStockVersion: fa175.attention.stockVersion });
+      const noVerForm = await putP({ name: fa175.name, price: fa175.price, unit: fa175.unit, stockQty: fa175.stockQty, inStock: true });
+      const fb175 = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid);
+      const okForm = await putP({ name: fa175.name, price: fa175.price, unit: fa175.unit, stockQty: fb175.stockQty + 3, inStock: true, expectedStockVersion: staleForm.data.product && staleForm.data.product.stockVersion });
+      const za175 = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid2);
+      await patchB([{ id: pid2, stockQty: 0, expectedStockVersion: za175.attention.stockVersion }]);
+      const onAtZero = await req('/api/shops/me/products/' + pid2 + '/toggle-stock', { method: 'PATCH', headers: v44H, body: JSON.stringify({ inStock: true }) });
+      const zb175 = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid2);
+      await patchB([{ id: pid2, stockQty: za175.stockQty, expectedStockVersion: zb175.attention.stockVersion }]);
+      assert(
+        sold175.status === 201 && staleForm.status === 409 && staleForm.data.code === 'STOCK_CONFLICT' && staleForm.data.product.stockQty === fa175.stockQty - 1 && noVerForm.status === 409 &&
+          fb175.stockQty === fa175.stockQty - 1 && okForm.status === 200 && okForm.data.product.stockQty === fb175.stockQty + 3 && onAtZero.status === 400 && onAtZero.data.code === 'STOCK_EMPTY' && zb175.inStock === false,
+        '175. V4.7.2: the product form (PUT) cannot overwrite stock deducted by an order (STOCK_CONFLICT with the real stock), with or without a version; one-touch "in stock" is refused at stock 0' + JSON.stringify([sold175.status, staleForm.status, staleForm.data.code, noVerForm.status, okForm.status, onAtZero.status, zb175.inStock])
+      );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 174;
+    const EXPECTED_ASSERTS = 175;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

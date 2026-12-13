@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.2
+
+Sửa các lỗi C nêu ở V4.7.1 (tồn kho).
+
+- **Bản nháp cập nhật nhanh**: mỗi dòng nháp lưu kèm phiên bản tồn kho và thời điểm sửa của mặt hàng lúc shop bắt đầu gõ. Tải lại trang mà mặt hàng đã đổi (có đơn mới, sửa ở máy khác) thì dòng đó bị tô đỏ, hiện số tồn thật, và shop phải xem lại trước khi Lưu. Khi lưu, máy chủ so với phiên bản lúc bắt đầu gõ chứ không phải phiên bản vừa tải lại.
+- **Form sửa mặt hàng (PUT)**: gửi `expectedStockVersion`; lệch phiên bản thì trả 409 `STOCK_CONFLICT` kèm tồn kho thật, không ghi gì. Yêu cầu không gửi phiên bản mà đổi tồn kho của mặt hàng đã có biến động cũng bị từ chối.
+- **Bật "Còn hàng"**: nút một chạm và form sửa không bật được khi tồn kho bằng 0.
+- **Hộp thư Admin**: đơn đã hủy / từ chối mà shop đã khai giao dịch chuyển khoản vẫn hiện để đối chiếu và hoàn tiền.
+- QA 175/175.
+
+Chưa làm: đặt lại đơn cũ, shop yêu thích, đo KPI trên điện thoại thật, màn hình sửa dữ liệu tiền lỗi.
+
 ## v4.7.1 — Chống ghi đè tồn kho, hộp thư Admin gộp theo đơn (sửa theo góp ý C và D ở V4.7.0)
 - **Tồn kho có số phiên bản (`stockVersion`)**: đặt hàng, hủy đơn, bật/tắt còn hàng, sửa mặt hàng đều tăng phiên bản.
   - Lưu hàng loạt có sửa tồn kho phải gửi `expectedStockVersion`; lệch thì `BULK_CONFLICT`, không lưu dòng nào. Sửa riêng giá vẫn lưu được.

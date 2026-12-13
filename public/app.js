@@ -3330,6 +3330,7 @@
       document.getElementById('prodWholesalePrice').value = product.wholesalePrice ?? '';
       document.getElementById('prodWholesaleMinQty').value = product.wholesaleMinQty ?? '';
       document.getElementById('prodStockQty').value = product.stockQty ?? 50;
+      document.getElementById('prodStockQty').dataset.stockVersion = String(Number(product.stockVersion) || 0);
       document.getElementById('prodKeywords').value = product.keywords || '';
       document.getElementById('prodSpec').value = product.spec || '';
       document.getElementById('prodDeliveryNote').value = product.deliveryNote || '';
@@ -3399,6 +3400,7 @@
         : { hasPrize: false },
       inStock: document.getElementById('prodInStock').checked
     };
+    if (prodId) payload.expectedStockVersion = Number(document.getElementById('prodStockQty').dataset.stockVersion) || 0;
 
     try {
       const res = prodId
@@ -3425,6 +3427,14 @@
       await executeSearch({ fitMap: false });
       showToast(prodId ? 'Đã cập nhật mặt hàng thành công!' : 'Đã thêm mặt hàng mới lên bản đồ!');
     } catch (err) {
+      const now = err.payload && err.payload.code === 'STOCK_CONFLICT' && err.payload.product;
+      if (now) {
+        // nothing was saved: show the real stock and let the shop decide again
+        document.getElementById('prodStockQty').value = now.stockQty;
+        document.getElementById('prodStockQty').dataset.stockVersion = String(now.stockVersion);
+        document.getElementById('prodInStock').checked = now.inStock;
+        apiRequest('/api/auth/me', { auth: true }).then((me) => { state.merchantShop = me.shop; renderMerchantDashboard(); }).catch(() => {});
+      }
       errBox.textContent = err.message;
       errBox.classList.remove('hidden');
     }

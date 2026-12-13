@@ -438,7 +438,7 @@ module.exports = function registerV462Routes(app, deps) {
           if (!closed && ['PENDING', 'REQUESTED'].includes(r.status) && ageMin(r.createdAt) >= lateMin) add('ORDER_WAITING', 'medium', `${ageMin(r.createdAt)} phút chưa được shop nhận`, r.createdAt);
           // money still owed after a transfer was checked or revoked, also on orders already delivered
           if (!dead && !isCash(r) && !settled && due > 0 && (r.paymentShort || r.status === 'COMPLETED')) add('PAYMENT_SHORT', r.status === 'COMPLETED' ? 'high' : 'medium', `còn thiếu ${due.toLocaleString('vi-VN')}đ${r.status === 'COMPLETED' ? ' (đơn đã hoàn tất)' : ''}`, r.paymentShort ? r.paymentShort.at : r.updatedAt, due);
-          if (declared.length && !dead) add('RECEIPT_TO_VERIFY', 'medium', `${declared.length} giao dịch shop khai chờ đối chiếu sao kê`, declared[0].at, declared.reduce((a, x) => a + x.amount, 0));
+          if (declared.length) add('RECEIPT_TO_VERIFY', dead ? 'high' : 'medium', `${declared.length} giao dịch shop khai chờ đối chiếu sao kê${dead ? ' (đơn đã hủy: đối chiếu để hoàn tiền nếu khách đã chuyển)' : ''}`, declared[0].at, declared.reduce((a, x) => a + x.amount, 0));
           const markedAt = r.customerConfirmedPaidAt || r.updatedAt || r.createdAt;
           if (!closed && r.paymentStatus === 'CUSTOMER_MARKED_PAID' && !declared.length && due > 0 && ageMin(markedAt) >= transferMin) add('TRANSFER_TO_CHECK', 'medium', `khách báo đã chuyển ${ageMin(markedAt)} phút trước, chưa có giao dịch nào được ghi`, markedAt, due);
           if (!disputeOpen) {

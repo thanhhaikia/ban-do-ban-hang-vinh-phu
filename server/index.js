@@ -1333,8 +1333,11 @@ app.patch('/api/shops/me/products/:productId/toggle-stock', requireMemberShop, (
   if (!prod) {
     return res.status(404).json({ error: 'Không tìm thấy mặt hàng cần đổi trạng thái.' });
   }
-  prod.inStock =
-    req.body && req.body.inStock !== undefined ? Boolean(req.body.inStock) : !prod.inStock;
+  const turnOn = req.body && req.body.inStock !== undefined ? Boolean(req.body.inStock) : !prod.inStock;
+  if (turnOn && typeof prod.stockQty === 'number' && prod.stockQty <= 0) {
+    return res.status(400).json({ error: 'Tồn kho đang là 0: nhập số tồn kho trước khi bật "Còn hàng".', code: 'STOCK_EMPTY' });
+  }
+  prod.inStock = turnOn;
   bumpStock(prod);
   prod.updatedAt = new Date().toISOString();
   saveDb(db);
@@ -1402,6 +1405,19 @@ app.put('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
     return res.status(400).json({ error: 'Tên mặt hàng không được để trống.' });
   }
 
+  // same guard as the quick update: a stock typed before an order came in must not overwrite the deducted stock
+  const before = db.products[idx];
+  const body = req.body || {};
+  const beforeVersion = Number(before.stockVersion) || 0;
+  const stockChanged = updated.stockQty !== before.stockQty || (updated.inStock !== false) !== (before.inStock !== false);
+  if ((body.stockQty !== undefined || body.inStock !== undefined) && (body.expectedStockVersion !== undefined ? Number(body.expectedStockVersion) !== beforeVersion : stockChanged)) {
+    return res.status(409).json({
+      error: `Tồn kho vừa thay đổi (có đơn mới hoặc sửa ở máy khác): hiện còn ${before.stockQty}. Kiểm tra lại số tồn kho rồi bấm Lưu.`,
+      code: 'STOCK_CONFLICT',
+      product: { id: before.id, stockQty: before.stockQty, inStock: before.inStock !== false, stockVersion: beforeVersion }
+    });
+  }
+  if (updated.inStock !== false && typeof updated.stockQty === 'number' && updated.stockQty <= 0) updated.inStock = false;
   // fields the form does not carry; the full form also covers pack prices, so that flag is cleared
   if (db.products[idx].lowStockAt !== undefined) updated.lowStockAt = db.products[idx].lowStockAt;
   updated.stockVersion = (Number(db.products[idx].stockVersion) || 0) + 1;

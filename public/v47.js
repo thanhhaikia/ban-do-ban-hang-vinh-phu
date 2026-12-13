@@ -73,6 +73,22 @@
     }
     return c;
   };
+  // what the shop was looking at when it started typing: a draft is only valid against these
+  const baseOf = (p) => ({ v: (p.attention || {}).stockVersion || 0, u: p.updatedAt || null });
+  const editOf = (p) => (edits[p.id] = edits[p.id] || { base: baseOf(p) });
+  // drafts restored after a reload, or kept through a conflict, may be older than the product: flag them once
+  const flagStale = () => {
+    let n = 0;
+    for (const p of dirtyList()) {
+      const e = edits[p.id];
+      const now = baseOf(p);
+      if (e.base && e.base.v === now.v && e.base.u === now.u) continue;
+      e.base = now;
+      conflictIds[p.id] = `Vừa thay đổi: hiện còn ${p.stockQty}, giá ${Number(p.price).toLocaleString('vi-VN')}đ. Kiểm tra lại số bạn nhập rồi bấm Lưu.`;
+      n++;
+    }
+    return n;
+  };
   const isDirty = (p) => {
     const e = edits[p.id];
     return !!e && (e.priceConfirmed || (e.price !== undefined && String(e.price) !== String(p.price)) || (e.stockQty !== undefined && String(e.stockQty) !== String(p.stockQty)) || (e.inStock !== undefined && e.inStock !== (p.inStock !== false)));
@@ -163,7 +179,8 @@
     conflictIds = {};
     for (const p of dirtyList()) {
       const e = edits[p.id];
-      const it = { id: p.id, expectedUpdatedAt: p.updatedAt || null };
+      const base = e.base || baseOf(p);
+      const it = { id: p.id, expectedUpdatedAt: base.u };
       if (e.price !== undefined && String(e.price) !== String(p.price)) {
         it.price = parseMoney(e.price);
         if (Number.isNaN(it.price)) bad.push(p.id);
@@ -178,7 +195,7 @@
         bad.push(p.id);
         conflictIds[p.id] = 'Đang bật "Còn" nhưng tồn kho là 0: nhập số tồn kho.';
       }
-      if (it.stockQty !== undefined || it.inStock !== undefined) it.expectedStockVersion = (p.attention || {}).stockVersion || 0;
+      if (it.stockQty !== undefined || it.inStock !== undefined) it.expectedStockVersion = base.v;
       if (e.priceConfirmed) it.priceConfirmed = true;
       items.push(it);
     }
@@ -207,9 +224,7 @@
       if (list.length) {
         // nothing was saved: reload the real numbers, keep what the shop typed, and point at the rows to re-check
         await load(true).catch(() => {});
-        for (const c of list) {
-          conflictIds[c.id] = `Vừa thay đổi: hiện còn ${c.stockQty}, giá ${Number(c.price).toLocaleString('vi-VN')}đ. Kiểm tra lại số bạn nhập rồi bấm Lưu.`;
-        }
+        flagStale();
         filter = 'dirty';
         render();
         return foot(`Chưa lưu: ${list.length} mặt hàng vừa thay đổi (có đơn mới hoặc sửa ở máy khác). Xem dòng tô đỏ rồi Lưu lại.`);
@@ -247,7 +262,7 @@
         } else if (t.dataset.toggle || t.dataset.ok) {
           const row = t.closest('.qs-row');
           const p = products.find((x) => x.id === row.dataset.id);
-          const e = (edits[p.id] = edits[p.id] || {});
+          const e = editOf(p);
           if (saving) return;
           delete conflictIds[p.id];
           if (t.dataset.toggle) e.inStock = !cur(p).inStock;
@@ -270,7 +285,7 @@
         const row = t.closest('.qs-row');
         if (!row || !t.dataset.f) return;
         const p = products.find((x) => x.id === row.dataset.id);
-        const e = (edits[p.id] = edits[p.id] || {});
+        const e = editOf(p);
         e[t.dataset.f] = t.value.trim();
         if (t.dataset.f === 'stockQty') {
           // the number typed now decides còn / hết
@@ -294,7 +309,13 @@
     }
     const restored = Object.keys(edits).length;
     load(true)
-      .then(() => restored && dirtyList().length && foot(`Đã khôi phục ${dirtyList().length} thay đổi chưa lưu từ lần trước.`))
+      .then(() => {
+        if (!restored || !dirtyList().length) return;
+        const stale = flagStale();
+        if (stale) filter = 'dirty';
+        render();
+        foot(`Đã khôi phục ${dirtyList().length} thay đổi chưa lưu từ lần trước.` + (stale ? ` ${stale} mặt hàng đã thay đổi từ lúc đó (dòng tô đỏ): kiểm tra lại trước khi Lưu.` : ''));
+      })
       .catch((err) => (box.querySelector('.qs-list').textContent = err.message));
   }
 
