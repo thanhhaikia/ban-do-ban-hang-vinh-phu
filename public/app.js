@@ -1841,8 +1841,11 @@
               : allowPreviewQr
                 ? `<div class="section-box">
                     <h3>📱 Thanh toán chuyển khoản sau khi nhận hàng</h3>
-                    <p class="text-muted mb-3">Khi nhân viên giao hàng tới nơi và bạn kiểm tra đủ hàng, bạn có thể mở mã VietQR bên dưới để quét thanh toán nhanh:</p>
-                    ${buildVietQrBoxHtml(order, 'deliveryQr')}
+                    ${
+                      order.vietqrUnlocked && order.vietqr
+                        ? `<p class="text-muted mb-3">Đơn hàng đang giao — bạn có thể quét mã VietQR bên dưới để thanh toán sau khi kiểm tra đủ hàng:</p>${buildVietQrBoxHtml(order, 'deliveryQr')}`
+                        : `<p class="text-muted">🔒 Mã VietQR sẽ tự động mở khóa khi cửa hàng xác nhận và giao hàng tới nơi để bạn kiểm tra hàng trước khi chuyển khoản.</p>`
+                    }
                   </div>`
                 : `<div class="section-box">
                     <h3>💵 Thanh toán tiền mặt khi nhận hàng (COD)</h3>

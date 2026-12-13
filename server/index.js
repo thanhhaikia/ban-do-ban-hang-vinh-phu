@@ -2,6 +2,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 
@@ -629,6 +630,12 @@ app.delete('/api/shops/me/categories/:catId', requireMemberShop, (req, res) => {
   if (shop.customCategories.length === before) {
     return res.status(404).json({ error: 'Không tìm thấy danh mục riêng cần xóa.' });
   }
+  for (const prod of db.products) {
+    if (prod.shopId === shop.id && prod.customCategoryId === req.params.catId) {
+      prod.customCategoryId = '';
+      prod.customCategoryName = '';
+    }
+  }
   saveDb(db);
   return res.json({ ok: true, customCategories: shop.customCategories });
 });
@@ -1173,7 +1180,22 @@ app.post('/api/orders', (req, res) => {
     return res.status(400).json({ error: 'Tọa độ giao hàng không hợp lệ.' });
   }
 
+  const idempotencyKey = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+  if (idempotencyKey) {
+    const existingOrder = (db.orders || []).find(
+      (o) => o.idempotencyKey && o.idempotencyKey === idempotencyKey
+    );
+    if (existingOrder) {
+      return res.status(200).json({
+        order: existingOrder,
+        vietqr: existingOrder.vietqrUnlocked ? existingOrder.vietqr : null,
+        idempotentReplay: true
+      });
+    }
+  }
+
   const orderItems = [];
+  const demandByProduct = new Map();
   let subtotal = 0;
 
   for (const rawItem of body.items) {
@@ -1230,12 +1252,14 @@ app.post('/api/orders', (req, res) => {
     }
 
     const baseUnitsDeducted = Math.round(quantity * conversionFactor);
-    if (product.inStock === false || (typeof product.stockQty === 'number' && baseUnitsDeducted > product.stockQty)) {
+    const totalNeeded = (demandByProduct.get(product.id) || 0) + baseUnitsDeducted;
+    if (product.inStock === false || (typeof product.stockQty === 'number' && totalNeeded > product.stockQty)) {
       return res.status(400).json({
-        error: `Mặt hàng "${product.name}" không đủ tồn kho (cần ${baseUnitsDeducted} ${product.baseUnit || product.unit}, hiện còn ${product.stockQty ?? 0}).`,
+        error: `Mặt hàng "${product.name}" không đủ tồn kho (tổng cần ${totalNeeded} ${product.baseUnit || product.unit}, hiện còn ${product.stockQty ?? 0}).`,
         code: 'INSUFFICIENT_STOCK'
       });
     }
+    demandByProduct.set(product.id, totalNeeded);
     const lineTotal = Math.round(unitPrice * quantity);
     subtotal += lineTotal;
 
@@ -1295,6 +1319,8 @@ app.post('/api/orders', (req, res) => {
   const order = {
     id: generateId('ord'),
     orderCode,
+    idempotencyKey: idempotencyKey || null,
+    trackingToken: crypto.randomBytes(12).toString('hex'),
     shopId: shop.id,
     shop: shopSummary,
     customerName,
@@ -1374,16 +1400,16 @@ app.get('/api/orders/:orderCode', (req, res) => {
       .json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
   }
 
-  const shop = db.shops.find((s) => s.id === order.shopId);
-  const refreshedVietQr = shop
-    ? buildVietQr(shop, order.totalAmount, order.orderCode)
-    : order.vietqr;
-  order.vietqr = refreshedVietQr;
+  // Preserve snapshotted VietQR bank account from order creation; do not overwrite with later bank edits
+  const exposedVietQr = order.vietqrUnlocked ? order.vietqr : null;
 
   return res.json({
-    order,
+    order: {
+      ...order,
+      vietqr: exposedVietQr
+    },
     shop: order.shop,
-    vietqr: refreshedVietQr
+    vietqr: exposedVietQr
   });
 });
 
@@ -1443,6 +1469,20 @@ function handleUpdateOrderStatus(req, res) {
     }
     if (order.status !== nextStatus) {
       const prevStatus = order.status;
+      const ALLOWED_TRANSITIONS = {
+        PENDING: ['CONFIRMED', 'SHIPPING', 'CANCELLED'],
+        CONFIRMED: ['SHIPPING', 'COMPLETED', 'CANCELLED'],
+        SHIPPING: ['COMPLETED', 'CANCELLED'],
+        COMPLETED: [],
+        CANCELLED: []
+      };
+      const allowed = ALLOWED_TRANSITIONS[prevStatus] || [];
+      if (!allowed.includes(nextStatus)) {
+        return res.status(400).json({
+          error: `Không thể chuyển trạng thái đơn từ ${prevStatus} sang ${nextStatus}.`,
+          code: 'INVALID_STATE_TRANSITION'
+        });
+      }
       order.status = nextStatus;
       if (
         order.paymentMethod === 'TRANSFER_ON_DELIVERY' &&
@@ -1473,6 +1513,12 @@ function handleUpdateOrderStatus(req, res) {
       });
     }
     if (order.paymentStatus !== nextPayStatus) {
+      if (order.paymentStatus === 'PAID' && nextPayStatus !== 'PAID') {
+        return res.status(400).json({
+          error: 'Đơn hàng đã xác nhận thanh toán (PAID), không thể hoàn ngược trạng thái.',
+          code: 'INVALID_PAYMENT_TRANSITION'
+        });
+      }
       order.paymentStatus = nextPayStatus;
       changed = true;
     }

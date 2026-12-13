@@ -1,5 +1,10 @@
 node_modules/
 .env
+.env.*
+!.env.example
+server/data/db.json.*
+*.bak
+*.tmp
 *.log
 .DS_Store
 Thumbs.db

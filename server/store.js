@@ -53,7 +53,12 @@ function loadDb() {
         dbCache = parsed;
       }
     } catch (err) {
-      console.error('[store] Failed to parse existing db.json, re-seeding:', err.message);
+      const backupPath = `${DB_PATH}.corrupt.${Date.now()}.bak`;
+      try {
+        fs.copyFileSync(DB_PATH, backupPath);
+      } catch (_) {}
+      console.error(`[store] CRITICAL: Corrupted db.json backed up to ${backupPath}:`, err.message);
+      throw new Error(`Database JSON bị hỏng (đã sao lưu tại ${path.basename(backupPath)}): ${err.message}`);
     }
   }
 

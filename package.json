@@ -5,7 +5,8 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "seed": "node server/data/seed.js --reset"
+    "seed": "node server/data/seed.js --reset",
+    "test": "node tests/qa.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
