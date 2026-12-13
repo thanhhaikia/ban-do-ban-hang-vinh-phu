@@ -287,23 +287,39 @@ async function callProvider(cfg, secret, system, history, message) {
   }
 }
 
-// Per-day call counter (Vietnam date) to cap spend
-const usage = { day: '', count: 0 };
+// Per-day call counter (Vietnam date) stored in the database so restarts do not reset spend
 function vnDay() {
   return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
 }
-function takeQuota(limit) {
+function takeQuota(db, limit) {
+  db.meta = db.meta || {};
   const d = vnDay();
-  if (usage.day !== d) {
-    usage.day = d;
-    usage.count = 0;
-  }
-  if (usage.count >= limit) return false;
-  usage.count++;
+  const u = db.meta.aiUsage && db.meta.aiUsage.day === d ? db.meta.aiUsage : { day: d, count: 0 };
+  if (u.count >= limit) return false;
+  db.meta.aiUsage = { day: d, count: u.count + 1 };
   return true;
 }
-function usageToday() {
-  return usage.day === vnDay() ? usage.count : 0;
+function usageToday(db) {
+  const u = db && db.meta && db.meta.aiUsage;
+  return u && u.day === vnDay() ? u.count : 0;
+}
+
+// Every money amount in an AI answer must be a price / fee that exists in the database cards
+function verifyReply(text, cards) {
+  const allowed = new Set();
+  for (const c of cards) {
+    if (c.price) allowed.add(Math.round(c.price));
+    if (c.shipFee) allowed.add(Math.round(c.shipFee));
+  }
+  const re = /(\d{1,3}(?:[.,]\d{3})+|\d+)(\s*(?:k|nghìn|ngàn|đ|₫|vnd|vnđ|dong|đồng|元))/gi;
+  let m;
+  while ((m = re.exec(String(text)))) {
+    let n = Number(m[1].replace(/[.,]/g, ''));
+    if (/^\s*(k|nghìn|ngàn)/i.test(m[2])) n *= 1000;
+    if (n === 0) continue;
+    if (!allowed.has(n)) return false;
+  }
+  return true;
 }
 
 module.exports = {
@@ -322,5 +338,6 @@ module.exports = {
   systemPrompt,
   callProvider,
   takeQuota,
-  usageToday
+  usageToday,
+  verifyReply
 };

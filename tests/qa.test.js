@@ -1217,16 +1217,50 @@ function assert(cond, msg) {
     const delivNoReceipt = await (async () => { await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) }); return req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) }); })();
     const overReceipt = await req('/api/shops/me/errands/' + eId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [20000, 190000] }) });
     const badImg = await req('/api/shops/me/errands/' + eId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [18000, 175000], receiptImage: 'data:text/html;base64,PHNjcmlwdD4=' }) });
-    const receipt = await req('/api/shops/me/errands/' + eId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [18000, 175000], note: 'Chợ Hà Lam', receiptImage: 'data:image/png;base64,iVBORw0KGgo=' }) });
+    const receipt = await req('/api/shops/me/errands/' + eId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [18000, 175000], note: 'Chợ Hà Lam', receiptImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAE=' }) });
     const deliv = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) });
-    const done = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED' }) });
+    const doneNoPay = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED' }) });
+    const done = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED', paymentReceived: true }) });
+    const custNotifs = await req('/api/errands/' + eCode + '/notifications', { headers: eTok });
+    const custNotifsNoTok = await req('/api/errands/' + eCode + '/notifications');
     const custImg = await req('/api/errands/' + eCode + '/receipt-image', { headers: eTok });
-    assert(delivNoReceipt.data.code === 'ERRAND_RECEIPT_REQUIRED' && overReceipt.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && badImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && receipt.status === 200 && deliv.status === 200 && done.data.errand.status === 'COMPLETED' && done.data.errand.actualTotal === 18000 + 175000 + 20000 + 15000 && custImg.data.receiptImage.startsWith('data:image/png'), '92. Real receipt required before delivery, cannot exceed the accepted quote; final total = actual goods + fees; customer can see the receipt photo');
+    assert(delivNoReceipt.data.code === 'ERRAND_RECEIPT_REQUIRED' && overReceipt.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && badImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && receipt.status === 200 && deliv.status === 200 && done.data.errand.status === 'COMPLETED' && done.data.errand.actualTotal === 18000 + 175000 + 20000 + 15000 && custImg.data.receiptImage.startsWith('data:image/png') && doneNoPay.data.code === 'ERRAND_PAYMENT_CONFIRM_REQUIRED' && done.data.errand.paymentStatus === 'PAID' && custNotifsNoTok.status === 403 && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_COMPLETED') && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_QUOTED'), '92. Real receipt required before delivery, cannot exceed the accepted quote; final total = actual goods + fees; customer can see the receipt photo');
     const o1 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
     const o2 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
     const o3 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
     const cancelO1 = await req('/api/errands/' + o1.data.errand.code + '/cancel', { method: 'POST', headers: { 'x-tracking-token': o1.data.trackingToken }, body: '{}' });
     assert(o1.status === 201 && o2.status === 201 && o3.status === 429 && cancelO1.data.errand.status === 'CANCELLED', '93. At most 2 open errands per phone (anti-bombing); customer can cancel before buying starts');
+
+    // ===================== V4.5.1 hotfix regressions =====================
+    const h1Base = { ...errBase, customerPhone: '0911000051', budget: 200000 };
+    const h1 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...h1Base, idempotencyKey: 'idem-h1', items: [{ name: 'Cá', quantity: 1 }, { name: 'Thịt', quantity: 1 }] }) });
+    const h1dup = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...h1Base, idempotencyKey: 'idem-h1', items: [{ name: 'Cá', quantity: 1 }, { name: 'Thịt', quantity: 1 }] }) });
+    const h1Id = h1.data.errand.id;
+    const h1Tok = { 'x-tracking-token': h1.data.trackingToken };
+    assert(h1.status === 201 && h1dup.status === 200 && h1dup.data.duplicate === true && h1dup.data.errand.code === h1.data.errand.code && h1.data.errand.deliverAt, '94. Same idempotencyKey does not create a second errand; empty delivery time defaults to the minimum lead time');
+    const overCap = await req('/api/shops/me/errands/' + h1Id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 400000 }, { unitPrice: 200000 }] }) });
+    const badSubQ = await req('/api/shops/me/errands/' + h1Id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 100000, substitute: 'Thuốc kháng sinh' }, { unitPrice: 100000 }] }) });
+    assert(overCap.data.code === 'ERRAND_QUOTE_OVER_LIMIT' && badSubQ.data.code === 'ERRAND_RESTRICTED_ITEM', '95. Quote above the new-customer goods cap and restricted substitutes are rejected');
+    const hq = await req('/api/shops/me/errands/' + h1Id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 100000 }, { unitPrice: 100000 }] }) });
+    await req('/api/errands/' + h1.data.errand.code + '/accept', { method: 'POST', headers: h1Tok, body: JSON.stringify({ quoteVersion: hq.data.errand.quoteVersion }) });
+    await req('/api/shops/me/errands/' + h1Id + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) });
+    const lineOver = await req('/api/shops/me/errands/' + h1Id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [150000, 50000] }) });
+    const noImg = await req('/api/shops/me/errands/' + h1Id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [95000, 90000] }) });
+    const fakeImg = await req('/api/shops/me/errands/' + h1Id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [95000, 90000], receiptImage: 'data:image/png;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=' }) });
+    const delivNoImg = await req('/api/shops/me/errands/' + h1Id + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) });
+    const requote = await req('/api/shops/me/errands/' + h1Id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 120000 }, { unitPrice: 80000 }] }) });
+    assert(lineOver.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && noImg.status === 200 && fakeImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && delivNoImg.data.code === 'ERRAND_RECEIPT_REQUIRED' && requote.data.errand.status === 'QUOTED' && !requote.data.errand.receipt && requote.data.errand.items.every((it) => it.actualAmount === undefined), '96. Receipt checked per item (not just total); delivery needs a receipt photo; a re-quote invalidates the old receipt and needs customer approval again');
+
+    await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ enabled: true, dailyLimit: 50 }) });
+    ai.setAiFetcher(async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: 'Bia Tiger chỉ còn 199.000đ/thùng tại shop!' } }] }) }));
+    const fakePrice = await req('/api/chat', { method: 'POST', body: JSON.stringify({ message: 'bia tiger' }) });
+    ai.setAiFetcher(async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: 'Thùng Tiger giá ' + tigerCard.price.toLocaleString('vi-VN') + 'đ.' } }] }) }));
+    const realPrice = await req('/api/chat', { method: 'POST', body: JSON.stringify({ message: 'bia tiger' }) });
+    ai.setAiFetcher(null);
+    const usage = await req('/api/admin/ai-config', { headers: admH });
+    await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ enabled: false }) });
+    const { loadDb: loadDbForQuota } = require('../server/store');
+    assert(fakePrice.data.mode === 'basic' && fakePrice.data.note === 'AI_UNVERIFIED_PRICE' && realPrice.data.mode === 'ai' && usage.data.usageToday >= 3 && loadDbForQuota().meta.aiUsage.count >= 3, '97. AI answer with a price not in the database is replaced by the database answer; AI quota is persisted in the database');
 
     console.log(`=== ALL ${passedCount}/${passedCount} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

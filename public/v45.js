@@ -38,11 +38,19 @@
 
   // ------------------------------------------------------------------ home
   let homeData = null;
+  let homeNearby = [];
   async function loadHome() {
+    const l = loc() || {};
     try {
       homeData = await api('/api/home');
     } catch (_) {
       homeData = homeData || { stats: { shops: 0, products: 0, radiusKm: 50 }, categoryShops: {}, bestSellers: [] };
+    }
+    try {
+      const q = new URLSearchParams({ q: '', lat: l.lat || '', lng: l.lng || '', radiusKm: '50', sort: 'nearest' });
+      homeNearby = (await api(`/api/search?${q}`)).results || [];
+    } catch (_) {
+      homeNearby = [];
     }
     renderHome();
     loadHomeVouchers();
@@ -68,8 +76,7 @@
           <span class="home-cat-count">${n} ${esc(t('home.shopsCount'))}</span></button>`;
       })
       .join('');
-    const st = A() && A().state;
-    const shops = ((st && st.searchResults) || []).slice(0, 6);
+    const shops = homeNearby.slice(0, 6);
     $('homeShops').innerHTML = shops.length
       ? shops
           .map((r) => {
@@ -200,6 +207,9 @@
 
   // ------------------------------------------------------------------ errand (customer)
   const ERR_KEY = 'siri_errands';
+  let errandIdem = null;
+  let currentErrand = null;
+  const lastErrandStatus = {};
   let errandShops = [];
   let selectedErrandShop = null;
   function itemRow(it = {}) {
@@ -262,7 +272,9 @@
       .filter((x) => x.name);
     const shopEl = document.querySelector('input[name="errShop"]:checked');
     const l = loc() || {};
+    if (!errandIdem) errandIdem = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const body = {
+      idempotencyKey: errandIdem,
       shopId: shopEl ? shopEl.value : '',
       items,
       budget: $('errBudget').value,
@@ -281,6 +293,7 @@
       list.unshift({ code: data.errand.code, token: data.trackingToken, shopName: data.errand.shopName, createdAt: data.errand.createdAt });
       saveLs(ERR_KEY, list.slice(0, 20));
       saveLs('siri_errand_contact', { name: body.customerName, phone: body.customerPhone, address: body.address });
+      errandIdem = null;
       $('errandItems').innerHTML = itemRow();
       A().showToast(t('errand.sent'), 'success');
       switchErrandTab('mine');
@@ -328,8 +341,10 @@
     const box = $('errandDetail');
     if (!entry || !box) return;
     document.querySelectorAll('[data-my-errand]').forEach((b) => b.classList.toggle('active', b.dataset.myErrand === code));
+    currentErrand = code;
     try {
       const { errand: e } = await api(`/api/errands/${encodeURIComponent(code)}`, { headers: { 'x-tracking-token': entry.token } });
+      lastErrandStatus[code] = e.status;
       box.innerHTML = `<div class="errand-head"><strong>#${esc(e.code)} · ${esc(e.shopName)}</strong><span class="errand-status st-${esc(e.status)}">${esc(t('errand.st.' + e.status))}</span></div>
         ${stepper(e.status)}${errandTable(e, false)}
         ${e.shopNote ? `<div class="errand-shopnote">💬 ${esc(e.shopNote)}</div>` : ''}
@@ -435,7 +450,8 @@
       <div class="errand-actions">
         ${e.status === 'REQUESTED' ? '<button type="button" class="btn btn-outline btn-sm" data-shop-errand="REJECTED">Từ chối</button>' : ''}
         ${e.status === 'ACCEPTED' ? '<button type="button" class="btn btn-accent btn-sm" data-shop-errand="BUYING">🛒 Bắt đầu đi mua</button>' : ''}
-        ${e.status === 'BUYING' && e.receipt ? '<button type="button" class="btn btn-accent btn-sm" data-shop-errand="DELIVERING">🚚 Giao hàng</button>' : ''}
+        ${e.status === 'BUYING' && e.receipt && e.hasReceiptImage ? '<button type="button" class="btn btn-accent btn-sm" data-shop-errand="DELIVERING">🚚 Giao hàng</button>' : ''}
+        ${e.status === 'BUYING' && !(e.receipt && e.hasReceiptImage) ? '<small class="errand-hint">Cần lưu giá thực tế + ảnh hóa đơn trước khi giao.</small>' : ''}
         ${e.status === 'DELIVERING' ? '<button type="button" class="btn btn-accent btn-sm" data-shop-errand="COMPLETED">✅ Đã giao xong</button>' : ''}
         ${['ACCEPTED', 'BUYING'].includes(e.status) ? '<button type="button" class="btn btn-ghost btn-sm" data-shop-errand="CANCELLED">Hủy</button>' : ''}
         ${e.hasReceiptImage ? '<button type="button" class="btn btn-ghost btn-sm" data-shop-errand="view-receipt">Xem ảnh hóa đơn</button>' : ''}
@@ -487,11 +503,17 @@
         return showImage(d.receiptImage);
       } else {
         let reason = '';
+        let paymentReceived;
         if (kind === 'CANCELLED' || kind === 'REJECTED') {
           reason = window.prompt('Lý do (khách sẽ nhận được):', '');
           if (!reason) return;
         }
-        await api(`/api/shops/me/errands/${id}/status`, { method: 'PATCH', auth: true, body: { status: kind, reason } });
+        if (kind === 'COMPLETED') {
+          const total = card.querySelector('.errand-total b');
+          if (!window.confirm(`Xác nhận đã giao hàng và đã nhận đủ ${total ? total.textContent : ''} của khách?`)) return;
+          paymentReceived = true;
+        }
+        await api(`/api/shops/me/errands/${id}/status`, { method: 'PATCH', auth: true, body: { status: kind, reason, paymentReceived } });
       }
     } catch (err) {
       A().showToast(err.message, 'error');
@@ -620,7 +642,27 @@
     const view = localStorage.getItem(VIEW_KEY) || 'home';
     setView(view === 'map' ? 'map' : 'home');
     initChat();
+    pollErrands();
   }
+
+  // Customer-side notifications for personal-shopping requests (polling every 20s)
+  async function pollErrands() {
+    const list = loadLs(ERR_KEY, []).slice(0, 5);
+    for (const entry of list) {
+      const prev = lastErrandStatus[entry.code];
+      if (prev === 'COMPLETED' || prev === 'CANCELLED' || prev === 'REJECTED') continue;
+      try {
+        const d = await api(`/api/errands/${encodeURIComponent(entry.code)}/notifications`, { headers: { 'x-tracking-token': entry.token } });
+        if (prev && d.status !== prev && d.notifications[0]) A().showToast(`🛒 ${d.notifications[0].title}`, 'success');
+        const changed = prev && d.status !== prev;
+        lastErrandStatus[entry.code] = d.status;
+        if (changed && currentErrand === entry.code && !$('errandModalBackdrop').classList.contains('hidden')) showMyErrand(entry.code);
+      } catch (_) {
+        /* ignore transient errors */
+      }
+    }
+  }
+  setInterval(pollErrands, 20000);
 
   window.SiriV45 = { loadShopErrands, openErrand, setView };
   document.addEventListener('siri:ready', () => {

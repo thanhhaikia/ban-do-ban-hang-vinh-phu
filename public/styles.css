@@ -2993,3 +2993,5 @@ body.view-home .workspace { display: none; }
 .brand-title-row { flex-wrap: nowrap; overflow: hidden; }
 @media (max-width: 1500px) { .brand-radius-badge, .brand-subtitle { display: none; } }
 @media (max-width: 1200px) { .brand-siri-badge { display: none; } }
+
+.errand-hint { color: var(--warning); font-size: 12px; align-self: center; }

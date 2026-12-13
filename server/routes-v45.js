@@ -84,7 +84,9 @@ module.exports = function registerV45Routes(app, deps) {
   const { requireMemberShop, requireAdmin, createRateLimiter, recordAuditLog, createNotification, broadcastNotification, handleSearch } = deps;
 
   const chatLimiter = createRateLimiter(20, 60 * 60 * 1000);
-  const errandCreateLimiter = createRateLimiter(10, 60 * 60 * 1000);
+  const AI_MAX_CONCURRENT = 3;
+  let aiInflight = 0;
+  const errandCreateLimiter = createRateLimiter(20, 60 * 60 * 1000);
   const errandLimiter = createRateLimiter(120, 15 * 60 * 1000);
 
   function runSearch(query) {
@@ -119,11 +121,13 @@ module.exports = function registerV45Routes(app, deps) {
     for (const s of shops) categoryShops[s.category] = (categoryShops[s.category] || 0) + 1;
     const sold = new Map();
     for (const o of db.orders || []) {
-      if (o.status !== 'COMPLETED' || !shopIds.has(o.shopId)) continue;
+      if (o.status !== 'COMPLETED' || o.paymentStatus !== 'PAID' || !shopIds.has(o.shopId)) continue;
+      const seen = new Set();
       for (const it of o.items || []) {
         const cur = sold.get(it.productId) || { qty: 0, orders: 0 };
         cur.qty += Number(it.quantity) || 0;
-        cur.orders += 1;
+        if (!seen.has(it.productId)) cur.orders += 1;
+        seen.add(it.productId);
         sold.set(it.productId, cur);
       }
     }
@@ -186,22 +190,33 @@ module.exports = function registerV45Routes(app, deps) {
     const cfg = (db.meta || {}).aiConfig || {};
     let mode = 'basic';
     let reply = '';
-    if (ai.isActive(cfg) && ai.takeQuota(ai.publicConfig(cfg).dailyLimit)) {
+    let note;
+    if (ai.isActive(cfg) && aiInflight < AI_MAX_CONCURRENT && ai.takeQuota(db, ai.publicConfig(cfg).dailyLimit)) {
+      saveDb(db); // quota counter survives restarts
+      aiInflight++;
       try {
         const history = Array.isArray(body.history) ? body.history.slice(-ai.MAX_HISTORY) : [];
-        reply = await ai.callProvider(cfg, getAuthSecret(db), ai.systemPrompt(lang, cards, keywords), history, message);
-        mode = 'ai';
+        const out = await ai.callProvider(cfg, getAuthSecret(db), ai.systemPrompt(lang, cards, keywords), history, message);
+        if (ai.verifyReply(out, cards)) {
+          reply = out;
+          mode = 'ai';
+        } else {
+          note = 'AI_UNVERIFIED_PRICE';
+          console.warn('[ai] reply mentioned a price not in the database; using database answer');
+        }
       } catch (err) {
         console.warn('[ai] provider call failed:', err.message);
+      } finally {
+        aiInflight--;
       }
     }
     if (!reply) reply = ai.basicReply(lang, keywords, cards);
-    res.json({ mode, reply, cards: cards.slice(0, 5), keywords });
+    res.json({ mode, reply, cards: cards.slice(0, 5), keywords, ...(note ? { note } : {}) });
   });
 
   app.get('/api/admin/ai-config', requireAdmin, (req, res) => {
     const cfg = (req.db.meta || {}).aiConfig || {};
-    res.json({ config: ai.publicConfig(cfg), usageToday: ai.usageToday() });
+    res.json({ config: ai.publicConfig(cfg), usageToday: ai.usageToday(req.db) });
   });
 
   app.put('/api/admin/ai-config', requireAdmin, (req, res) => {
@@ -219,6 +234,7 @@ module.exports = function registerV45Routes(app, deps) {
       detail: `Nhà cung cấp ${r.config.provider || '(trống)'} · model ${r.config.model || 'mặc định'} · ${r.config.enabled ? 'BẬT' : 'TẮT'}${req.body && req.body.apiKey ? ' · đổi API key' : ''}`
     });
     saveDb(db);
+    flushBroadcasts();
     res.json({ config: ai.publicConfig(r.config) });
   });
 
@@ -237,13 +253,20 @@ module.exports = function registerV45Routes(app, deps) {
   // --------------------------------------------------------------------------
   // Đi chợ hộ (personal shopping)
   // --------------------------------------------------------------------------
+  // Notifications are pushed to live clients only after saveDb() succeeded
+  let pendingBroadcasts = [];
+  function flushBroadcasts() {
+    const list = pendingBroadcasts;
+    pendingBroadcasts = [];
+    for (const [key, n] of list) broadcastNotification(key, n);
+  }
   function notifyShop(db, errand, type, title, message) {
     const n = createNotification(db, { recipientType: 'SHOP', recipientId: errand.shopId, orderId: errand.id, orderCode: errand.code, type, title, message });
-    broadcastNotification(`SHOP:${errand.shopId}`, n);
+    pendingBroadcasts.push([`SHOP:${errand.shopId}`, n]);
   }
   function notifyCustomer(db, errand, type, title, message) {
     const n = createNotification(db, { recipientType: 'CUSTOMER', recipientId: errand.code, orderId: errand.id, orderCode: errand.code, type, title, message });
-    broadcastNotification(`CUSTOMER:${errand.code}`, n);
+    pendingBroadcasts.push([`CUSTOMER:${errand.code}`, n]);
   }
   function pushHistory(errand, status, note, by) {
     errand.history = errand.history || [];
@@ -312,6 +335,7 @@ module.exports = function registerV45Routes(app, deps) {
     if (b.markets !== undefined) next.markets = clean(b.markets, 200);
     shop.errand = next;
     saveDb(db);
+    flushBroadcasts();
     res.json({ settings: next });
   });
 
@@ -325,6 +349,11 @@ module.exports = function registerV45Routes(app, deps) {
     const st = errandSettings(shop);
     const customerName = clean(b.customerName, 80);
     const customerPhone = normalizePhone(b.customerPhone);
+    const idempotencyKey = clean(b.idempotencyKey, 80);
+    if (idempotencyKey) {
+      const dup = (db.errands || []).find((e) => e.idempotencyKey === idempotencyKey && e.customerPhone === customerPhone);
+      if (dup) return res.status(200).json({ errand: publicErrand(dup), trackingToken: dup.trackingToken, duplicate: true });
+    }
     const address = clean(b.address, 250);
     if (!customerName || !PHONE_RE.test(customerPhone) || !address) {
       return res.status(400).json({ error: 'Vui lòng nhập họ tên, SĐT (10 số) và địa chỉ nhận hàng.', code: 'ERRAND_CONTACT_REQUIRED' });
@@ -369,7 +398,7 @@ module.exports = function registerV45Routes(app, deps) {
     if (open >= 2) {
       return res.status(429).json({ error: 'Bạn đang có 2 yêu cầu mua hộ chưa hoàn tất; vui lòng chờ xong rồi gửi thêm.', code: 'ERRAND_OPEN_LIMIT' });
     }
-    let deliverAt = null;
+    let deliverAt = new Date(Date.now() + st.leadMinutes * 60000).toISOString();
     if (b.deliverAt) {
       const d = new Date(b.deliverAt);
       if (Number.isNaN(d.getTime())) return res.status(400).json({ error: 'Thời gian nhận hàng không hợp lệ.', code: 'ERRAND_TIME_INVALID' });
@@ -401,8 +430,11 @@ module.exports = function registerV45Routes(app, deps) {
       receiveNote: clean(b.receiveNote, 300),
       deliverAt,
       budget,
+      goodsCap: cap,
+      idempotencyKey: idempotencyKey || null,
       items,
       paymentMethod,
+      paymentStatus: 'UNPAID',
       serviceFee: st.serviceFee,
       shippingFee: Number(ship.estimatedShipFee) || 0,
       status: 'REQUESTED',
@@ -413,6 +445,7 @@ module.exports = function registerV45Routes(app, deps) {
     db.errands.push(errand);
     notifyShop(db, errand, 'ERRAND_NEW', `Yêu cầu Đi chợ hộ #${code}`, `${customerName} nhờ mua ${items.length} món${budget ? `, ngân sách ${budget.toLocaleString('vi-VN')}đ` : ''}. Vui lòng gửi báo giá.`);
     saveDb(db);
+    flushBroadcasts();
     res.status(201).json({ errand: publicErrand(errand), trackingToken: errand.trackingToken });
   });
 
@@ -431,10 +464,20 @@ module.exports = function registerV45Routes(app, deps) {
     if (Number(req.body && req.body.quoteVersion) !== Number(e.quoteVersion)) {
       return res.status(409).json({ error: 'Báo giá vừa được shop cập nhật, vui lòng xem lại.', code: 'ERRAND_QUOTE_CHANGED' });
     }
-    e.acceptedQuote = { version: e.quoteVersion, ...totals(e), at: new Date().toISOString() };
+    const capNow = Number(e.goodsCap) || 0;
+    if (capNow && totals(e).quotedGoods > capNow) {
+      return res.status(400).json({ error: `Báo giá vượt hạn mức tiền hàng ${capNow.toLocaleString('vi-VN')}đ của dịch vụ.`, code: 'ERRAND_QUOTE_OVER_LIMIT' });
+    }
+    e.acceptedQuote = {
+      version: e.quoteVersion,
+      ...totals(e),
+      lines: e.items.map((it) => (it.available === false ? 0 : Math.round((Number(it.quotedUnitPrice) || 0) * (Number(it.quantity) || 0)))),
+      at: new Date().toISOString()
+    };
     pushHistory(e, 'ACCEPTED', `Khách đồng ý báo giá ${totals(e).quotedTotal.toLocaleString('vi-VN')}đ`, 'customer');
     notifyShop(db, e, 'ERRAND_ACCEPTED', `Khách đã chốt báo giá #${e.code}`, 'Bạn có thể đi mua hàng. Nhớ chụp hóa đơn/giá thực tế.');
     saveDb(db);
+    flushBroadcasts();
     res.json({ errand: publicErrand(e) });
   });
 
@@ -448,6 +491,7 @@ module.exports = function registerV45Routes(app, deps) {
     pushHistory(e, 'CANCELLED', clean(req.body && req.body.reason, 200) || 'Khách hủy yêu cầu', 'customer');
     notifyShop(db, e, 'ERRAND_CANCELLED', `Khách hủy yêu cầu #${e.code}`, e.history[e.history.length - 1].note);
     saveDb(db);
+    flushBroadcasts();
     res.json({ errand: publicErrand(e) });
   });
 
@@ -489,6 +533,13 @@ module.exports = function registerV45Routes(app, deps) {
     if (!nextItems.some((it) => it.available)) {
       return res.status(400).json({ error: 'Không có món nào mua được, vui lòng từ chối yêu cầu thay vì báo giá.', code: 'ERRAND_QUOTE_INVALID' });
     }
+    const badSub = nextItems.find((it) => it.substitute && RESTRICTED_RE.test(fold(it.substitute)));
+    if (badSub) return res.status(400).json({ error: `Món thay thế "${badSub.substitute}" thuộc nhóm không nhận mua hộ.`, code: 'ERRAND_RESTRICTED_ITEM' });
+    const quotedGoods = nextItems.reduce((sum, it) => sum + (it.available ? it.quotedUnitPrice * it.quantity : 0), 0);
+    const cap = Number(e.goodsCap) || 0;
+    if (cap && quotedGoods > cap) {
+      return res.status(400).json({ error: `Tiền hàng báo giá ${Math.round(quotedGoods).toLocaleString('vi-VN')}đ vượt hạn mức ${cap.toLocaleString('vi-VN')}đ cho đơn này.`, code: 'ERRAND_QUOTE_OVER_LIMIT' });
+    }
     const serviceFee = b.serviceFee !== undefined ? money(b.serviceFee, 500000) : e.serviceFee;
     const shippingFee = b.shippingFee !== undefined ? money(b.shippingFee, 500000) : e.shippingFee;
     if (serviceFee === null || shippingFee === null) return res.status(400).json({ error: 'Phí mua hộ / phí giao không hợp lệ.', code: 'ERRAND_QUOTE_INVALID' });
@@ -503,6 +554,13 @@ module.exports = function registerV45Routes(app, deps) {
     const t = totals(e);
     e.overBudget = Boolean(e.budget && t.quotedGoods > e.budget);
     const requote = e.status === 'BUYING';
+    if (requote) {
+      // an adjusted quote invalidates any receipt recorded against the previous one
+      delete e.receipt;
+      delete e.receiptImage;
+      e.items.forEach((it) => delete it.actualAmount);
+      delete e.acceptedQuote;
+    }
     pushHistory(e, 'QUOTED', requote ? 'Shop gửi báo giá điều chỉnh theo giá thực tế' : 'Shop gửi báo giá', 'shop');
     notifyCustomer(
       db,
@@ -512,6 +570,7 @@ module.exports = function registerV45Routes(app, deps) {
       `Tổng dự kiến ${t.quotedTotal.toLocaleString('vi-VN')}đ (tiền hàng ${t.quotedGoods.toLocaleString('vi-VN')}đ + phí mua hộ + phí giao). Vui lòng xác nhận.`
     );
     saveDb(db);
+    flushBroadcasts();
     res.json({ errand: publicErrand(e, { forShop: true }) });
   });
 
@@ -528,6 +587,14 @@ module.exports = function registerV45Routes(app, deps) {
     if (parsed.some((a) => a === null)) return res.status(400).json({ error: 'Số tiền thực tế không hợp lệ.', code: 'ERRAND_RECEIPT_INVALID' });
     const actualGoods = parsed.reduce((s, a) => s + a, 0);
     const accepted = e.acceptedQuote || totals(e);
+    const lineCaps = accepted.lines || e.items.map((it) => (it.available === false ? 0 : (Number(it.quotedUnitPrice) || 0) * (Number(it.quantity) || 0)));
+    const overLine = parsed.findIndex((a, i) => a > lineCaps[i]);
+    if (overLine >= 0) {
+      return res.status(400).json({
+        error: `"${e.items[overLine].name}": tiền thực tế ${parsed[overLine].toLocaleString('vi-VN')}đ vượt giá khách đã chốt (${lineCaps[overLine].toLocaleString('vi-VN')}đ). Gửi báo giá điều chỉnh để khách đồng ý trước.`,
+        code: 'ERRAND_RECEIPT_OVER_QUOTE'
+      });
+    }
     if (actualGoods > accepted.quotedGoods) {
       return res.status(400).json({
         error: `Tiền hàng thực tế ${actualGoods.toLocaleString('vi-VN')}đ vượt báo giá khách đã chốt (${accepted.quotedGoods.toLocaleString('vi-VN')}đ). Gửi báo giá điều chỉnh để khách đồng ý trước.`,
@@ -540,6 +607,13 @@ module.exports = function registerV45Routes(app, deps) {
       if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(img) || img.length > 900000) {
         return res.status(400).json({ error: 'Ảnh hóa đơn phải là JPG/PNG/WebP, tối đa ~650KB.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
       }
+      const head = Buffer.from(img.slice(img.indexOf(',') + 1, img.indexOf(',') + 25), 'base64');
+      const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+      const isPng = head.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const isWebp = head.slice(0, 4).toString('latin1') === 'RIFF' && head.slice(8, 12).toString('latin1') === 'WEBP';
+      if (!isJpeg && !isPng && !isWebp) {
+        return res.status(400).json({ error: 'Ảnh hóa đơn không đúng định dạng JPG/PNG/WebP.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
+      }
       receiptImage = img;
     }
     e.items.forEach((it, i) => {
@@ -549,6 +623,7 @@ module.exports = function registerV45Routes(app, deps) {
     if (receiptImage) e.receiptImage = receiptImage;
     e.updatedAt = new Date().toISOString();
     saveDb(db);
+    flushBroadcasts();
     res.json({ errand: publicErrand(e, { forShop: true }) });
   });
 
@@ -560,8 +635,15 @@ module.exports = function registerV45Routes(app, deps) {
     if (!ERRAND_STATUSES.includes(next) || !(ERRAND_FLOW[e.status] || []).includes(next)) {
       return res.status(400).json({ error: `Không thể chuyển từ ${e.status} sang ${next}.`, code: 'INVALID_STATE_TRANSITION' });
     }
-    if (next === 'DELIVERING' && !e.receipt) {
-      return res.status(400).json({ error: 'Nhập hóa đơn / giá thực tế trước khi giao hàng.', code: 'ERRAND_RECEIPT_REQUIRED' });
+    if (next === 'DELIVERING' && (!e.receipt || !e.receiptImage)) {
+      return res.status(400).json({ error: 'Nhập giá thực tế và ảnh hóa đơn trước khi giao hàng.', code: 'ERRAND_RECEIPT_REQUIRED' });
+    }
+    if (next === 'COMPLETED') {
+      if (!(req.body && req.body.paymentReceived === true)) {
+        return res.status(400).json({ error: 'Xác nhận đã nhận đủ tiền của khách trước khi hoàn tất.', code: 'ERRAND_PAYMENT_CONFIRM_REQUIRED' });
+      }
+      e.paymentStatus = 'PAID';
+      e.paidAt = new Date().toISOString();
     }
     const reason = clean(req.body && req.body.reason, 200);
     if ((next === 'CANCELLED' || next === 'REJECTED') && !reason) {
@@ -578,6 +660,7 @@ module.exports = function registerV45Routes(app, deps) {
       next === 'DELIVERING' ? `Tổng thanh toán theo hóa đơn: ${(t.actualTotal || 0).toLocaleString('vi-VN')}đ.` : reason || labels[next]
     );
     saveDb(db);
+    flushBroadcasts();
     res.json({ errand: publicErrand(e, { forShop: true }) });
   });
 
@@ -585,6 +668,17 @@ module.exports = function registerV45Routes(app, deps) {
     const e = shopErrand(req, res);
     if (!e) return;
     res.json({ receiptImage: e.receiptImage || null });
+  });
+
+  app.get('/api/errands/:code/notifications', errandLimiter, (req, res) => {
+    const db = loadDb();
+    const e = findErrand(db, req.params.code);
+    if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    const list = (db.notifications || [])
+      .filter((n) => n.recipientType === 'CUSTOMER' && n.recipientId === e.code)
+      .sort((a, b) => (Number(b.seq) || 0) - (Number(a.seq) || 0))
+      .slice(0, 30);
+    res.json({ status: e.status, notifications: list });
   });
 
   app.get('/api/errands/:code/receipt-image', errandLimiter, (req, res) => {
