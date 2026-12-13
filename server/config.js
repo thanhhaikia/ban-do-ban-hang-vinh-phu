@@ -14,9 +14,10 @@ const CENTER = {
 const MAX_RADIUS_KM = 50;
 const RADIUS_FILTERS = [3, 5, 10, 30, 50];
 const VERIFICATION_STATUSES = ['pending', 'approved', 'rejected', 'suspended'];
+const IS_PROD = process.env.NODE_ENV === 'production';
 const ADMIN_CREDENTIALS = {
-  username: process.env.ADMIN_USER || 'admin',
-  password: process.env.ADMIN_PASS || 'admin123'
+  username: process.env.ADMIN_USER || (IS_PROD ? '' : 'admin'),
+  password: process.env.ADMIN_PASS || (IS_PROD ? '' : 'admin123')
 };
 
 const CATEGORIES = [

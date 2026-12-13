@@ -1637,8 +1637,12 @@
     submitBtn.textContent = 'Đang xử lý đơn hàng...';
 
     try {
+      if (!state.checkoutIdempotencyKey) {
+        state.checkoutIdempotencyKey = `ck_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      }
       const payload = {
         shopId: state.cart.shopId,
+        idempotencyKey: state.checkoutIdempotencyKey,
         customerName,
         customerPhone,
         customerEmail,
@@ -1658,6 +1662,7 @@
         method: 'POST',
         body: payload
       });
+      state.checkoutIdempotencyKey = null;
 
       const order = res.order || res;
       if (res.vietqr && !order.vietqr) {
@@ -1879,9 +1884,19 @@
 
   async function confirmCustomerBankTransfer(orderCode) {
     try {
+      const recent = (state.recentOrders || []).find((o) => o.orderCode === orderCode);
+      const trackingToken =
+        (state.lastCreatedOrder && state.lastCreatedOrder.orderCode === orderCode && state.lastCreatedOrder.trackingToken) ||
+        (state.trackedOrder && state.trackedOrder.orderCode === orderCode && state.trackedOrder.trackingToken) ||
+        (recent && recent.trackingToken) ||
+        '';
       const res = await apiRequest(`/api/orders/${encodeURIComponent(orderCode)}/confirm-transfer`, {
         method: 'POST',
-        body: { transferNote: 'Khách hàng xác nhận đã chuyển khoản VietQR trên ứng dụng' }
+        body: {
+          trackingToken,
+          customerPhone: state.customerProfile?.phone || '',
+          transferNote: 'Khách hàng xác nhận đã chuyển khoản VietQR trên ứng dụng'
+        }
       });
       const updated = res.order || res;
       saveOrderToRecent(updated);
@@ -1907,8 +1922,10 @@
   // --------------------------------------------------------------------------
   function saveOrderToRecent(order) {
     if (!order || !order.orderCode) return;
+    const prev = (state.recentOrders || []).find((o) => o.orderCode === order.orderCode);
     const summary = {
       orderCode: order.orderCode,
+      trackingToken: order.trackingToken || (prev && prev.trackingToken) || '',
       shopName: order.shop?.shopName || '',
       totalAmount: order.totalAmount,
       paymentMethod: order.paymentMethod,
@@ -1972,7 +1989,12 @@
     box.innerHTML = `<div class="empty-state-compact">Đang tải thông tin đơn hàng <strong>${esc(clean)}</strong>...</div>`;
 
     try {
-      const res = await apiRequest(`/api/orders/${encodeURIComponent(clean)}`);
+      const recent = (state.recentOrders || []).find((o) => o.orderCode === clean);
+      const qs = new URLSearchParams();
+      if (recent && recent.trackingToken) qs.set('token', recent.trackingToken);
+      if (state.customerProfile && state.customerProfile.phone) qs.set('phone', state.customerProfile.phone);
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await apiRequest(`/api/orders/${encodeURIComponent(clean)}${suffix}`);
       const order = res.order || res;
       if (res.vietqr && !order.vietqr) order.vietqr = res.vietqr;
       state.trackedOrder = order;

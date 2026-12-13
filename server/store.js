@@ -13,7 +13,7 @@ const {
 const { formatKeywordsString, parseKeywordList, toUpperAsciiName } = require('./utils/text');
 
 const DATA_DIR = path.join(__dirname, 'data');
-const DB_PATH = path.join(DATA_DIR, 'db.json');
+const DB_PATH = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : path.join(DATA_DIR, 'db.json');
 
 let dbCache = null;
 
@@ -90,6 +90,9 @@ function resetDbFromSeed() {
 }
 
 function getAuthSecret() {
+  if (process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim()) {
+    return process.env.AUTH_SECRET.trim();
+  }
   const db = loadDb();
   return db.meta.authSecret;
 }
@@ -115,9 +118,20 @@ function generateOrderCode(existingOrders = []) {
   return `VP-${Date.now().toString(36).toUpperCase()}`;
 }
 
-function normalizeUnitOptions(rawOptions, primaryUnit, primaryPrice) {
+function normalizeUnitOptions(rawOptions, primaryUnit, primaryPrice, existingOptions = []) {
   const baseUnit = String(primaryUnit || 'Sản phẩm').trim() || 'Sản phẩm';
   const basePrice = Math.max(0, Math.round(Number(primaryPrice) || 0));
+  const existingFactorByUnit = new Map();
+  if (Array.isArray(existingOptions)) {
+    for (const ex of existingOptions) {
+      if (ex && ex.unit && Number(ex.conversionFactor) >= 1) {
+        existingFactorByUnit.set(
+          String(ex.unit).trim().toLowerCase(),
+          Math.max(1, Math.round(Number(ex.conversionFactor)))
+        );
+      }
+    }
+  }
 
   let parsed = [];
   if (Array.isArray(rawOptions)) {
@@ -160,11 +174,12 @@ function normalizeUnitOptions(rawOptions, primaryUnit, primaryPrice) {
         ? Math.max(0, Math.round(Number(item.price) || 0))
         : basePrice;
 
-    const rawFactor =
-      typeof item === 'object' && item.conversionFactor !== undefined && item.conversionFactor !== ''
-        ? Number(item.conversionFactor)
-        : 1;
-    const conversionFactor = Number.isFinite(rawFactor) && rawFactor > 0 ? rawFactor : 1;
+    const hasExplicitFactor =
+      typeof item === 'object' && item.conversionFactor !== undefined && item.conversionFactor !== '';
+    const rawFactor = hasExplicitFactor
+      ? Number(item.conversionFactor)
+      : existingFactorByUnit.get(key) || 1;
+    const conversionFactor = Number.isFinite(rawFactor) && rawFactor >= 1 ? Math.round(rawFactor) : 1;
 
     clean.push({
       unit: unitName,
@@ -241,8 +256,8 @@ function normalizeProductInput(input, shopId, shopCategory, existingProduct = nu
 
   const unitOptions =
     input.unitOptions !== undefined
-      ? normalizeUnitOptions(input.unitOptions, unit, price)
-      : normalizeUnitOptions(base.unitOptions, unit, price);
+      ? normalizeUnitOptions(input.unitOptions, unit, price, base.unitOptions)
+      : normalizeUnitOptions(base.unitOptions, unit, price, base.unitOptions);
 
   const skuRaw =
     input.sku !== undefined ? String(input.sku).trim() : String(base.sku || '').trim();

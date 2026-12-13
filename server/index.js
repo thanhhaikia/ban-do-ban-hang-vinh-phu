@@ -108,9 +108,52 @@ function requireMemberShop(req, res, next) {
     });
   }
 
+  if (
+    req.method !== 'GET' &&
+    (shop.verificationStatus === 'suspended' || shop.verificationStatus === 'rejected')
+  ) {
+    return res.status(403).json({
+      error: 'Cửa hàng đang bị tạm khóa hoặc từ chối duyệt, không thể chỉnh sửa dữ liệu.',
+      code: 'SHOP_SUSPENDED'
+    });
+  }
+
   req.shop = shop;
   req.db = db;
   next();
+}
+
+function maskBankAccount(acc) {
+  const s = String(acc || '').trim();
+  if (!s) return '(trống)';
+  if (s.length <= 4) return '****';
+  return `${'*'.repeat(Math.max(4, s.length - 4))}${s.slice(-4)}`;
+}
+
+function isOrderAccessAuthorized(req, order) {
+  const token = extractBearerToken(req);
+  if (token) {
+    const verified = verifyToken(token, getAuthSecret());
+    if (verified && (verified.shopId === '__ADMIN__' || verified.shopId === order.shopId)) {
+      return true;
+    }
+  }
+  const suppliedToken = String(
+    (req.query && req.query.token) ||
+      req.headers['x-tracking-token'] ||
+      (req.body && req.body.trackingToken) ||
+      ''
+  ).trim();
+  if (order.trackingToken && suppliedToken && suppliedToken === order.trackingToken) {
+    return true;
+  }
+  const suppliedPhone = normalizePhone(
+    (req.query && req.query.phone) || (req.body && req.body.customerPhone) || ''
+  );
+  if (suppliedPhone && suppliedPhone === normalizePhone(order.customerPhone)) {
+    return true;
+  }
+  return false;
 }
 
 function requireAdmin(req, res, next) {
@@ -189,8 +232,7 @@ app.get('/api/config', (req, res) => {
     phone: s.phone,
     email: s.email,
     commune: s.commune,
-    category: s.category,
-    demoPassword: s.demoPasswordHint || '123456'
+    category: s.category
   }));
 
   res.json({
@@ -214,14 +256,6 @@ app.get('/api/config', (req, res) => {
     quickSuggestions: QUICK_SUGGESTIONS,
     memberPolicy:
       'Chỉ cửa hàng đăng ký tài khoản thành viên mới được ghim vị trí và cập nhật bảng giá mặt hàng lên bản đồ.',
-    demoCredentials: demoShops[0]
-      ? {
-          login: demoShops[0].phone,
-          email: demoShops[0].email,
-          password: demoShops[0].demoPassword,
-          shopName: demoShops[0].shopName
-        }
-      : { login: '0905111222', password: '123456' },
     demoShops
   });
 });
@@ -516,9 +550,24 @@ app.put('/api/shops/me', requireMemberShop, (req, res) => {
     body.bankAccountNo !== undefined ||
     body.bankAccountName !== undefined
   ) {
-    Object.assign(shop, normalizeBankFields(body, shop));
-    if (shop.bankAccountNo !== prevBankNo) {
-      sensitiveChanges.push(`STK VietQR: ${prevBankNo || '(trống)'} → ${shop.bankAccountNo}`);
+    const nextBank = normalizeBankFields(body, shop);
+    const bankChanged =
+      nextBank.bankAccountNo !== prevBankNo || nextBank.bankBin !== shop.bankBin;
+    if (bankChanged && shop.verificationStatus === 'approved' && prevBankNo) {
+      shop.pendingBankChange = {
+        ...nextBank,
+        requestedAt: new Date().toISOString()
+      };
+      sensitiveChanges.push(
+        `Yêu cầu đổi STK VietQR (chờ Admin duyệt): ${maskBankAccount(prevBankNo)} → ${maskBankAccount(nextBank.bankAccountNo)}`
+      );
+    } else {
+      Object.assign(shop, nextBank);
+      if (shop.bankAccountNo !== prevBankNo) {
+        sensitiveChanges.push(
+          `STK VietQR: ${maskBankAccount(prevBankNo)} → ${maskBankAccount(shop.bankAccountNo)}`
+        );
+      }
     }
   }
   if (shop.phone !== prevPhone) {
@@ -1183,12 +1232,13 @@ app.post('/api/orders', (req, res) => {
   const idempotencyKey = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
   if (idempotencyKey) {
     const existingOrder = (db.orders || []).find(
-      (o) => o.idempotencyKey && o.idempotencyKey === idempotencyKey
+      (o) => o.shopId === shop.id && o.idempotencyKey && o.idempotencyKey === idempotencyKey
     );
     if (existingOrder) {
+      const replayQr = existingOrder.vietqrUnlocked ? existingOrder.vietqr : null;
       return res.status(200).json({
-        order: existingOrder,
-        vietqr: existingOrder.vietqrUnlocked ? existingOrder.vietqr : null,
+        order: { ...existingOrder, vietqr: replayQr },
+        vietqr: replayQr,
         idempotentReplay: true
       });
     }
@@ -1374,8 +1424,11 @@ app.post('/api/orders', (req, res) => {
   saveDb(db);
 
   return res.status(201).json({
-    order,
-    vietqr
+    order: {
+      ...order,
+      vietqr: order.vietqrUnlocked ? order.vietqr : null
+    },
+    vietqr: order.vietqrUnlocked ? order.vietqr : null
   });
 });
 
@@ -1399,6 +1452,12 @@ app.get('/api/orders/:orderCode', (req, res) => {
       .status(404)
       .json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
   }
+  if (!isOrderAccessAuthorized(req, order)) {
+    return res.status(403).json({
+      error: 'Cần mã xác thực đơn hàng (trackingToken) hoặc SĐT đặt hàng để xem chi tiết đơn.',
+      code: 'TRACKING_AUTH_REQUIRED'
+    });
+  }
 
   // Preserve snapshotted VietQR bank account from order creation; do not overwrite with later bank edits
   const exposedVietQr = order.vietqrUnlocked ? order.vietqr : null;
@@ -1420,6 +1479,12 @@ app.post('/api/orders/:orderCode/confirm-transfer', (req, res) => {
     return res
       .status(404)
       .json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
+  }
+  if (!isOrderAccessAuthorized(req, order)) {
+    return res.status(403).json({
+      error: 'Không có quyền xác nhận chuyển khoản cho đơn hàng này (thiếu trackingToken hoặc SĐT đặt hàng).',
+      code: 'TRACKING_AUTH_REQUIRED'
+    });
   }
 
   const now = new Date().toISOString();
@@ -1642,6 +1707,37 @@ app.patch('/api/admin/shops/:id/verification', requireAdmin, (req, res) => {
     ok: true,
     shop: formatShopPublic(shop, db.products, { includeProducts: false })
   });
+});
+
+app.patch('/api/admin/shops/:id/bank-approval', requireAdmin, (req, res) => {
+  const db = req.db;
+  const shop = db.shops.find((s) => s.id === req.params.id);
+  if (!shop) {
+    return res.status(404).json({ error: 'Không tìm thấy cửa hàng.' });
+  }
+  if (!shop.pendingBankChange) {
+    return res.status(400).json({ error: 'Cửa hàng không có yêu cầu đổi tài khoản VietQR đang chờ duyệt.' });
+  }
+  const approve = Boolean(req.body && req.body.approve !== false);
+  const prevAcc = shop.bankAccountNo;
+  const nextAcc = shop.pendingBankChange.bankAccountNo;
+  if (approve) {
+    shop.bankBin = shop.pendingBankChange.bankBin;
+    shop.bankShortName = shop.pendingBankChange.bankShortName;
+    shop.bankAccountNo = shop.pendingBankChange.bankAccountNo;
+    shop.bankAccountName = shop.pendingBankChange.bankAccountName;
+  }
+  delete shop.pendingBankChange;
+  shop.updatedAt = new Date().toISOString();
+  recordAuditLog(db, {
+    actor: `admin:${ADMIN_CREDENTIALS.username}`,
+    action: approve ? 'ADMIN_BANK_APPROVED' : 'ADMIN_BANK_REJECTED',
+    shopId: shop.id,
+    shopName: shop.shopName,
+    detail: `${approve ? 'Duyệt' : 'Từ chối'} đổi STK VietQR: ${maskBankAccount(prevAcc)} → ${maskBankAccount(nextAcc)}`
+  });
+  saveDb(db);
+  return res.json({ ok: true, approved: approve, bankAccountNo: shop.bankAccountNo });
 });
 
 app.get('/api/admin/stats', requireAdmin, (req, res) => {
