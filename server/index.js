@@ -56,7 +56,7 @@ const {
   normalizePhone
 } = require('./utils/auth');
 
-const { buildVietQr } = require('./utils/vietqr');
+const { buildVietQr, withAmount: qrWithAmount } = require('./utils/vietqr');
 
 const {
   loadDb,
@@ -534,7 +534,10 @@ function computeOrderFingerprint({
 function sanitizeOrderForTracking(order) {
   const { trackingToken, idempotencyKey, idempotencyFingerprint, ...safe } = require('./utils/recon').stripRecon(order);
   // the QR / full account is only shown while the customer still has to pay
-  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED'].includes(order.paymentStatus) && order.status !== 'CANCELLED';
+  const total = Number(order.totalAmount) || 0;
+  // money the shop already declared / Admin reconciled is no longer due
+  const due = Math.max(0, total - require('./utils/recon').receivedTotal(order, total, { all: true }));
+  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED'].includes(order.paymentStatus) && order.status !== 'CANCELLED' && due > 0;
   const safeShop =
     safe.shop && !payable
       ? {
@@ -546,7 +549,7 @@ function sanitizeOrderForTracking(order) {
   return {
     ...safe,
     shop: safeShop,
-    vietqr: payable ? order.vietqr : null
+    vietqr: payable ? (due < total ? qrWithAmount(order.vietqr, due) : order.vietqr) : null
   };
 }
 

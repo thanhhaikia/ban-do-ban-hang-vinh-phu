@@ -205,7 +205,10 @@ module.exports = function registerV462Routes(app, deps) {
       let receipt = null;
       let receiptConfirm = false;
       // a new bank receipt is required when nothing is reconciled yet, optional (extra transfer) otherwise
-      // cash COD already counts the full value once collected: a bank receipt never adds to it
+      // cash COD already counts the full value once collected: a bank receipt never adds to it (mixed cash + transfer is handled by hand)
+      if (isCash(rec) && paidLike(rec) && b.paymentRef !== undefined && b.paymentRef !== null && b.paymentRef !== '') {
+        return res.status(400).json({ error: 'Đơn COD đã thu tiền mặt: không ghi thêm giao dịch ngân hàng ở đây. Trường hợp trả một phần chuyển khoản, xử lý tay.', code: 'CASH_REF_NOT_ALLOWED' });
+      }
       if (!(isCash(rec) && paidLike(rec)) && (needsRecon(rec) || (b.paymentRef !== undefined && b.paymentRef !== null && b.paymentRef !== ''))) {
         const chk = recon.checkReceipt(db, rec, orderValue, b.receivedAmount, b.paymentRef);
         if (chk.error) return res.status(chk.status).json(chk.error);
@@ -296,9 +299,7 @@ module.exports = function registerV462Routes(app, deps) {
   // record a bank transfer found on the statement (several transfers / overpayment are summed per order)
   app.post('/api/admin/payments/:kind/:id/bank-receipts', requireAdmin, (req, res) => {
     const db = req.db;
-    const kind = req.params.kind === 'errand' ? 'errand' : req.params.kind === 'order' ? 'order' : null;
-    const list = kind === 'order' ? db.orders || [] : kind === 'errand' ? db.errands || [] : [];
-    const rec = list.find((r) => r.id === req.params.id || kinds[kind].code(r) === req.params.id);
+    const { kind, rec } = findPayRec(db, req.params.kind, req.params.id);
     if (!rec) return res.status(404).json({ error: 'Không tìm thấy đơn.' });
     if (isCash(rec)) return res.status(400).json({ error: 'Đơn tiền mặt không cần đối soát sao kê.', code: 'CASH_ORDER' });
     const b = req.body || {};
@@ -348,7 +349,11 @@ module.exports = function registerV462Routes(app, deps) {
     if (note.length < 5) return res.status(400).json({ error: 'Ghi lý do hoàn tiền (từ 5 ký tự).', code: 'REFUND_NOTE_REQUIRED' });
     const idem = String(b.idempotencyKey || '');
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(idem)) return res.status(400).json({ error: 'Thiếu mã chống gửi trùng (idempotencyKey).', code: 'IDEMPOTENCY_KEY_REQUIRED' });
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify([String(b.amount).trim(), b.refundType, note])).digest('hex').slice(0, 32);
     const prev = refundRows(rec).find((r) => r.idempotencyKey === idem);
+    if (prev && prev.idempotencyFingerprint && prev.idempotencyFingerprint !== fingerprint) {
+      return res.status(409).json({ error: 'Mã chống gửi trùng này đã dùng cho một lần hoàn khác (số tiền / loại / lý do khác). Tải lại danh sách rồi thử lại.', code: 'IDEMPOTENCY_KEY_MISMATCH' });
+    }
     if (prev) return res.json({ refund: { id: prev.id, amount: prev.amount, goodsAmount: prev.goodsAmount, overpayAmount: prev.overpayAmount }, refundedAmount: rec.refundedAmount, paymentStatus: rec.paymentStatus, idempotent: true });
     const type = b.refundType === 'GOODS' ? 'GOODS' : b.refundType === 'OVERPAY' ? 'OVERPAY' : null;
     if (!type) return res.status(400).json({ error: 'Chọn loại hoàn: OVERPAY (tiền chuyển thừa) hoặc GOODS (tiền hàng).', code: 'REFUND_TYPE_REQUIRED' });
@@ -364,6 +369,7 @@ module.exports = function registerV462Routes(app, deps) {
     if (split.error !== undefined) return res.status(400).json({ error: `Số tiền hoàn phải là số nguyên từ 1đ đến ${Math.max(0, split.error).toLocaleString('vi-VN')}đ.`, code: 'REFUND_AMOUNT_INVALID' });
     const { row, reversed } = writeRefund(db, kind, rec, orderValue, received, refund, split, { note });
     row.idempotencyKey = idem;
+    row.idempotencyFingerprint = fingerprint;
     const code = kinds[kind].code(rec);
     const msg = `Admin hoàn ${refund.toLocaleString('vi-VN')}đ${type === 'OVERPAY' ? ' (tiền chuyển thừa)' : ''}: ${note}`;
     const c1 = notify(db, kind, rec, 'CUSTOMER', 'REFUND_ISSUED', `Đơn #${code}: đã hoàn tiền`, msg);

@@ -34,6 +34,15 @@ function buildVietQr(shop, totalAmount, orderCode) {
   };
 }
 
+// same QR, re-priced (e.g. to what the customer still owes after a partial transfer)
+function withAmount(qr, amount) {
+  if (!qr) return qr;
+  const amt = Math.max(0, Math.round(Number(amount) || 0));
+  const url = qr.qrImageUrl ? qr.qrImageUrl.replace(/([?&]amount=)\d+/, `$1${amt}`) : qr.qrImageUrl;
+  return { ...qr, amount: amt, qrImageUrl: url, imageUrl: url };
+}
+
 module.exports = {
-  buildVietQr
+  buildVietQr,
+  withAmount
 };

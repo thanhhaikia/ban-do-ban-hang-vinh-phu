@@ -2031,15 +2031,43 @@ function assert(cond, msg) {
       assert(
         pick(qrOpen) && pick(qrPaid) === null && pick(qrCancelled) === null &&
           noType.data.code === 'REFUND_TYPE_REQUIRED' && goodsActive.data.code === 'REFUND_GOODS_NEEDS_DISPUTE' && noKey.data.code === 'IDEMPOTENCY_KEY_REQUIRED' &&
-          recvRefunded.data.code === 'ORDER_REFUNDED' && codRefund.data.code === 'REFUND_AMOUNT_INVALID' && Array.isArray(refundable) && !refundable.some((r) => r.id === id3),
+          recvRefunded.data.code === 'ORDER_REFUNDED' && codRefund.data.code === 'CASH_REF_NOT_ALLOWED' && Array.isArray(refundable) && !refundable.some((r) => r.id === id3),
         '168. VietQR only while the order is payable (hidden once PAID / cancelled); refunded orders cannot be confirmed received; a COD refund cannot add a bank receipt on top of the cash; out-of-dispute refunds need an explicit type, an idempotency key, and GOODS only on closed records; refundable list'
+      );
+      // 169: refund racing the receipt photo, QR re-priced to what is still due, idempotency fingerprint
+      const r9 = await post('/api/errands', { ...errBase, customerPhone: '0911000092', items: [{ name: 'Gạo ST25', quantity: 1 }] });
+      const r9Id = r9.data.errand.id;
+      const r9q = await req('/api/shops/me/errands/' + r9Id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 100000 }], shippingFee: 15000 }) });
+      await post('/api/errands/' + r9.data.errand.code + '/accept', { quoteVersion: r9q.data.errand.quoteVersion }, { 'x-tracking-token': r9.data.trackingToken });
+      await req('/api/shops/me/errands/' + r9Id + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) });
+      const v45mod = require('../server/routes-v45');
+      v45mod.setReceiptHook(async (eid) => {
+        const hdb = store.loadDb();
+        hdb.errands.find((x) => x.id === eid).paymentStatus = 'REFUNDED';
+        store.saveDb(hdb);
+      });
+      const png9 = await require('sharp')({ create: { width: 12, height: 9, channels: 3, background: '#a1b2c3' } }).png().toBuffer();
+      const raceRf = await req('/api/shops/me/errands/' + r9Id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [90000], receiptImage: 'data:image/png;base64,' + png9.toString('base64') }) });
+      v45mod.setReceiptHook(null);
+      const r9After = store.loadDb().errands.find((x) => x.id === r9Id);
+      const o7 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000091', 1);
+      const t7 = o7.data.order.totalAmount;
+      await post('/api/admin/payments/order/' + o7.data.order.id + '/bank-receipts', { amount: 10000, paymentRef: 'FT169PART' }, admH);
+      const qr7 = pick((await req('/api/orders/' + o7.data.order.orderCode, { headers: { 'x-tracking-token': o7.data.trackingToken } })).data);
+      const fpMismatch = await post(rfUrl, { amount: '29999', note: 'Hoàn tiền thừa', ...rfK('d') }, admH);
+      assert(
+        raceRf.status === 409 && raceRf.data.code === 'ORDER_REFUNDED' && !r9After.receiptImage &&
+          qr7 && qr7.amount === t7 - 10000 && (qr7.qrImageUrl === null || qr7.qrImageUrl.includes('amount=' + (t7 - 10000) + '&')) &&
+          require('../server/utils/vietqr').withAmount({ amount: 5, qrImageUrl: 'https://q/x.png?amount=5&addInfo=A' }, 3).qrImageUrl === 'https://q/x.png?amount=3&addInfo=A' &&
+          fpMismatch.status === 409 && fpMismatch.data.code === 'IDEMPOTENCY_KEY_MISMATCH',
+        '169. Admin refund while the receipt photo is processed: receipt rejected (ORDER_REFUNDED); VietQR re-priced to the amount still due after a partial transfer; same idempotency key with a different refund is rejected (409)'
       );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 168;
+    const EXPECTED_ASSERTS = 169;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

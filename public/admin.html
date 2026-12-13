@@ -376,7 +376,7 @@
       if (adminToken) headers.Authorization = 'Bearer ' + adminToken;
       const res = await fetch(url, { ...opts, headers });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Lỗi máy chủ (' + res.status + ')');
+      if (!res.ok) throw Object.assign(new Error(data.error || 'Lỗi máy chủ (' + res.status + ')'), { status: res.status, code: data.code });
       return data;
     }
 
@@ -737,13 +737,27 @@
             if (!amount) return;
             const note = prompt('Lý do hoàn tiền (khách và shop sẽ thấy):', refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : '');
             if (!note) return;
-            // one key per click: a retry or double click cannot record the refund twice
-            const idempotencyKey = `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+            // one key per refund intent, kept until the server gives a definite answer: a retry after a lost response cannot refund twice
+            const intent = `${kind}|${id}|${refundType}|${amount.trim()}|${note}`;
+            const pending = JSON.parse(sessionStorage.getItem('refundIntents') || '{}');
+            const idempotencyKey = pending[intent] || `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+            pending[intent] = idempotencyKey;
+            sessionStorage.setItem('refundIntents', JSON.stringify(pending));
+            const settle = () => {
+              const p = JSON.parse(sessionStorage.getItem('refundIntents') || '{}');
+              delete p[intent];
+              sessionStorage.setItem('refundIntents', JSON.stringify(p));
+            };
             box.querySelectorAll('[data-rfx]').forEach((x) => (x.disabled = true));
             try {
-              await adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/refund`, { method: 'POST', body: JSON.stringify({ amount: amount.trim(), refundType, note, idempotencyKey }) });
+              const out = await adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/refund`, { method: 'POST', body: JSON.stringify({ amount: amount.trim(), refundType, note, idempotencyKey }) });
+              settle();
+              alert(out.idempotent ? 'Lần hoàn này đã được ghi trước đó (không ghi thêm).' : `Đã ghi hoàn ${vnd(out.refund.amount)}.`);
             } catch (err) {
-              alert(err.message);
+              // a server answer (4xx) is definite; a network failure keeps the key so the retry is recognised
+              const definite = err.status >= 400 && err.status < 500;
+              if (definite) settle();
+              alert(definite ? err.message : 'Mất kết nối: chưa rõ đã ghi hay chưa. Tải lại danh sách rồi bấm lại đúng số tiền và lý do, hệ thống sẽ không ghi trùng.');
             }
             loadRefundable();
           })

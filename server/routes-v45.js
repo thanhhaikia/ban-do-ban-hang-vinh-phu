@@ -146,6 +146,7 @@ const RECEIPT_MAX_INPUT_PIXELS = 20 * 1000 * 1000;
 const RECEIPT_MAX_EDGE = 2048;
 const RECEIPT_MAX_CONCURRENT = 2;
 let receiptJobs = 0;
+let receiptHook = null;
 async function reencodeReceipt(raw) {
   const sharp = require('sharp');
   const img = sharp(raw, { limitInputPixels: RECEIPT_MAX_INPUT_PIXELS, failOn: 'error' });
@@ -829,6 +830,7 @@ module.exports = function registerV45Routes(app, deps) {
       receiptJobs++;
       try {
         receiptImage = await reencodeReceipt(raw);
+        if (receiptHook) await receiptHook(e.id);
       } catch (err) {
         return res.status(400).json({ error: 'Không đọc được ảnh hóa đơn, vui lòng chụp lại.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
       } finally {
@@ -950,4 +952,8 @@ module.exports = function registerV45Routes(app, deps) {
 };
 
 module.exports.reencodeReceipt = reencodeReceipt;
+// tests only: runs while the receipt image is being processed, to reproduce races deterministically
+module.exports.setReceiptHook = (fn) => {
+  receiptHook = fn || null;
+};
 module.exports.totals = totals;

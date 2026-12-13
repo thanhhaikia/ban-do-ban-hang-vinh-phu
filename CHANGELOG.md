@@ -2,6 +2,15 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.14 — Hoàn tiền chống ghi trùng khi mất mạng, QR theo số tiền còn thiếu (P1 của C và D ở v4.6.13)
+- **Hoàn tiền ngoài khiếu nại**: lưu dấu nội dung (số tiền, loại, lý do) theo `idempotencyKey`. Cùng mã mà khác nội dung → 409 `IDEMPOTENCY_KEY_MISMATCH`. Trang /admin giữ nguyên mã cho mỗi lần hoàn tới khi máy chủ trả lời chắc chắn; mất mạng thì bấm lại vẫn dùng mã cũ, không ghi trùng.
+- **VietQR**: QR và số tiền tính theo phần khách còn thiếu, sau khi trừ các giao dịch shop đã khai và Admin đã đối soát. Hết nợ thì ẩn QR.
+- **Trang khách**: đơn đã thanh toán, đã hoàn tiền hoặc đã hủy không còn hiện khung QR. Khách đã báo chuyển khoản thì QR được thu gọn.
+- **Hoàn tiền COD đã thu qua khiếu nại**: kèm mã giao dịch ngân hàng thì bị từ chối rõ ràng (`CASH_REF_NOT_ALLOWED`), không còn bỏ qua im lặng. Trường hợp trả một phần COD, một phần chuyển khoản thì xử lý tay.
+- **Admin thêm giao dịch**: tìm đơn qua `findPayRec`, ưu tiên khớp đúng id.
+- **Test**: thêm test tái hiện Admin hoàn tiền đúng lúc máy chủ đang xử lý ảnh hóa đơn Đi chợ hộ (dùng hook chỉ có trong test).
+- QA: 169/169.
+
 ## v4.6.13 — Khóa QR khi không còn phải trả, hoàn tiền chống gửi trùng, danh sách tiền cần hoàn (P0/P1 của C và D ở v4.6.12)
 - **VietQR / số tài khoản** chỉ hiện khi khách còn phải trả: ẩn khi PAID, REFUNDED hoặc CANCELLED.
 - **Đi chợ hộ**: sau khi xử lý ảnh hóa đơn, kiểm tra lại REFUNDED trước khi ghi.
