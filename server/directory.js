@@ -154,7 +154,8 @@ function importEntries(db, { csvText, rows, sourceName, sourceUrl, actor }) {
       codeHint: rawCode ? `…${rawCode.slice(-3)}` : '',
       sourceName: cleanText(sourceName, 80) || 'hkd.danang.gov.vn',
       sourceUrl: /^https:\/\/[^\s<>"]+$/i.test(String(sourceUrl || '')) ? String(sourceUrl) : '',
-      status: hasCoords ? 'VISIBLE' : 'NEEDS_LOCATION',
+      // Imported records stay hidden until Admin reviews the source and publishes the batch
+      status: hasCoords ? 'HIDDEN' : 'NEEDS_LOCATION',
       importedBy: actor || 'admin',
       importedAt: now
     });
@@ -198,4 +199,10 @@ function listPublic(db, { lat, lng, radiusKm, q, category, limit = 300 }) {
     .slice(0, limit);
 }
 
-module.exports = { parseCsv, importEntries, listPublic, formatPublic };
+function inCoverage(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 &&
+    haversineKm(CENTER.lat, CENTER.lng, lat, lng) <= MAX_RADIUS_KM;
+}
+
+module.exports = {
+  inCoverage, parseCsv, importEntries, listPublic, formatPublic };

@@ -30,7 +30,14 @@ function assert(cond, msg) {
   const base = `http://127.0.0.1:${port}`;
 
   async function req(urlPath, opts = {}) {
-    const { headers: h, ...rest } = opts;
+    const { headers: h, noAutoCoords, ...rest } = opts;
+    // Orders must carry a pinned delivery location; most tests are not about that, so pin near the center
+    if (urlPath === '/api/orders' && rest.method === 'POST' && !noAutoCoords && rest.body) {
+      const b = JSON.parse(rest.body);
+      if (b.customerLat === undefined && b.customerLng === undefined) {
+        rest.body = JSON.stringify({ ...b, customerLat: 15.6567, customerLng: 108.4104 });
+      }
+    }
     const r = await fetch(base + urlPath, {
       ...rest,
       headers: { 'Content-Type': 'application/json', ...(h || {}) }
@@ -1047,7 +1054,7 @@ function assert(cond, msg) {
     await complete(earnOrd.data.order.orderCode);
     await setStatus(earnOrd.data.order.orderCode, 'COMPLETED');
     const balAfter = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
-    assert(loyOff.data.code === 'LOYALTY_DISABLED' && balBefore.data.balance === 0 && balAfter.data.balance === 30, '65. Points credited only when order COMPLETED, exactly once (300.000đ -> 30 điểm)');
+    assert(loyOff.data.code === 'LOYALTY_DISABLED' && balBefore.data.balance === null && balAfter.data.balance === 30, '65. Points credited only when order COMPLETED, exactly once (300.000đ -> 30 điểm)');
     const noProofBal = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }) });
     const wrongProofBal = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: { orderCode: noteOrd.data.order.orderCode, trackingToken: noteOrd.data.trackingToken } }) });
     const noProofRedeem = await mkOrder({ redeemPoints: 10 }, '0911000010');
@@ -1096,12 +1103,50 @@ function assert(cond, msg) {
     assert(rtFail.status === 200 && rtFail.data.route.routeType === 'straight_fallback' && rtFar.status === 400 && rtFar.data.code === 'ROUTE_OUT_OF_AREA' && rtInject.status === 400, '73. OSRM failure falls back to flagged straight line; out-of-area and non-numeric coordinates rejected');
     routing.setRouteFetcher(null);
 
+    // V4.4.1 hotfix regressions (Swarm C review of 86ae89e)
+    const spoofOrd = await mkOrder({}, '0911000010', 1);
+    const spoofProof = { orderCode: spoofOrd.data.order.orderCode, trackingToken: spoofOrd.data.trackingToken };
+    const spoofBal = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: spoofProof }) });
+    const spoofRedeem = await mkOrder({ redeemPoints: 5, loyaltyProof: spoofProof }, '0911000010');
+    assert(spoofOrd.status === 201 && spoofBal.data.balance === null && spoofRedeem.status === 403, '77. A new undelivered order typed with someone else\'s phone cannot open or spend that phone\'s points');
+
+    const trOrd = await mkOrder({ paymentMethod: 'TRANSFER_ON_DELIVERY' }, '0911000030', 2);
+    const trCode = trOrd.data.order.orderCode;
+    const trDone = await complete(trCode);
+    const trProof = { orderCode: trCode, trackingToken: trOrd.data.trackingToken };
+    const trBalUnpaid = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000030', loyaltyProof: trProof }) });
+    const trPaid = await req('/api/orders/' + trCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID' }) });
+    await req('/api/orders/' + trCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID', note: 'replay' }) });
+    const trBalPaid = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000030', loyaltyProof: trProof }) });
+    assert(trDone.status === 200 && !trDone.data.order.pointsEarned && trBalUnpaid.data.balance === null && trPaid.status === 200 && trBalPaid.data.balance === 20, '78. Points are credited only when the order is COMPLETED and PAID, exactly once (transfer paid after delivery)');
+
+    const phoneLookup = await req('/api/orders/' + trCode + '?phone=0911000030');
+    const phoneLookupBody = await req('/api/orders/' + trCode + '/confirm-transfer', { method: 'POST', body: JSON.stringify({ customerPhone: '0911000030' }) });
+    assert(phoneLookup.status === 403 && phoneLookupBody.status === 403, '79. Order lookup / transfer confirmation no longer accept an unverified phone instead of the tracking token');
+
+    const conflictOrd = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000031', 1);
+    const conflict = await req('/api/orders/' + conflictOrd.data.order.orderCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'CANCELLED', paymentStatus: 'PAID' }) });
+    await setStatus(conflictOrd.data.order.orderCode, 'CANCELLED');
+    const payCancelled = await req('/api/orders/' + conflictOrd.data.order.orderCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID' }) });
+    assert(conflictOrd.status === 201 && conflict.status === 400 && conflict.data.code === 'CANCELLED_PAID_CONFLICT' && payCancelled.status === 400, '80. CANCELLED and PAID can never be combined (same request or after cancellation)');
+
+    const noLoc = await req('/api/orders', { method: 'POST', noAutoCoords: true, body: JSON.stringify({ shopId: v44Shop, customerName: 'No pin', customerPhone: '0911000032', paymentMethod: 'CASH_COD', items: [{ productId: pid, quantity: 1 }] }) });
+    assert(noLoc.status === 400 && noLoc.data.code === 'CUSTOMER_LOCATION_REQUIRED', '81. Orders without a pinned delivery location are rejected instead of defaulting to the commune center');
+
+    const shopClaims = await req('/api/shops/me/prize-claims', { headers: v44H });
+    const claimsRaw = JSON.stringify(shopClaims.data);
+    assert(shopClaims.status === 200 && shopClaims.data.claims.length > 0 && shopClaims.data.claims.every((c) => c.prizeCode === undefined && c.prizeCodeHash === undefined) && shopClaims.data.claims.some((c) => /^…/.test(c.prizeCodeHint || '')) && !claimsRaw.includes('prizeCodeHash'), '82. Prize codes are stored as a keyed hash; APIs only show the last 4 characters');
+
     // Reference directory import
     const csv = 'Tên hộ kinh doanh;Địa chỉ;Ngành nghề;Mã số;lat;lng\nTạp hóa Cô Ba;Thôn 1, Thăng Điền;Bán lẻ tạp hóa, bia;4001234567;15.657;108.412\nTạp hóa Cô Ba;Thôn 1, Thăng Điền;Bán lẻ tạp hóa, bia;4001234567;15.657;108.412\nVLXD Chú Tư;Thôn 2;Vật liệu xây dựng;4007654321;;\nXa Lắc;Hà Nội;Tạp hóa;0100000001;21.03;105.85\n';
     const guestImp = await req('/api/admin/directory/import', { method: 'POST', body: JSON.stringify({ csvText: csv }) });
     const imp = await req('/api/admin/directory/import', { method: 'POST', headers: admH, body: JSON.stringify({ csvText: csv, sourceName: 'hkd.danang.gov.vn' }) });
     const s = imp.data.summary || {};
     assert(guestImp.status === 401 && imp.status === 201 && s.imported === 2 && s.duplicates === 1 && s.outOfArea === 1 && s.needsLocation === 1, '74. Admin-only directory import: dedupes, drops out-of-area rows, flags rows without coordinates');
+    const dirHidden = await req('/api/directory?radiusKm=50');
+    const guestPublish = await req('/api/admin/directory/batches/' + s.batchId + '/publish', { method: 'POST', body: '{}' });
+    const publish = await req('/api/admin/directory/batches/' + s.batchId + '/publish', { method: 'POST', headers: admH, body: '{}' });
+    assert(dirHidden.data.entries.length === 0 && guestPublish.status === 401 && publish.status === 200 && publish.data.changed === 1, '83. Imported directory batch stays hidden until Admin publishes it');
     const dirPub = await req('/api/directory?radiusKm=50');
     const dirRaw = JSON.stringify(dirPub.data);
     const dirEntry = dirPub.data.entries[0];

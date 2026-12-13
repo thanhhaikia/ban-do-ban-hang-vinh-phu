@@ -160,12 +160,6 @@ function isOrderAccessAuthorized(req, order) {
   if (order.trackingToken && suppliedToken && suppliedToken === order.trackingToken) {
     return true;
   }
-  const suppliedPhone = normalizePhone(
-    (req.query && req.query.phone) || (req.body && req.body.customerPhone) || ''
-  );
-  if (suppliedPhone && suppliedPhone === normalizePhone(order.customerPhone)) {
-    return true;
-  }
   return false;
 }
 
@@ -1554,8 +1548,14 @@ app.post('/api/orders', (req, res) => {
       code: 'INVALID_CUSTOMER_COORDS'
     });
   }
-  const custLat = hasRawLat ? Number(body.customerLat) : CENTER.lat;
-  const custLng = hasRawLng ? Number(body.customerLng) : CENTER.lng;
+  if (!hasRawLat) {
+    return res.status(400).json({
+      error: 'Vui lòng ghim vị trí nhận hàng trên bản đồ trước khi đặt.',
+      code: 'CUSTOMER_LOCATION_REQUIRED'
+    });
+  }
+  const custLat = Number(body.customerLat);
+  const custLng = Number(body.customerLng);
 
   if (!isValidLatLng(custLat, custLng)) {
     return res.status(400).json({ error: 'Tọa độ giao hàng không hợp lệ.', code: 'INVALID_CUSTOMER_COORDS' });
@@ -1883,7 +1883,7 @@ app.get('/api/orders/:orderCode', orderLookupLimiter, (req, res) => {
   }
   if (!isOrderAccessAuthorized(req, order)) {
     return res.status(403).json({
-      error: 'Cần mã xác thực đơn hàng (trackingToken) hoặc SĐT đặt hàng để xem chi tiết đơn.',
+      error: 'Cần mã xác thực đơn hàng (trackingToken) lưu trên thiết bị đã đặt đơn để xem chi tiết.',
       code: 'TRACKING_AUTH_REQUIRED'
     });
   }
@@ -1908,7 +1908,7 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
   }
   if (!isOrderAccessAuthorized(req, order)) {
     return res.status(403).json({
-      error: 'Không có quyền xác nhận chuyển khoản cho đơn hàng này (thiếu trackingToken hoặc SĐT đặt hàng).',
+      error: 'Không có quyền xác nhận chuyển khoản cho đơn hàng này (thiếu trackingToken của đơn).',
       code: 'TRACKING_AUTH_REQUIRED'
     });
   }
@@ -2042,6 +2042,25 @@ function handleUpdateOrderStatus(req, res) {
     }
   }
 
+  const finalStatus = nextStatusToApply || order.status;
+  const finalPay = nextPayStatusToApply || order.paymentStatus;
+  if (finalStatus === 'CANCELLED' && finalPay === 'PAID') {
+    return res.status(400).json({
+      error: 'Đơn đã hủy không thể đồng thời xác nhận đã thanh toán (và ngược lại). Vui lòng xử lý hoàn tiền riêng.',
+      code: 'CANCELLED_PAID_CONFLICT'
+    });
+  }
+  if (order.status === 'CANCELLED' && nextPayStatusToApply) {
+    return res.status(400).json({
+      error: 'Đơn hàng đã hủy, không thể thay đổi trạng thái thanh toán.',
+      code: 'ORDER_CLOSED'
+    });
+  }
+  // Cash on delivery: handing the goods over means the cash was collected
+  if (nextStatusToApply === 'COMPLETED' && order.paymentMethod === 'CASH_COD' && finalPay !== 'PAID') {
+    nextPayStatusToApply = 'PAID';
+  }
+
   let changed = false;
   if (nextStatusToApply) {
     const prevStatus = order.status;
@@ -2067,15 +2086,15 @@ function handleUpdateOrderStatus(req, res) {
       promo.releasePromotions(db, order);
       order.promotionsReleased = true;
     }
-    if (nextStatusToApply === 'COMPLETED') {
-      promo.earnPointsForOrder(db, order);
-    }
     changed = true;
   }
 
   if (nextPayStatusToApply) {
     order.paymentStatus = nextPayStatusToApply;
     changed = true;
+  }
+  if (changed) {
+    promo.earnPointsForOrder(db, order);
   }
 
   if (changed || body.note) {

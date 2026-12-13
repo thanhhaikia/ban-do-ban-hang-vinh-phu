@@ -2203,10 +2203,12 @@
   // --------------------------------------------------------------------------
   function findLoyaltyProof(shopId, phone) {
     const norm = String(phone || '').replace(/[\s.\-()]/g, '').replace(/^\+84/, '0');
-    const hit = (state.recentOrders || []).find(
-      (o) => o.shopId === shopId && o.trackingToken && (!norm || !o.customerPhone || o.customerPhone === norm)
-    );
-    return hit ? { orderCode: hit.orderCode, trackingToken: hit.trackingToken } : null;
+    // Only a delivered + paid order is accepted by the server, so offer every candidate on this device
+    const hits = (state.recentOrders || [])
+      .filter((o) => o.shopId === shopId && o.trackingToken && (!norm || !o.customerPhone || o.customerPhone === norm))
+      .slice(0, 10)
+      .map((o) => ({ orderCode: o.orderCode, trackingToken: o.trackingToken }));
+    return hits.length ? hits : null;
   }
 
   function voucherBlockReason(v, subtotal) {
@@ -3779,7 +3781,7 @@
         (c) => `<div class="dash-voucher-row">
           <div>
             <div><strong>#${esc(c.orderCode)}</strong> · ${esc(c.productName)} · <span class="voucher-state">${esc(PRIZE_STATUS_LABELS[c.status] || c.status)}</span></div>
-            <div class="text-muted">${esc(c.programName)} · Khách ${esc(c.customerName)}${c.prizeCode ? ` · Mã: <strong>${esc(c.prizeCode)}</strong>` : ''}</div>
+            <div class="text-muted">${esc(c.programName)} · Khách ${esc(c.customerName)}${c.prizeCodeHint ? ` · Mã kết thúc: <strong>${esc(c.prizeCodeHint)}</strong>` : ''}</div>
             ${c.prizeNote ? `<div class="text-muted">📝 ${esc(c.prizeNote)}</div>` : ''}
           </div>
           <div class="dash-voucher-actions">${(next[c.status] || [])
@@ -3843,7 +3845,7 @@
     }
     box.innerHTML = `<div class="prize-claim-box">
       <strong>🎁 Đổi thưởng</strong>
-      ${claims.map((c) => `<div class="text-muted">${esc(c.productName)}${c.prizeCode ? ` · ${esc(c.prizeCode)}` : ''}: <strong>${esc(PRIZE_STATUS_LABELS[c.status] || c.status)}</strong>${c.shopNote ? ` · ${esc(c.shopNote)}` : ''}</div>`).join('')}
+      ${claims.map((c) => `<div class="text-muted">${esc(c.productName)}${c.prizeCodeHint ? ` · ${esc(c.prizeCodeHint)}` : ''}: <strong>${esc(PRIZE_STATUS_LABELS[c.status] || c.status)}</strong>${c.shopNote ? ` · ${esc(c.shopNote)}` : ''}</div>`).join('')}
       <form id="prizeClaimForm" class="prize-claim-form">
         <select id="prizeClaimProduct">${prizeItems.map((it) => `<option value="${esc(it.productId)}">${esc(it.name)} — ${esc(it.prizePolicy.programName)}</option>`).join('')}</select>
         <input type="text" id="prizeClaimCode" maxlength="60" placeholder="Mã trúng thưởng (in trên nắp / thẻ)" />

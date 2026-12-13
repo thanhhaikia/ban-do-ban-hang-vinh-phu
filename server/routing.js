@@ -18,6 +18,9 @@ const MAX_POINTS = 600;
 let fetcher = (...args) => fetch(...args);
 let lastCallAt = 0;
 let queue = Promise.resolve();
+let pending = 0;
+const MAX_PENDING = 20;
+const inflight = new Map();
 
 function setRouteFetcher(fn) {
   fetcher = fn || ((...args) => fetch(...args));
@@ -89,6 +92,8 @@ async function callOsrm(from, to) {
 
 // Serialize outbound calls and keep >= 1s between them
 function throttled(fn) {
+  if (pending >= MAX_PENDING) return Promise.reject(new Error('ROUTE_QUEUE_FULL'));
+  pending++;
   const run = queue.then(async () => {
     const wait = lastCallAt + MIN_GAP_MS - Date.now();
     if (wait > 0 && process.env.NODE_ENV !== 'test') await new Promise((r) => setTimeout(r, wait));
@@ -96,7 +101,9 @@ function throttled(fn) {
     return fn();
   });
   queue = run.catch(() => {});
-  return run;
+  return run.finally(() => {
+    pending--;
+  });
 }
 
 async function getRoute(rawFrom, rawTo) {
@@ -110,13 +117,20 @@ async function getRoute(rawFrom, rawTo) {
   const key = `${from.lat},${from.lng}>${to.lat},${to.lng}`;
   const cached = sqlite.routeCacheGet(DB_PATH, key, CACHE_TTL_MS);
   if (cached) return { ...cached, cached: true };
-  try {
-    const route = await throttled(() => callOsrm(from, to));
-    sqlite.routeCacheSet(DB_PATH, key, route, CACHE_TTL_MS);
-    return route;
-  } catch (err) {
-    return straightFallback(from, to);
-  }
+  if (inflight.has(key)) return inflight.get(key);
+  const job = (async () => {
+    try {
+      const route = await throttled(() => callOsrm(from, to));
+      sqlite.routeCacheSet(DB_PATH, key, route, CACHE_TTL_MS);
+      return route;
+    } catch (err) {
+      return straightFallback(from, to);
+    } finally {
+      inflight.delete(key);
+    }
+  })();
+  inflight.set(key, job);
+  return job;
 }
 
 module.exports = { getRoute, setRouteFetcher, inServiceArea };

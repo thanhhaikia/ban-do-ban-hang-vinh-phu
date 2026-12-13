@@ -248,6 +248,11 @@ function addLedgerEntry(db, entry) {
   return row;
 }
 
+function hashPrizeCode(shopId, code) {
+  const key = process.env.PRIZE_CODE_KEY || process.env.AUTH_SECRET || 'siri-nono-prize';
+  return crypto.createHmac('sha256', key).update(`${shopId}:${String(code).toUpperCase()}`).digest('hex');
+}
+
 function safeEqual(a, b) {
   const x = Buffer.from(String(a || ''), 'utf8');
   const y = Buffer.from(String(b || ''), 'utf8');
@@ -257,11 +262,15 @@ function safeEqual(a, b) {
 // A phone number alone is not proof of ownership: the points wallet is unlocked with the
 // secret tracking token of an earlier order of the same phone at the same shop.
 function verifyLoyaltyProof(db, shopId, phone, proof) {
+  if (Array.isArray(proof)) return proof.slice(0, 10).some((p) => verifyLoyaltyProof(db, shopId, phone, p));
   if (!proof || !proof.orderCode || !proof.trackingToken) return false;
   const code = String(proof.orderCode).trim().toLowerCase();
   const order = (db.orders || []).find((o) => String(o.orderCode || '').toLowerCase() === code);
   if (!order || order.shopId !== shopId) return false;
   if (normalizePhone(order.customerPhone) !== phone) return false;
+  // Only an order that was actually handed over and paid proves the phone belongs to the
+  // requester; a fresh order typed with someone else's phone must not open their wallet.
+  if (order.status !== 'COMPLETED' || order.paymentStatus !== 'PAID') return false;
   return safeEqual(proof.trackingToken, order.trackingToken);
 }
 
@@ -420,6 +429,7 @@ function releasePromotions(db, order) {
 
 // Order completed: credit the points promised at checkout exactly once
 function earnPointsForOrder(db, order) {
+  if (order.status !== 'COMPLETED' || order.paymentStatus !== 'PAID') return null;
   const pts = Number(order.pointsToEarn) || 0;
   if (pts <= 0) return null;
   const row = addLedgerEntry(db, {
@@ -459,6 +469,7 @@ function normalizePrizePolicy(input, existing = null) {
 const PRIZE_TRANSITIONS = { PENDING: ['APPROVED', 'REJECTED'], APPROVED: ['REDEEMED', 'REJECTED'], REJECTED: [], REDEEMED: [] };
 
 module.exports = {
+  hashPrizeCode,
   VOUCHER_TYPES,
   EVENT_TYPES,
   PRIZE_TRANSITIONS,

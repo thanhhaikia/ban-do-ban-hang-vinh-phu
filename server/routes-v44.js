@@ -254,7 +254,8 @@ module.exports = function registerV44Routes(app, deps) {
     if (mine.length >= Math.max(1, Math.round(item.quantity))) {
       return res.status(400).json({ error: 'Đã gửi đủ số yêu cầu đổi thưởng cho mặt hàng này.', code: 'PRIZE_CLAIM_LIMIT' });
     }
-    if (prizeCode && db.prizeClaims.some((c) => c.shopId === order.shopId && c.prizeCode === prizeCode && c.status !== 'REJECTED')) {
+    const prizeCodeHash = prizeCode ? promo.hashPrizeCode(order.shopId, prizeCode) : '';
+    if (prizeCodeHash && db.prizeClaims.some((c) => c.shopId === order.shopId && c.prizeCodeHash === prizeCodeHash && c.status !== 'REJECTED')) {
       return res.status(409).json({ error: 'Mã trúng thưởng này đã được gửi đổi trước đó.', code: 'PRIZE_CODE_USED' });
     }
     const now = new Date().toISOString();
@@ -268,7 +269,9 @@ module.exports = function registerV44Routes(app, deps) {
       programName: item.prizePolicy.programName,
       customerName: order.customerName,
       customerPhone: normalizePhone(order.customerPhone),
-      prizeCode,
+      // Only a keyed hash (duplicate check) and the last 4 characters (handover check) are stored
+      prizeCodeHash,
+      prizeCodeHint: prizeCode ? `…${prizeCode.slice(-4)}` : '',
       prizeNote,
       status: 'PENDING',
       shopNote: '',
@@ -416,12 +419,12 @@ module.exports = function registerV44Routes(app, deps) {
     if (body.lat !== undefined || body.lng !== undefined) {
       const lat = Number(body.lat);
       const lng = Number(body.lng);
-      if (!routing.inServiceArea(lat, lng)) {
-        return res.status(400).json({ error: 'Tọa độ không hợp lệ hoặc nằm ngoài vùng phục vụ.', code: 'INVALID_COORDS' });
+      if (!directory.inCoverage(lat, lng)) {
+        return res.status(400).json({ error: 'Tọa độ không hợp lệ hoặc nằm ngoài bán kính 50km.', code: 'INVALID_COORDS' });
       }
       entry.lat = lat;
       entry.lng = lng;
-      if (entry.status === 'NEEDS_LOCATION') entry.status = 'VISIBLE';
+      if (entry.status === 'NEEDS_LOCATION') entry.status = 'HIDDEN';
     }
     if (body.status !== undefined) {
       const st = String(body.status).toUpperCase();
@@ -433,6 +436,30 @@ module.exports = function registerV44Routes(app, deps) {
     saveDb(db);
     const { dedupeKey, ...rest } = entry;
     res.json({ entry: rest });
+  });
+
+  // Publishing is an explicit Admin decision after checking the source and usage rights
+  app.post('/api/admin/directory/batches/:batchId/publish', requireAdmin, (req, res) => {
+    const db = req.db;
+    const visible = req.body && req.body.visible === false ? 'HIDDEN' : 'VISIBLE';
+    let changed = 0;
+    for (const e of db.directoryEntries || []) {
+      if (e.batchId !== req.params.batchId || e.status === 'NEEDS_LOCATION') continue;
+      if (e.status !== visible) {
+        e.status = visible;
+        changed++;
+      }
+    }
+    if (!(db.directoryEntries || []).some((e) => e.batchId === req.params.batchId)) {
+      return res.status(404).json({ error: 'Không tìm thấy đợt nhập.' });
+    }
+    recordAuditLog(db, {
+      actor: 'admin',
+      action: visible === 'VISIBLE' ? 'DIRECTORY_BATCH_PUBLISHED' : 'DIRECTORY_BATCH_HIDDEN',
+      detail: `Đợt ${req.params.batchId}: ${changed} hộ kinh doanh chuyển sang ${visible}`
+    });
+    saveDb(db);
+    res.json({ ok: true, changed, status: visible });
   });
 
   app.delete('/api/admin/directory/batches/:batchId', requireAdmin, (req, res) => {

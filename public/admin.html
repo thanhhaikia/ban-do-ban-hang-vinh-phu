@@ -248,7 +248,7 @@
         <div class="panel-header">
           <h2>🏠 Danh bạ hộ kinh doanh tham khảo (nhập từ hkd.danang.gov.vn / file CSV)</h2>
         </div>
-        <p style="font-size:13px;color:#475569;margin:0 0 10px;">Dữ liệu nhập vào chỉ hiển thị trên bản đồ dạng <strong>"Chưa xác thực · Chưa nhận đặt online"</strong>: không nhận đơn, không hiện SĐT, không lưu đủ mã số thuế. Cột nhận diện: <code>Tên hộ kinh doanh</code>, <code>Địa chỉ</code>, <code>Ngành nghề</code>, <code>Xã/Phường</code>, <code>Mã số</code>, <code>lat</code>, <code>lng</code> (dấu phẩy, chấm phẩy hoặc tab). Dòng thiếu tọa độ được giữ ở trạng thái "Cần ghim vị trí"; dòng ngoài 50km bị bỏ qua.</p>
+        <p style="font-size:13px;color:#475569;margin:0 0 10px;">Dữ liệu nhập vào chỉ hiển thị trên bản đồ dạng <strong>"Chưa xác thực · Chưa nhận đặt online"</strong>: không nhận đơn, không hiện SĐT, không lưu đủ mã số thuế. Cột nhận diện: <code>Tên hộ kinh doanh</code>, <code>Địa chỉ</code>, <code>Ngành nghề</code>, <code>Xã/Phường</code>, <code>Mã số</code>, <code>lat</code>, <code>lng</code> (dấu phẩy, chấm phẩy hoặc tab). Sau khi nhập, đợt dữ liệu ở trạng thái <strong>Ẩn</strong> cho tới khi Admin kiểm tra nguồn và bấm "Công khai". Dòng thiếu tọa độ được giữ ở trạng thái "Cần ghim vị trí"; dòng ngoài 50km bị bỏ qua.</p>
         <div class="filters" style="margin-bottom:10px;">
           <input type="file" id="dirFileInput" accept=".csv,.txt,.tsv" />
           <input type="text" id="dirSourceName" value="hkd.danang.gov.vn" placeholder="Nguồn dữ liệu" />
@@ -533,11 +533,18 @@
         if (!data.batches.length) { el.innerHTML = '<p style="color:#64748b;font-size:13px;">Chưa nhập đợt nào.</p>'; return; }
         el.innerHTML = '<table><thead><tr><th>Đợt nhập</th><th>Nguồn</th><th>Tổng</th><th>Đang hiện</th><th>Cần ghim vị trí</th><th>Ẩn</th><th></th></tr></thead><tbody>' +
           data.batches.map((b) => `<tr><td>${esc(new Date(b.importedAt).toLocaleString('vi-VN'))}<br><code>${esc(b.batchId)}</code></td><td>${esc(b.sourceName)}</td><td>${b.total}</td><td>${b.visible}</td><td>${b.needsLocation}</td><td>${b.hidden}</td>
-            <td><button type="button" class="btn btn-outline btn-xs" onclick="deleteDirBatch('${esc(b.batchId)}')">🗑️ Xóa đợt</button></td></tr>`).join('') + '</tbody></table>';
+            <td>${b.hidden ? `<button type="button" class="btn btn-primary btn-xs" onclick="publishDirBatch('${esc(b.batchId)}', true)">👁️ Công khai</button>` : ''}
+            ${b.visible ? `<button type="button" class="btn btn-outline btn-xs" onclick="publishDirBatch('${esc(b.batchId)}', false)">🙈 Ẩn</button>` : ''}
+            <button type="button" class="btn btn-outline btn-xs" onclick="deleteDirBatch('${esc(b.batchId)}')">🗑️ Xóa đợt</button></td></tr>`).join('') + '</tbody></table>';
       } catch (err) {
         document.getElementById('dirBatches').textContent = err.message;
       }
     }
+    window.publishDirBatch = async function (batchId, visible) {
+      if (visible && !confirm('Đã kiểm tra nguồn dữ liệu và quyền sử dụng? Công khai đợt này lên bản đồ (nhãn "Chưa xác thực")?')) return;
+      try { await adminFetch('/api/admin/directory/batches/' + encodeURIComponent(batchId) + '/publish', { method: 'POST', body: JSON.stringify({ visible }) }); loadDirectoryAdmin(); }
+      catch (err) { alert(err.message); }
+    };
     window.deleteDirBatch = async function (batchId) {
       if (!confirm('Xóa toàn bộ hộ kinh doanh của đợt nhập này?')) return;
       try { await adminFetch('/api/admin/directory/batches/' + encodeURIComponent(batchId), { method: 'DELETE' }); loadDirectoryAdmin(); }
