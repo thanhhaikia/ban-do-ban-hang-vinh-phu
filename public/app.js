@@ -549,6 +549,11 @@
     }
     const el3d = document.getElementById('map3d');
     if (el3d) el3d.classList.add('hidden');
+    const el2d = document.getElementById('map');
+    if (el2d) el2d.classList.remove('hidden');
+    if (state.map) {
+      setTimeout(() => state.map.invalidateSize(), 50);
+    }
   }
 
   function syncMap3DMarkers() {
@@ -583,13 +588,15 @@
 
     // Approved Shop Pins
     (state.searchResults || []).forEach((item) => {
-      const shop = item.shop;
+      const shop = (item && item.shop) || item;
       if (!shop || !Number.isFinite(Number(shop.lat)) || !Number.isFinite(Number(shop.lng))) return;
+      const cat = getCategoryMeta(shop.category);
+      const shortName = String(shop.shopName || '').slice(0, 22);
       const el = document.createElement('button');
       el.type = 'button';
       el.className = 'map3d-pin';
-      el.style.borderColor = shop.categoryColor || '#0f766e';
-      el.innerHTML = `<span>${shop.categoryIcon || '🏪'}</span><span>${escapeHtml(shop.shopName)}</span>`;
+      el.style.borderColor = cat.color || '#0f766e';
+      el.innerHTML = `<span style="background:${esc(cat.color || '#0f766e')};color:#fff;width:20px;height:20px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px;">${esc(cat.icon || '🏪')}</span><span>${esc(shortName)}${String(shop.shopName || '').length > 22 ? '…' : ''}</span>`;
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
         openShopDrawer(shop.id);
@@ -605,6 +612,8 @@
   async function initMap3D() {
     const el3d = document.getElementById('map3d');
     if (!el3d) return;
+    const el2d = document.getElementById('map');
+    if (el2d) el2d.classList.add('hidden');
     el3d.classList.remove('hidden');
 
     const maplibregl = await loadMapLibreAssets();
