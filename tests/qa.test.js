@@ -1266,7 +1266,7 @@ function assert(cond, msg) {
     const fakeImg = await req('/api/shops/me/errands/' + h1Id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [95000, 90000], receiptImage: 'data:image/png;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=' }) });
     const delivNoImg = await req('/api/shops/me/errands/' + h1Id + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) });
     const requote = await req('/api/shops/me/errands/' + h1Id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 120000 }, { unitPrice: 80000 }] }) });
-    assert(lineOver.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && noImg.status === 200 && fakeImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && truncImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && delivNoImg.data.code === 'ERRAND_RECEIPT_REQUIRED' && requote.data.errand.status === 'QUOTED' && !requote.data.errand.receipt && requote.data.errand.items.every((it) => it.actualAmount === undefined), '96. Receipt checked per item (not just total); delivery needs a receipt photo; a re-quote invalidates the old receipt and needs customer approval again');
+    assert(lineOver.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && noImg.data.code === 'ERRAND_RECEIPT_IMAGE_REQUIRED' && fakeImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && truncImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && delivNoImg.data.code === 'ERRAND_RECEIPT_REQUIRED' && requote.data.errand.status === 'QUOTED' && !requote.data.errand.receipt && requote.data.errand.items.every((it) => it.actualAmount === undefined), '96. Receipt checked per item (not just total); delivery needs a receipt photo; a re-quote invalidates the old receipt and needs customer approval again');
 
     await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ enabled: true, dailyLimit: 50 }) });
     ai.setAiFetcher(async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: 'Bia Tiger chỉ còn 199.000đ/thùng tại shop!' } }] }) }));
@@ -1536,8 +1536,8 @@ function assert(cond, msg) {
     const dRow = dList.data.disputes.find((x) => x.code === dCode);
     const dNoNote = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: 50000, disputeId: dRow.dispute.id }) });
     const dUnpaid = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: 10000, note: 'Hoàn', disputeId: dRow.dispute.id }) });
-    const dTooMuch = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', disputeId: dRow.dispute.id, refundAmount: dOrd.data.order.totalAmount + 1, paymentVerified: true, note: 'Hoàn' }) });
-    const dResolve = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: dRow.dispute.id, resolution: 'REFUNDED', refundAmount: 10000, paymentVerified: true, note: 'Shop hoàn 10.000đ cho khách' }) });
+    const dTooMuch = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', disputeId: dRow.dispute.id, receivedAmount: dOrd.data.order.totalAmount, paymentRef: 'FT-QA-1', refundAmount: dOrd.data.order.totalAmount + 1, paymentVerified: true, note: 'Hoàn' }) });
+    const dResolve = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: dRow.dispute.id, receivedAmount: dOrd.data.order.totalAmount, paymentRef: 'FT-QA-1', resolution: 'REFUNDED', refundAmount: 10000, paymentVerified: true, note: 'Shop hoàn 10.000đ cho khách' }) });
     const dComplete2 = await setStatus(dCode, 'COMPLETED');
     const dRecv = await post('/api/orders/' + dCode + '/confirm-received', {}, dTok);
     const dNotifs = store.loadDb().notifications.filter((n) => n.orderCode === dCode && /DISPUTE/.test(n.type));
@@ -1660,7 +1660,7 @@ function assert(cond, msg) {
     const rWrongId = await req('/api/admin/disputes/order/' + rRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'RESOLVED', note: 'Xử lý nhầm', disputeId: 'dsp_old' }) });
     const confirmDuring = await post('/api/orders/' + rCode + '/confirm-received', {}, rTok);
     const half = Math.floor(rOrd.data.order.totalAmount / 2);
-    const rRefund = await req('/api/admin/disputes/order/' + rRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: half, paymentVerified: true, note: 'Hoàn một nửa', disputeId: rRow.dispute.id }) });
+    const rRefund = await req('/api/admin/disputes/order/' + rRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: half, paymentVerified: true, receivedAmount: rOrd.data.order.totalAmount, paymentRef: 'FT-QA-2', note: 'Hoàn một nửa', disputeId: rRow.dispute.id }) });
     await setStatus(rCode, 'COMPLETED');
     const rDb = store.loadDb().orders.find((o) => o.orderCode === rCode);
     const expectPts = Math.floor((rDb.pointsToEarn * (rDb.totalAmount - half)) / rDb.totalAmount);
@@ -1684,11 +1684,70 @@ function assert(cond, msg) {
     }
     const migrated = store.loadDb().meta.migrations && store.loadDb().meta.migrations.v464TokenReset;
     assert(lockRefused && fs.existsSync(ops.lockPath(store.DB_PATH)) && migrated, '148. A second server/restore on the same database is refused by the exclusive lock; pre-V4.6.4 shop tokens were revoked once');
+
+    // V4.6.5
+    const staleDb = path.join(path.dirname(tempSqlitePath), 'stale-' + process.pid + '.sqlite');
+    fs.writeFileSync(ops.lockPath(staleDb), '999999:server');
+    const relStale = ops.acquireLock(staleDb, 'qa');
+    const tookOver = fs.readFileSync(ops.lockPath(staleDb), 'utf8') === process.pid + ':qa';
+    let secondRefused = false;
+    try {
+      ops.acquireLock(staleDb, 'qa2');
+    } catch (err) {
+      secondRefused = /SERVER_RUNNING/.test(err.message);
+    }
+    relStale();
+    const released = !fs.existsSync(ops.lockPath(staleDb));
+    const leftovers = fs.readdirSync(path.dirname(tempSqlitePath)).filter((f) => f.startsWith('stale-' + process.pid + '.sqlite.lock'));
+    assert(tookOver && secondRefused && released && leftovers.length === 0, '149. A dead process\'s lock is taken over atomically, a live lock is never stolen, and no temp lock files are left behind');
+
+    const qRow = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === qOrd.data.order.orderCode);
+    const noRef = await req('/api/admin/disputes/order/' + qRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: qRow.dispute.id, resolution: 'REFUNDED', refundAmount: 1000, paymentVerified: true, receivedAmount: 5000, note: 'Hoàn' }) });
+    const overReceived = await req('/api/admin/disputes/order/' + qRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: qRow.dispute.id, resolution: 'REFUNDED', refundAmount: 6000, paymentVerified: true, receivedAmount: 5000, paymentRef: 'FT-QA-3', note: 'Hoàn' }) });
+    const okReceived = await req('/api/admin/disputes/order/' + qRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: qRow.dispute.id, resolution: 'REFUNDED', refundAmount: 5000, paymentVerified: true, receivedAmount: 5000, paymentRef: 'FT-QA-3', note: 'Hoàn đủ số đã chuyển' }) });
+    const qDb = store.loadDb().orders.find((o) => o.orderCode === qOrd.data.order.orderCode);
+    assert(noRef.data.code === 'REFUND_RECEIPT_REQUIRED' && overReceived.data.code === 'REFUND_AMOUNT_INVALID' && okReceived.status === 200 && qDb.refundedAmount === 5000 && qDb.refunds[0].paymentRef === 'FT-QA-3', '150. A refund on an unconfirmed payment needs the received amount + bank reference and cannot exceed what was actually received');
+
+    const nErr = await post('/api/errands', { ...errBase, customerPhone: '0911000086', items: [{ name: 'Đường', quantity: 1 }] });
+    const nq = await req('/api/shops/me/errands/' + nErr.data.errand.id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 50000 }], shippingFee: 15000 }) });
+    await post('/api/errands/' + nErr.data.errand.code + '/accept', { quoteVersion: nq.data.errand.quoteVersion }, { 'x-tracking-token': nErr.data.trackingToken });
+    await req('/api/shops/me/errands/' + nErr.data.errand.id + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) });
+    const noPhoto = await req('/api/shops/me/errands/' + nErr.data.errand.id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [45000] }) });
+    assert(noPhoto.data.code === 'ERRAND_RECEIPT_IMAGE_REQUIRED', '151. Actual amounts are only accepted together with a new receipt photo');
+
+    const epDir = path.join(path.dirname(tempSqlitePath), 'ep-' + process.pid);
+    const epBk = await ops.backupDb(store.DB_PATH, epDir, 3);
+    const epDb = path.join(epDir, 'restored.sqlite');
+    const ep1 = ops.readTokenEpoch(epDb);
+    await ops.restoreDb(epBk.path, epDb);
+    const ep2 = ops.readTokenEpoch(epDb);
+    const forged = require('../server/utils/auth').verifyToken(adm.data.token.replace(/^vp\.[^.]+/, 'vp.' + Buffer.from(JSON.stringify({ ...admPayload, ep: 'old' })).toString('base64url')), 'x');
+    fs.rmSync(epDir, { recursive: true, force: true });
+    assert(ep1 && ep2 && ep1 !== ep2 && !forged && admPayload.ep, '152. Every restore issues a new token epoch, so tokens from before the restore no longer work');
+
+    const gDisp = await post('/api/errands/' + nErr.data.errand.code + '/dispute', { type: 'OTHER', reason: 'Shop mua sai loại đường' }, { 'x-tracking-token': nErr.data.trackingToken });
+    const gStatus = await req('/api/shops/me/errands/' + nErr.data.errand.id + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) });
+    const gCancel = await post('/api/errands/' + nErr.data.errand.code + '/cancel', { reason: 'Thôi không mua nữa' }, { 'x-tracking-token': nErr.data.trackingToken });
+    assert(gDisp.status === 201 && gStatus.data.code === 'DISPUTE_OPEN' && gCancel.data.code === 'DISPUTE_OPEN', '153. An open dispute freezes every status/payment change of the request (shop status, customer cancel)');
+
+    const xErr = await post('/api/errands', { ...errBase, customerPhone: '0911000087', items: [{ name: 'Muối', quantity: 1 }] });
+    process.env.ERRAND_SHOP_UNVERIFIED_OPEN_MAX = '1';
+    const xQuote = await req('/api/shops/me/errands/' + xErr.data.errand.id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 10000 }], shippingFee: 5000 }) });
+    delete process.env.ERRAND_SHOP_UNVERIFIED_OPEN_MAX;
+    const uOrd = await mkOrder({}, '0911000088', 2);
+    const uCode = uOrd.data.order.orderCode;
+    await complete(uCode);
+    const uEarned = store.loadDb().orders.find((o) => o.orderCode === uCode).pointsEarned;
+    await post('/api/orders/' + uCode + '/dispute', { type: 'DAMAGED', reason: 'Hàng vỡ hết khi nhận' }, { 'x-tracking-token': uOrd.data.trackingToken });
+    const uRow = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === uCode);
+    const uRes = await req('/api/admin/disputes/order/' + uRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: uRow.dispute.id, resolution: 'REFUNDED', refundAmount: uOrd.data.order.totalAmount, note: 'Hoàn toàn bộ' }) });
+    assert(xQuote.data.code === 'ERRAND_SHOP_EXPOSURE' && uEarned > 0 && uRes.data.dispute && uRes.data.dispute.pointsReversed === uEarned, '154. A shop\'s total open exposure to unverified phones is capped; a refund also reverses pending (unverified) points');
+
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
-    const EXPECTED_ASSERTS = 148;
+    const EXPECTED_ASSERTS = 154;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

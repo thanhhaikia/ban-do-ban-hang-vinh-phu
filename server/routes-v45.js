@@ -700,6 +700,16 @@ module.exports = function registerV45Routes(app, deps) {
     const serviceFee = b.serviceFee !== undefined ? money(b.serviceFee, 500000) : e.serviceFee;
     const shippingFee = b.shippingFee !== undefined ? money(b.shippingFee, 500000) : e.shippingFee;
     if (serviceFee === null || shippingFee === null) return res.status(400).json({ error: 'Phí mua hộ / phí giao không hợp lệ.', code: 'ERRAND_QUOTE_INVALID' });
+    if (e.phoneVerified !== true) {
+      // total open exposure of this shop to unverified phones (many numbers, one shop)
+      const exposureMax = Math.min(10000000, Number(process.env.ERRAND_SHOP_UNVERIFIED_OPEN_MAX) || 3000000);
+      const openOthers = (db.errands || [])
+        .filter((x) => x.shopId === e.shopId && x.id !== e.id && x.phoneVerified !== true && ['QUOTED', 'ACCEPTED', 'BUYING', 'DELIVERING'].includes(x.status))
+        .reduce((sum, x) => sum + (Number(totals(x).quotedTotal) || 0), 0);
+      if (openOthers + quotedGoods + serviceFee + shippingFee > exposureMax) {
+        return res.status(400).json({ error: `Tổng giá trị đơn mua hộ đang mở của khách chưa xác minh OTP vượt ${exposureMax.toLocaleString('vi-VN')}đ. Hoàn tất bớt đơn hoặc đề nghị khách xác minh OTP.`, code: 'ERRAND_SHOP_EXPOSURE' });
+      }
+    }
     if (e.phoneVerified !== true && serviceFee + shippingFee > UNVERIFIED_FEES_MAX) {
       return res.status(400).json({ error: `Khách chưa xác minh OTP: tổng phí mua hộ + phí giao tối đa ${UNVERIFIED_FEES_MAX.toLocaleString('vi-VN')}đ.`, code: 'ERRAND_FEES_OVER_LIMIT' });
     }
@@ -767,6 +777,10 @@ module.exports = function registerV45Routes(app, deps) {
     let receiptImage = null;
     let target = e;
     let targetDb = db;
+    // new amounts always come with a new photo: an old receipt image never backs different figures
+    if (!b.receiptImage) {
+      return res.status(400).json({ error: 'Chụp lại ảnh hóa đơn mỗi khi nhập/sửa số tiền thực tế.', code: 'ERRAND_RECEIPT_IMAGE_REQUIRED' });
+    }
     if (b.receiptImage) {
       const img = String(b.receiptImage);
       if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(img) || img.length > 7000000) {

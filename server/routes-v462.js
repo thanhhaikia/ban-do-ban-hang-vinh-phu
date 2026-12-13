@@ -160,27 +160,40 @@ module.exports = function registerV462Routes(app, deps) {
       if (rec.paymentStatus !== 'PAID' && b.paymentVerified !== true) {
         return res.status(400).json({ error: 'Đơn chưa ghi nhận đã thu tiền. Chỉ hoàn tiền khi đã đối chiếu sao kê thấy khách đã trả (tick "đã đối chiếu").', code: 'REFUND_PAYMENT_UNVERIFIED' });
       }
-      refund = Math.round(Number(b.refundAmount));
-      const remaining = kinds[kind].paidTotal(rec) - (Number(rec.refundedAmount) || 0);
-      if (!Number.isFinite(refund) || refund <= 0 || refund > remaining) {
-        return res.status(400).json({ error: `Số tiền hoàn phải từ 1đ đến ${Math.max(0, remaining).toLocaleString('vi-VN')}đ (giá trị đơn trừ phần đã hoàn).`, code: 'REFUND_AMOUNT_INVALID' });
-      }
+      // refunds are capped by the money actually received: the full value when PAID, otherwise
+      // the amount the Admin found on the bank statement (with its transaction reference)
+      const orderValue = kinds[kind].paidTotal(rec);
+      let paymentRef = '';
       if (rec.paymentStatus !== 'PAID') {
-        recordAuditLog(db, { actor: 'admin', action: 'REFUND_PAYMENT_VERIFIED_BY_ADMIN', shopId: rec.shopId, detail: `${kind} #${code} · Admin xác nhận đã đối chiếu sao kê · ${note.slice(0, 120)}` });
+        const received = Math.round(Number(b.receivedAmount));
+        paymentRef = String(b.paymentRef || '').trim().slice(0, 80);
+        if (!Number.isFinite(received) || received <= 0 || received > orderValue || !paymentRef) {
+          return res.status(400).json({ error: `Nhập số tiền thực nhận trên sao kê (1đ đến ${orderValue.toLocaleString('vi-VN')}đ) và mã giao dịch ngân hàng.`, code: 'REFUND_RECEIPT_REQUIRED' });
+        }
+        rec.verifiedReceivedAmount = Math.max(Number(rec.verifiedReceivedAmount) || 0, received);
+        rec.paymentRefs = [...new Set([...(rec.paymentRefs || []), paymentRef])];
+        recordAuditLog(db, { actor: 'admin', action: 'REFUND_PAYMENT_VERIFIED_BY_ADMIN', shopId: rec.shopId, detail: `${kind} #${code} · thực nhận ${received}đ · mã GD ${paymentRef} · ${note.slice(0, 100)}` });
       }
-      refundRow = { id: `rf_${crypto.randomBytes(6).toString('hex')}`, disputeId: rec.dispute.id, amount: refund, paymentVerified: rec.paymentStatus === 'PAID' ? 'PAID' : 'ADMIN_CONFIRMED', note, at: new Date().toISOString() };
+      const receivedTotal = rec.paymentStatus === 'PAID' ? orderValue : Number(rec.verifiedReceivedAmount) || 0;
+      refund = Math.round(Number(b.refundAmount));
+      const remaining = receivedTotal - (Number(rec.refundedAmount) || 0);
+      if (!Number.isFinite(refund) || refund <= 0 || refund > remaining) {
+        return res.status(400).json({ error: `Số tiền hoàn phải từ 1đ đến ${Math.max(0, remaining).toLocaleString('vi-VN')}đ (tiền thực nhận trừ phần đã hoàn).`, code: 'REFUND_AMOUNT_INVALID' });
+      }
+      refundRow = { id: `rf_${crypto.randomBytes(6).toString('hex')}`, disputeId: rec.dispute.id, amount: refund, paymentVerified: rec.paymentStatus === 'PAID' ? 'PAID' : 'ADMIN_CONFIRMED', paymentRef, note, at: new Date().toISOString() };
       rec.refunds = [...(rec.refunds || []), refundRow];
       rec.refundedAmount = (Number(rec.refundedAmount) || 0) + refund;
       // take back the spendable points this order earned, in proportion to the money returned
       if (kind === 'order' && Number(rec.pointsEarned) > 0) {
-        const earn = (db.pointsLedger || []).find((e) => e.eventKey === `EARN:${rec.id}` && e.verified === true);
+        // pending (phone not yet verified) points are reversed as well
+        const earn = (db.pointsLedger || []).find((e) => e.eventKey === `EARN:${rec.id}`);
         const total = kinds[kind].paidTotal(rec);
         const already = (db.pointsLedger || []).filter((e) => e.orderId === rec.id && e.type === 'REFUND_REVERSAL').reduce((s, e) => s - e.points, 0);
         // points the order is still entitled to after all refunds (same rule as earnPointsForOrder)
         const entitled = total > 0 ? Math.floor(((Number(rec.pointsToEarn) || 0) * Math.max(0, total - rec.refundedAmount)) / total) : 0;
         reversed = earn ? Math.max(0, earn.points - entitled - already) : 0;
         if (reversed > 0) {
-          addLedgerEntry(db, { shopId: rec.shopId, customerPhone: earn.customerPhone, orderId: rec.id, orderCode: code, type: 'REFUND_REVERSAL', points: -reversed, verified: true, eventKey: `REFUND:${refundRow.id}` });
+          addLedgerEntry(db, { shopId: rec.shopId, customerPhone: earn.customerPhone, orderId: rec.id, orderCode: code, type: 'REFUND_REVERSAL', points: -reversed, verified: earn.verified === true, eventKey: `REFUND:${refundRow.id}` });
         }
       }
     }
@@ -202,7 +215,7 @@ module.exports = function registerV462Routes(app, deps) {
   });
   app.post('/api/admin/backups', requireAdmin, async (req, res) => {
     try {
-      const r = await ops.backupDb(DB_PATH, ops.backupDir(DB_PATH), Number(process.env.BACKUP_KEEP) || 14);
+      const r = await ops.backupDb(DB_PATH, ops.backupDir(DB_PATH), process.env.BACKUP_KEEP ?? 14);
       const db = loadDb();
       db.meta.lastBackup = { file: r.file, size: r.size, at: new Date().toISOString() };
       delete db.meta.lastBackupError;

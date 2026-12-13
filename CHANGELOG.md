@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.5 — Sửa P0 của C và D ở v4.6.4
+- **Khóa database không còn race**: file khóa được ghi đủ `pid:label` dưới tên tạm rồi `link()` vào chỗ (không ai thấy khóa trống). Khóa của tiến trình chết được dời sang tên khác một cách nguyên tử, nếu hóa ra là khóa sống thì trả lại và từ chối. Máy chủ lấy khóa ngay khi nạp module, trước khi mở database.
+- **Epoch token theo database**: mỗi lần khôi phục tạo epoch ngẫu nhiên mới (`<db>.epoch`), mọi token (shop, Admin) từ trước khi khôi phục mất hiệu lực.
+- **Khôi phục**: bản an toàn `*.pre-restore-*` được chmod 600 và kiểm tra; rollback dùng file tạm + rename + kiểm tra lại. `BACKUP_KEEP` được truyền nguyên giá trị (cả `npm run backup`).
+- **Hoàn tiền theo tiền thực nhận**: đơn chưa ghi nhận thu tiền thì Admin phải nhập số tiền thực nhận trên sao kê và mã giao dịch ngân hàng (`REFUND_RECEIPT_REQUIRED`); trần hoàn = tiền thực nhận trừ phần đã hoàn. Hoàn tiền cũng đảo điểm đang chờ (SĐT chưa xác minh).
+- **Khiếu nại đang mở khóa mọi thay đổi**: trạng thái đơn, xác nhận chuyển khoản, khách nhận/hủy đơn mua hộ, trạng thái/báo giá/hóa đơn mua hộ đều trả `DISPUTE_OPEN`.
+- **Hóa đơn mua hộ**: mỗi lần nhập/sửa số tiền thực tế phải kèm ảnh hóa đơn mới (`ERRAND_RECEIPT_IMAGE_REQUIRED`).
+- **Tài khoản**: shop bị đình chỉ/từ chối không mở được luồng thông báo hay tra đơn bằng token; heartbeat SSE ngắt khi token hết hạn. Production: shop mật khẩu yếu chỉ gửi được `password` + `currentPassword`.
+- **Đi chợ hộ**: trần tổng giá trị đơn đang mở của khách chưa OTP theo từng shop (mặc định 3.000.000đ, `ERRAND_SHOP_UNVERIFIED_OPEN_MAX`, tối đa 10.000.000đ).
+- **AI**: phần giữ trước hết hạn lưu giá, ngày/tháng và ghi sổ `EXPIRED_CHARGED`; quyết toán muộn dùng đúng giá và kỳ.
+- QA: 154/154 (thêm 149–154, cập nhật 96, 136, 145).
+
 ## v4.6.4 — Sửa P0 của C và D ở v4.6.3
 - **Khóa độc quyền database**: máy chủ và lệnh khôi phục cùng tạo `<db>.lock` bằng O_EXCL. Máy chủ thứ hai hoặc khôi phục khi máy chủ đang chạy đều bị từ chối; máy chủ không khởi động được giữa lúc khôi phục. Khóa của tiến trình đã chết tự được dọn.
 - **Khôi phục an toàn hơn**: kiểm tra bản tạm trước khi thay, fsync thư mục, kiểm tra lại sau khi thay, lỗi thì tự quay về bản `*.pre-restore-*`. `BACKUP_KEEP` sai thì không xóa bản nào.

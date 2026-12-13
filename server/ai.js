@@ -394,7 +394,9 @@ function budgetState(db) {
       if (r.day === st.day) st.daySpentNano += r.nano;
       if (r.month === st.month) st.monthSpentNano += r.nano;
       st.expired = st.expired || {};
-      st.expired[id] = { nano: r.nano, at: t };
+      st.expired[id] = { nano: r.nano, at: t, day: r.day, month: r.month, price: r.price };
+      db.aiUsageLedger = Array.isArray(db.aiUsageLedger) ? db.aiUsageLedger : [];
+      db.aiUsageLedger.push({ id: `aiu_${t.toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: new Date(t).toISOString(), kind: 'expired', reservedNano: r.nano, costNano: r.nano, chargedNano: r.day === st.day ? r.nano : 0, status: 'EXPIRED_CHARGED' });
       delete st.reserved[id];
     }
   }
@@ -429,7 +431,9 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   const r = st.reserved[id];
   const max = r ? r.nano : 0;
   delete st.reserved[id];
-  const cost = usage ? costNano(r && r.price ? { ...cfg, ...r.price } : cfg, usage) : charge === 'max' ? max : 0;
+  const exp0 = !r && st.expired ? st.expired[id] : null;
+  const snap = (r && r.price) || (exp0 && exp0.price);
+  const cost = usage ? costNano(snap ? { ...cfg, ...snap } : cfg, usage) : charge === 'max' ? max : 0;
   // charge the day/month the call was reserved in (a call can straddle midnight);
   // no reservation left = it expired and was already charged in full, so do not charge twice
   let charged = 0;
@@ -444,8 +448,8 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
     if (exp && st.expired) delete st.expired[id];
     if (exp && usage && cost > exp.nano) {
       charged = cost - exp.nano;
-      st.daySpentNano += charged;
-      st.monthSpentNano += charged;
+      if (!exp.day || exp.day === st.day) st.daySpentNano += charged;
+      if (!exp.month || exp.month === st.month) st.monthSpentNano += charged;
       status = 'OVER_RESERVE';
       st.halted = { at: new Date().toISOString(), reservedNano: exp.nano, costNano: cost };
     }

@@ -687,10 +687,12 @@
             const row = disputes.find((x) => x.id === id);
             const refundAmount = resolution === 'REFUNDED' ? Number(prompt(`Số tiền đã hoàn cho khách (đ), tối đa ${vnd(row.totalAmount - row.refundedAmount)}:`, '0')) : 0;
             const paymentVerified = resolution === 'REFUNDED' && row.paymentStatus !== 'PAID' ? confirm('Đơn chưa ghi nhận đã thu tiền. Bạn đã đối chiếu sao kê và thấy khách đã trả tiền?') : false;
+            const receivedAmount = paymentVerified ? Number(prompt('Số tiền thực nhận trên sao kê (đ):', String(row.totalAmount))) : undefined;
+            const paymentRef = paymentVerified ? prompt('Mã giao dịch ngân hàng:', '') : undefined;
             const note = prompt('Ghi chú cách xử lý (khách và shop sẽ thấy):', '');
             if (!note) return;
             try {
-              await adminFetch(`/api/admin/disputes/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ resolution, refundAmount, note, paymentVerified, disputeId: row.dispute.id }) });
+              await adminFetch(`/api/admin/disputes/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ resolution, refundAmount, note, paymentVerified, receivedAmount, paymentRef, disputeId: row.dispute.id }) });
               loadDisputes();
             } catch (err) {
               alert(err.message);

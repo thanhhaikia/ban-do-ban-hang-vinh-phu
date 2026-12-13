@@ -88,6 +88,29 @@ app.use(/^\/api\/shops\/me\/errands\/[^/]+\/receipt$/, express.json({ limit: '8m
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
+// while a dispute is OPEN, nothing may change the order's status, payment or evidence until Admin decides
+const DISPUTE_GUARDED = [
+  [/^\/api\/orders\/([^/]+)\/(status|confirm-transfer)$/, 'orders'],
+  [/^\/api\/errands\/([^/]+)\/(accept|cancel)$/, 'errands'],
+  [/^\/api\/shops\/me\/errands\/([^/]+)\/(status|quote|receipt)$/, 'errands']
+];
+app.use((req, res, next) => {
+  if (req.method === 'GET') return next();
+  for (const [re, table] of DISPUTE_GUARDED) {
+    const m = req.path.match(re);
+    if (!m) continue;
+    const key = decodeURIComponent(m[1]);
+    const rec = (loadDb()[table] || []).find((x) => x.id === key || x.orderCode === key || x.code === key);
+    if (rec && rec.dispute && rec.dispute.status === 'OPEN') {
+      return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
+    }
+  }
+  return next();
+});
+
+// take the exclusive database lock before the database is opened at all
+require('./ops').writeServerLock(require('./store').DB_PATH);
+require('./utils/auth').setTokenEpoch(require('./ops').readTokenEpoch(require('./store').DB_PATH));
 // Bootstrap DB on startup
 loadDb();
 
@@ -127,7 +150,8 @@ function requireMemberShop(req, res, next) {
   const reqPath = req.originalUrl.split('?')[0];
   const allowedWhileWeak =
     (req.method === 'GET' && (reqPath === '/api/shops/me' || reqPath === '/api/auth/me')) ||
-    (reqPath === '/api/shops/me' && ['PUT', 'PATCH'].includes(req.method) && req.body && req.body.password);
+    (reqPath === '/api/shops/me' && ['PUT', 'PATCH'].includes(req.method) && req.body && req.body.password &&
+      Object.keys(req.body).every((k) => k === 'password' || k === 'currentPassword'));
   if (!isDevMode() && shop.mustChangePassword && !allowedWhileWeak) {
     return res.status(403).json({ error: `Mật khẩu hiện tại quá ngắn. Vui lòng đổi mật khẩu (tối thiểu ${SHOP_PASSWORD_MIN} ký tự) trong Hồ sơ cửa hàng trước khi tiếp tục.`, code: 'PASSWORD_CHANGE_REQUIRED' });
   }
@@ -320,7 +344,8 @@ function unregisterSseClient(channelKey, res) {
 // a shop token may be used only with the current tokenVersion and (production) after a legacy short password was replaced
 function shopTokenUsable(shop, payload) {
   if (!shop || (Number(payload && payload.tv) || 0) !== (Number(shop.tokenVersion) || 0)) return false;
-  return !(!isDevMode() && shop.mustChangePassword);
+  if (shop.active === false || ['suspended', 'rejected'].includes(shop.verificationStatus)) return false;
+  return !(!isDevMode() && (shop.mustChangePassword || shop.isDemo));
 }
 
 function closeShopStreams(shopId) {
@@ -2373,6 +2398,7 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
   const db = loadDb();
   let channelKey = null;
   let sseTv = null;
+  let sseExp = null;
   let recipientType = null;
   let recipientId = null;
 
@@ -2382,8 +2408,9 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
     const payload = verifyToken(token, getAuthSecret());
     if (payload && payload.shopId && payload.shopId !== '__ADMIN__') {
       const shop = db.shops.find((s) => s.id === payload.shopId && s.active !== false);
-      const tvOk = shopTokenUsable(shop, payload.payload);
+      const tvOk = shopTokenUsable(shop, payload.payload) && !['suspended', 'rejected'].includes(shop.verificationStatus);
       if (shop && tvOk && !(!isDevMode() && shop.isDemo)) {
+        sseExp = Number(payload.payload.exp) || null;
         channelKey = `SHOP:${shop.id}`;
         sseTv = Number(payload.payload.tv) || 0;
         recipientType = 'SHOP';
@@ -2428,6 +2455,11 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
   const heartbeat = setInterval(() => {
     try {
       // re-check the shop on every heartbeat: suspended or password changed -> close the stream
+      if (sseExp && Date.now() > sseExp) {
+        clearInterval(heartbeat);
+        unregisterSseClient(channelKey, res);
+        return res.end();
+      }
       if (sseTv !== null) {
         const s = loadDb().shops.find((x) => `SHOP:${x.id}` === channelKey);
         if (!s || s.active === false || ['suspended', 'rejected'].includes(s.verificationStatus) || !shopTokenUsable(s, { tv: sseTv })) {
@@ -2711,7 +2743,6 @@ function startServer(port = PORT) {
     }
   }
   try {
-    require('./ops').writeServerLock(require('./store').DB_PATH);
     runMigrations();
   } catch (err) {
     return Promise.reject(err);
@@ -2737,7 +2768,7 @@ function scheduleBackups() {
   const { DB_PATH } = require('./store');
   const run = () =>
     ops
-      .backupDb(DB_PATH, ops.backupDir(DB_PATH), Number(process.env.BACKUP_KEEP) || 14)
+      .backupDb(DB_PATH, ops.backupDir(DB_PATH), process.env.BACKUP_KEEP ?? 14)
       .then((r) => {
         console.log(`[backup] ${r.file} (${r.size} bytes)`);
         const db = loadDb();

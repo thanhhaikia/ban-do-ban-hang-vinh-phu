@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 'use strict';
 
 /**
@@ -49,31 +50,78 @@ function lockHolder(dbPath) {
     return err && err.code === 'EPERM' ? { pid: -1, label: 'unknown' } : null;
   }
 }
+// the lock file is written completely under a temp name and then hard-linked into place:
+// link() fails if the lock exists, so nobody can ever see a half-written (pid-less) lock
 function acquireLock(dbPath, label) {
   const p = lockPath(dbPath);
   const tag = `${process.pid}:${label}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = fs.openSync(p, 'wx', 0o600);
-      fs.writeSync(fd, tag);
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      return () => {
+  const tmp = `${p}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  fs.writeSync(fd, tag);
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        fs.linkSync(tmp, p);
+        return () => {
+          try {
+            if (fs.readFileSync(p, 'utf8') === tag) fs.rmSync(p, { force: true });
+          } catch (_) {
+            /* already gone */
+          }
+        };
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err;
+        const h = lockHolder(dbPath);
+        if (h) throw new Error(`SERVER_RUNNING: database đang được dùng bởi pid ${h.pid} (${h.label})`);
+        // stale lock: move it aside atomically, and put it back if it turned out to be someone else's fresh lock
+        const aside = `${p}.stale-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
         try {
-          if (fs.readFileSync(p, 'utf8') === tag) fs.rmSync(p, { force: true });
+          fs.renameSync(p, aside);
         } catch (_) {
-          /* already gone */
+          continue;
         }
-      };
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      const h = lockHolder(dbPath);
-      if (h) throw new Error(`SERVER_RUNNING: database đang được dùng bởi pid ${h.pid} (${h.label})`);
-      fs.rmSync(p, { force: true }); // stale lock of a dead process
+        const pid = Number(String(fs.readFileSync(aside, 'utf8')).split(':')[0]);
+        let alive = false;
+        try {
+          if (pid) process.kill(pid, 0), (alive = true);
+        } catch (e) {
+          alive = e.code === 'EPERM';
+        }
+        if (alive) {
+          try {
+            fs.linkSync(aside, p);
+          } catch (_) {
+            /* another lock already in place */
+          }
+          fs.rmSync(aside, { force: true });
+          throw new Error(`SERVER_RUNNING: database đang được dùng bởi pid ${pid}`);
+        }
+        fs.rmSync(aside, { force: true });
+      }
     }
+    throw new Error('LOCK_FAILED');
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
-  throw new Error('LOCK_FAILED');
 }
+function readTokenEpoch(dbPath) {
+  const p = `${dbPath}.epoch`;
+  try {
+    const v = fs.readFileSync(p, 'utf8').trim();
+    if (v) return v;
+  } catch (_) {
+    /* first start */
+  }
+  return newTokenEpoch(dbPath);
+}
+function newTokenEpoch(dbPath) {
+  const v = crypto.randomBytes(12).toString('hex');
+  fs.writeFileSync(`${dbPath}.epoch`, v, { mode: 0o600 });
+  return v;
+}
+
 function writeServerLock(dbPath) {
   const release = acquireLock(dbPath, 'server');
   process.once('exit', release);
@@ -143,6 +191,8 @@ async function restoreDb(file, dbPath) {
       } finally {
         cur.close();
       }
+      fs.chmodSync(safety, 0o600);
+      verifyBackup(safety);
     }
     const tmp = `${dbPath}.restore-tmp`;
     fs.rmSync(tmp, { force: true });
@@ -155,9 +205,22 @@ async function restoreDb(file, dbPath) {
     fs.renameSync(tmp, dbPath);
     fsyncDir(path.dirname(dbPath));
     try {
-      return { ...verifyBackup(dbPath), safety };
+      const out = { ...verifyBackup(dbPath), safety };
+      newTokenEpoch(dbPath);
+      return out;
     } catch (err) {
-      if (safety) fs.copyFileSync(safety, dbPath);
+      if (safety) {
+        const back = `${dbPath}.rollback-tmp`;
+        fs.rmSync(back, { force: true });
+        fs.copyFileSync(safety, back, fs.constants.COPYFILE_EXCL);
+        const bfd = fs.openSync(back, 'r+');
+        fs.fsyncSync(bfd);
+        fs.closeSync(bfd);
+        for (const ext of ['-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
+        fs.renameSync(back, dbPath);
+        fsyncDir(path.dirname(dbPath));
+        verifyBackup(dbPath);
+      }
       throw new Error(`RESTORE_ROLLED_BACK: ${err.message}`);
     }
   } finally {
@@ -167,4 +230,4 @@ async function restoreDb(file, dbPath) {
 
 const backupDir = (dbPath) => process.env.BACKUP_DIR || path.join(path.dirname(dbPath), 'backups');
 
-module.exports = { parseTrustProxy, verifyBackup, listBackups, backupDb, restoreDb, backupDir, writeServerLock, serverRunning, lockPath, REQUIRED_TABLES };
+module.exports = { readTokenEpoch, acquireLock, parseTrustProxy, verifyBackup, listBackups, backupDb, restoreDb, backupDir, writeServerLock, serverRunning, lockPath, REQUIRED_TABLES };

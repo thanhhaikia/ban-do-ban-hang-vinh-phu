@@ -28,11 +28,18 @@ function verifyPassword(password, storedHash) {
   }
 }
 
+// a random epoch per database copy: a restore issues a new epoch, so tokens from before the restore stop working
+let tokenEpoch = '';
+function setTokenEpoch(e) {
+  tokenEpoch = String(e || '');
+}
+
 // tv = the shop's tokenVersion: bumping it (password change) revokes every older token
 function createToken(shopId, secret, tv = 0, ttlMs = TOKEN_TTL_MS) {
   const payloadObj = {
     sub: shopId,
     tv: Number(tv) || 0,
+    ep: tokenEpoch,
     iat: Date.now(),
     exp: Date.now() + ttlMs,
     jti: crypto.randomBytes(8).toString('hex')
@@ -66,6 +73,7 @@ function verifyToken(token, secret) {
     const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
     if (!payload || !payload.sub) return null;
     if (payload.exp && Date.now() > payload.exp) return null;
+    if ((payload.ep || '') !== tokenEpoch) return null;
 
     return { shopId: payload.sub, payload };
   } catch (_) {
@@ -92,6 +100,7 @@ function normalizePhone(phone) {
 module.exports = {
   hashPassword,
   verifyPassword,
+  setTokenEpoch,
   createToken,
   verifyToken,
   extractBearerToken,
