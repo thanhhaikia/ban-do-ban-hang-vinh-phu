@@ -738,24 +738,35 @@
             const note = prompt('Lý do hoàn tiền (khách và shop sẽ thấy):', refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : '');
             if (!note) return;
             // one key per refund intent, kept until the server gives a definite answer: a retry after a lost response cannot refund twice
-            const intent = `${kind}|${id}|${refundType}|${amount.trim()}|${note}`;
-            const pending = JSON.parse(sessionStorage.getItem('refundIntents') || '{}');
+            // same normalisation as the server: "030000" = "30000", spaces in the note collapsed
+            const amt = String(Number.parseInt(amount.trim(), 10));
+            const cleanNote = note.trim().replace(/\s+/g, ' ');
+            const intent = `${kind}|${id}|${refundType}|${amt}|${cleanNote}`;
+            const pending = JSON.parse(localStorage.getItem('refundIntents') || '{}');
             const idempotencyKey = pending[intent] || `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
             pending[intent] = idempotencyKey;
-            sessionStorage.setItem('refundIntents', JSON.stringify(pending));
+            localStorage.setItem('refundIntents', JSON.stringify(pending));
             const settle = () => {
-              const p = JSON.parse(sessionStorage.getItem('refundIntents') || '{}');
+              const p = JSON.parse(localStorage.getItem('refundIntents') || '{}');
               delete p[intent];
-              sessionStorage.setItem('refundIntents', JSON.stringify(p));
+              localStorage.setItem('refundIntents', JSON.stringify(p));
             };
             box.querySelectorAll('[data-rfx]').forEach((x) => (x.disabled = true));
+            const send = (confirmDuplicate) => adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/refund`, { method: 'POST', body: JSON.stringify({ amount: amt, refundType, note: cleanNote, idempotencyKey, confirmDuplicate }) });
             try {
-              const out = await adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/refund`, { method: 'POST', body: JSON.stringify({ amount: amount.trim(), refundType, note, idempotencyKey }) });
+              let out;
+              try {
+                out = await send(false);
+              } catch (err) {
+                if (err.code !== 'REFUND_DUPLICATE_SUSPECT' || !confirm(err.message + '\n\nVẫn hoàn thêm lần nữa?')) throw err;
+                out = await send(true);
+              }
               settle();
               alert(out.idempotent ? 'Lần hoàn này đã được ghi trước đó (không ghi thêm).' : `Đã ghi hoàn ${vnd(out.refund.amount)}.`);
             } catch (err) {
-              // a server answer (4xx) is definite; a network failure keeps the key so the retry is recognised
-              const definite = err.status >= 400 && err.status < 500;
+              // only a validation answer (nothing was written) ends the intent; session expiry, conflicts, rate limits,
+              // server errors and network failures keep the key so the retry is recognised as the same refund
+              const definite = [400, 404, 422].includes(err.status) || err.code === 'REFUND_DUPLICATE_SUSPECT';
               if (definite) settle();
               alert(definite ? err.message : 'Mất kết nối: chưa rõ đã ghi hay chưa. Tải lại danh sách rồi bấm lại đúng số tiền và lý do, hệ thống sẽ không ghi trùng.');
             }

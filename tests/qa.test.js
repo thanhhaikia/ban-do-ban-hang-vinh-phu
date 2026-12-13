@@ -17,6 +17,7 @@ process.env.ADMIN_PASS = 'admin123';
 process.env.OTP_IP_HOURLY = '500';
 process.env.ERRAND_IP_HOURLY = '200';
 process.env.CHAT_IP_HOURLY = '200';
+process.env.ORDER_IP_LIMIT = '200';
 
 const { startServer } = require('../server/index');
 const ai = require('../server/ai');
@@ -2062,12 +2063,52 @@ function assert(cond, msg) {
           fpMismatch.status === 409 && fpMismatch.data.code === 'IDEMPOTENCY_KEY_MISMATCH',
         '169. Admin refund while the receipt photo is processed: receipt rejected (ORDER_REFUNDED); VietQR re-priced to the amount still due after a partial transfer; same idempotency key with a different refund is rejected (409)'
       );
+      // 170: refund intent lifecycle: normalised replay, replay answered before the dispute check, duplicate guard across keys, legacy rows, QR ignores unverified money, test hook gated
+      const o8 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000090', 1);
+      const id8 = o8.data.order.id;
+      const t8 = o8.data.order.totalAmount;
+      await post('/api/admin/payments/order/' + id8 + '/bank-receipts', { amount: t8, paymentRef: 'FT170A' }, admH);
+      await post('/api/admin/payments/order/' + id8 + '/bank-receipts', { amount: 40000, paymentRef: 'FT170B' }, admH);
+      const u8 = '/api/admin/payments/order/' + id8 + '/refund';
+      const k8a = { refundType: 'OVERPAY', idempotencyKey: 'test170-aaaa' };
+      const k8b = { refundType: 'OVERPAY', idempotencyKey: 'test170-bbbb' };
+      const f1 = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa', ...k8a }, admH);
+      const f1norm = await post(u8, { amount: '010000', note: '  Hoàn   tiền thừa ', ...k8a }, admH);
+      const twinB = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa lần 2', ...k8b }, admH);
+      const twinOk = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa lần 2', confirmDuplicate: true, ...k8b }, admH);
+      await post('/api/orders/' + o8.data.order.orderCode + '/dispute', { type: 'PAYMENT', reason: 'Chưa nhận đủ tiền hoàn' }, { 'x-tracking-token': o8.data.trackingToken });
+      const replayInDispute = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa lần 2', ...k8b }, admH);
+      const newInDispute = await post(u8, { amount: 5000, note: 'Hoàn tiền thừa lần 3', refundType: 'OVERPAY', idempotencyKey: 'test170-cccc' }, admH);
+      const ldb = store.loadDb();
+      delete ldb.orders.find((x) => x.id === id8).refunds.find((r) => r.idempotencyKey === 'test170-aaaa').idempotencyFingerprint;
+      store.saveDb(ldb);
+      const legacyReplay = await post(u8, { amount: 10000, note: 'Hoàn tiền thừa', ...k8a }, admH);
+      const o9 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000089', 1);
+      const ddb = store.loadDb();
+      ddb.orders.find((x) => x.id === o9.data.order.id).bankReceipts = [{ ref: 'FT170DECL', amount: 10000, status: 'DECLARED', by: 'shop' }];
+      store.saveDb(ddb);
+      const qr9 = pick((await req('/api/orders/' + o9.data.order.orderCode, { headers: { 'x-tracking-token': o9.data.trackingToken } })).data);
+      let hookGated = false;
+      process.env.NODE_ENV = 'production';
+      try {
+        require('../server/routes-v45').setReceiptHook(() => {});
+      } catch (_) {
+        hookGated = true;
+      }
+      process.env.NODE_ENV = 'test';
+      assert(
+        f1.status === 201 && f1norm.status === 200 && f1norm.data.idempotent === true && f1norm.data.refundedAmount === 10000 &&
+          twinB.status === 409 && twinB.data.code === 'REFUND_DUPLICATE_SUSPECT' && twinOk.status === 201 && twinOk.data.refundedAmount === 20000 &&
+          replayInDispute.status === 200 && replayInDispute.data.idempotent === true && replayInDispute.data.refundedAmount === 20000 && newInDispute.data.code === 'DISPUTE_OPEN' &&
+          legacyReplay.status === 409 && legacyReplay.data.code === 'IDEMPOTENCY_KEY_MISMATCH' && qr9 && qr9.amount === o9.data.order.totalAmount && hookGated,
+        '170. Refund replays are normalised (amount / spaces) and answered with the original result before any new check (even with a dispute opened since); the same amount under another key needs confirmDuplicate; legacy rows without a fingerprint never replay; the QR ignores unverified (DECLARED) money; the race hook only works under NODE_ENV=test'
+      );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 169;
+    const EXPECTED_ASSERTS = 170;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

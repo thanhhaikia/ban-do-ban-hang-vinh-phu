@@ -32,7 +32,12 @@ let persisted = null;
 function open(dbPath) {
   if (conn && connPath === dbPath) return conn;
   if (conn) close();
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+  // the data directory holds customer data: owner-only, unless it is a shared world-writable dir like /tmp
+  try {
+    const st = fs.statSync(path.dirname(dbPath));
+    if (!(st.mode & 0o002) && (st.mode & 0o077)) fs.chmodSync(path.dirname(dbPath), 0o700);
+  } catch (_) {}
   conn = new Database(dbPath);
   connPath = dbPath;
   conn.pragma('journal_mode = WAL');

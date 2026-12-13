@@ -2459,7 +2459,8 @@
 
   function buildVietQrBoxHtml(order, contextPrefix) {
     const qr = order.vietqr || {};
-    const qrUrl = qr.qrImageUrl || qr.imageUrl;
+    const rawUrl = qr.qrImageUrl || qr.imageUrl || '';
+    const qrUrl = /^https:\/\//.test(rawUrl) ? rawUrl : '';
     const isPaid = order.paymentStatus === 'PAID';
     const isMarked = order.paymentStatus === 'CUSTOMER_MARKED_PAID';
 
@@ -2468,7 +2469,9 @@
       if (isPaid) return `<div class="alert alert-success">✓ Cửa hàng đã xác nhận nhận đủ thanh toán!</div>`;
       if (order.paymentStatus === 'REFUNDED') return `<div class="alert alert-success">Đơn đã được hoàn tiền.</div>`;
       if (order.status === 'CANCELLED') return `<div class="alert alert-error">Đơn đã hủy: không chuyển khoản cho đơn này.</div>`;
+      if (isMarked) return `<div class="alert alert-success">✓ Bạn đã báo chuyển khoản. Cửa hàng đang đối soát, không cần chuyển lại.</div>`;
       if (order.vietqrUnlocked) return `<div class="alert alert-success">Cửa hàng đã ghi nhận đủ tiền chuyển khoản, đang chờ xác nhận.</div>`;
+      return `<div class="alert">🔒 Mã VietQR chưa mở: cửa hàng sẽ mở khi đơn sẵn sàng thanh toán.</div>`;
     }
     if (!qrUrl) {
       return `<div class="alert alert-error">Cửa hàng chưa cấu hình số tài khoản ngân hàng tạo mã QR. Vui lòng liên hệ SĐT ${esc(order.shop?.phone || '')}.</div>`;
@@ -2478,7 +2481,7 @@
     const card = `
       <div class="vietqr-card">
         <div class="vietqr-header-badge">⚡ MÃ THANH TOÁN ĐỘNG VIETQR (NAPAS 247)</div>
-        ${partial ? `<div class="alert alert-error" style="margin:6px 0;">Cửa hàng đã nhận một phần. Chỉ chuyển số còn thiếu: <strong>${formatVnd(qr.amount)}</strong>.</div>` : ''}
+        ${partial ? `<div class="alert alert-error" style="margin:6px 0;">Đã nhận: <strong>${formatVnd(Number(order.totalAmount) - Number(qr.amount))}</strong> · Còn thiếu: <strong>${formatVnd(qr.amount)}</strong>. Chỉ chuyển số còn thiếu.</div>` : ''}
         <div style="font-size:12.5px;color:#1e3a8a;">Mở ứng dụng Ngân hàng bất kỳ để quét — Tự động điền đúng số tiền & nội dung mã đơn</div>
 
         <div class="vietqr-img-frame">
@@ -2531,9 +2534,7 @@
       </div>
     `;
     // after the customer reported the transfer, fold the QR away so it is not paid twice
-    return isMarked
-      ? `<div class="alert alert-success">✓ Bạn đã báo chuyển khoản. Cửa hàng đang đối soát, không cần chuyển lại.</div><details><summary>Xem lại mã QR</summary>${card}</details>`
-      : card;
+    return isMarked ? `<div class="alert alert-success">✓ Bạn đã báo chuyển khoản. Cửa hàng đang đối soát, không cần chuyển lại.</div>` : card;
   }
 
   function renderOrderSuccessScreen(order) {

@@ -785,6 +785,7 @@ module.exports = function registerV45Routes(app, deps) {
     if (parsed.some((a) => a === null)) return res.status(400).json({ error: 'Số tiền thực tế không hợp lệ.', code: 'ERRAND_RECEIPT_INVALID' });
     const actualGoods = parsed.reduce((s, a) => s + a, 0);
     const versionBefore = e.quoteVersion;
+    const refundedBefore = Number(e.refundedAmount) || 0;
     const tvBefore = Number(req.shop.tokenVersion) || 0;
     if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
     const accepted = e.acceptedQuote || totals(e);
@@ -840,7 +841,7 @@ module.exports = function registerV45Routes(app, deps) {
       // re-read it from the current database and compare with the version captured before the await
       targetDb = loadDb();
       target = (targetDb.errands || []).find((x) => x.id === e.id && x.shopId === req.shop.id);
-      if (!target || target.status !== 'BUYING' || target.quoteVersion !== versionBefore) {
+      if (!target || target.status !== 'BUYING' || target.quoteVersion !== versionBefore || (Number(target.refundedAmount) || 0) !== refundedBefore) {
         return res.status(409).json({ error: 'Đơn đã thay đổi, vui lòng tải lại.', code: 'ERRAND_CHANGED' });
       }
       // the shop may have been suspended by Admin while the photo was processed
@@ -954,6 +955,7 @@ module.exports = function registerV45Routes(app, deps) {
 module.exports.reencodeReceipt = reencodeReceipt;
 // tests only: runs while the receipt image is being processed, to reproduce races deterministically
 module.exports.setReceiptHook = (fn) => {
+  if (process.env.NODE_ENV !== 'test') throw new Error('setReceiptHook is for tests only');
   receiptHook = fn || null;
 };
 module.exports.totals = totals;

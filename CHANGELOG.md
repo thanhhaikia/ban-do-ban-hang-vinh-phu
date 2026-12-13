@@ -2,6 +2,26 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.15 — Vòng đời ý định hoàn tiền, QR chỉ trừ tiền đã xác minh (P0 của D, P1 của C/D ở v4.6.14)
+- **Gửi lại yêu cầu hoàn tiền** (cùng `idempotencyKey`): xử lý trước mọi kiểm tra mới (kể cả khi khách vừa mở khiếu nại) và trả đúng kết quả lúc ghi lần đầu.
+  - Dấu nội dung được chuẩn hóa: số tiền theo giá trị số (`030000` = `30000`), lý do gộp khoảng trắng.
+  - Dòng hoàn cũ chưa có dấu nội dung thì không được gửi lại (409).
+- **Chống hoàn trùng khi đổi tab, đổi máy hoặc mất mã**: trong 30 phút, hoàn cùng số tiền trên cùng đơn bằng mã khác → 409 `REFUND_DUPLICATE_SUSPECT`. Admin phải xác nhận (`confirmDuplicate`) mới hoàn thêm được.
+- **/admin**:
+  - Mỗi ý định hoàn tiền lưu trong `localStorage`, chuẩn hóa giống máy chủ.
+  - Chỉ xóa mã khi máy chủ báo lỗi kiểm tra dữ liệu (400/404/422) hoặc hoàn thành công.
+  - Hết phiên (401/403), 409, 429, lỗi 5xx và mất mạng đều giữ mã.
+  - Gặp nghi trùng thì hỏi Admin xác nhận.
+- **QR**: số còn thiếu = tổng − tiền hàng đã hoàn − (tiền Admin đã xác minh − tiền đã hoàn). Giao dịch shop khai chưa xác minh không được trừ. QR luôn dựng lại theo tổng hiện tại.
+- **Trang khách**:
+  - Đơn chuyển khoản chưa mở QR hiện "🔒 chưa mở", không còn báo shop chưa cấu hình ngân hàng.
+  - Khách đã báo chuyển khoản thì ẩn hẳn QR.
+  - Trả một phần thì hiện cả số đã nhận và số còn thiếu.
+  - Chỉ nhận link QR `https`.
+- **Đi chợ hộ**: sau khi xử lý ảnh hóa đơn, nếu đơn đã được hoàn một phần thì báo 409 `ERRAND_CHANGED`. Hook giả lập race chỉ chạy khi `NODE_ENV=test`.
+- **Dữ liệu**: thư mục database được tạo/ép quyền 0700 (bỏ qua thư mục dùng chung như /tmp).
+- QA: 170/170.
+
 ## v4.6.14 — Hoàn tiền chống ghi trùng khi mất mạng, QR theo số tiền còn thiếu (P1 của C và D ở v4.6.13)
 - **Hoàn tiền ngoài khiếu nại**: lưu dấu nội dung (số tiền, loại, lý do) theo `idempotencyKey`. Cùng mã mà khác nội dung → 409 `IDEMPOTENCY_KEY_MISMATCH`. Trang /admin giữ nguyên mã cho mỗi lần hoàn tới khi máy chủ trả lời chắc chắn; mất mạng thì bấm lại vẫn dùng mã cũ, không ghi trùng.
 - **VietQR**: QR và số tiền tính theo phần khách còn thiếu, sau khi trừ các giao dịch shop đã khai và Admin đã đối soát. Hết nợ thì ẩn QR.
