@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.7 — Sửa 2 P0 còn lại của C và một số P1 của D ở v4.6.6
+- **Ảnh hóa đơn chạy song song**: kiểm tra lại SHA-256 trên dữ liệu mới nhất ngay trước khi lưu. Hai lần tải cùng một ảnh đồng thời thì chỉ một lần được nhận (test 160).
+- **Đối soát chuyển khoản**: tiền đi qua ngân hàng (VietQR, chuyển khoản khi nhận) dù đã ghi `PAID` vẫn phải nhập số tiền thực nhận trên sao kê và mã giao dịch trước khi hoàn. Chỉ tiền mặt COD mới tính đủ theo tổng đơn (test 161). Trang Admin hỏi đối soát theo cờ `needsReconciliation`.
+- **Mã giao dịch**: chuẩn hóa NFKC, bỏ mọi khoảng trắng/ký tự vô hình, viết hoa; dài quá 80 ký tự bị từ chối.
+- **Khiếu nại**: bỏ middleware chạy trước xác thực (lộ trạng thái khiếu nại); chỉ còn kiểm tra trong handler sau xác thực.
+- **Báo giá**: báo giá hết hạn không còn tính vào giới hạn 2 yêu cầu đang mở của khách; báo giá thiếu thời gian hoặc thời gian ở tương lai coi như hết hạn.
+- **Dữ liệu trả cho khách**: không trả `receiptHashes`, `paymentRefs`, `verifiedReceivedAmount`.
+- **Shop bị khóa**: `/api/shops/me` chỉ trả id, tên, trạng thái, lý do.
+- **AI**: sổ quyết toán riêng (`settled`, giữ 35 ngày), không phụ thuộc giới hạn 5.000 dòng ledger; bộ đếm chi phí hỏng/NaN thì coi như hết ngân sách.
+- **Epoch**: file tạm tên ngẫu nhiên, tạo bằng O_EXCL.
+- QA: 161/161.
+
 ## v4.6.6 — Sửa P0 của C và D ở v4.6.5
 - **Khóa database bằng khóa của hệ điều hành**: máy chủ và lệnh khôi phục giữ khóa file độc quyền của OS (SQLite `BEGIN EXCLUSIVE` trên `<db>.lock.sqlite`) suốt thời gian chạy. Tiến trình chết thì OS tự nhả khóa, không còn bước dọn khóa cũ nên hết race. Từ chối symlink/file lạ ở chỗ khóa. Kết nối giữ khóa được giữ tham chiếu để không bị thu gom bộ nhớ làm rơi khóa (lỗi này do test mới phát hiện). Test 6 tiến trình tranh khóa cùng lúc: đúng 1 tiến trình thắng.
 - **Khóa khiếu nại nằm trong từng handler**: đổi trạng thái đơn, xác nhận chuyển khoản, khách nhận/hủy đơn mua hộ, mọi thao tác của shop trên đơn mua hộ đều kiểm `DISPUTE_OPEN` sau khi tìm đúng bản ghi. Middleware chỉ là lớp phụ, đã không phân biệt hoa/thường và chấp nhận dấu `/` cuối.

@@ -25,6 +25,10 @@ module.exports = function registerV462Routes(app, deps) {
   const { requireAdmin, createRateLimiter, recordAuditLog, createNotification, broadcastNotification, findOrderByCodeOrId } = deps;
   const limiter = createRateLimiter(Number(process.env.DISPUTE_IP_LIMIT) || 60, 15 * 60 * 1000);
 
+  // money that went through a bank must be matched against the statement before it can be refunded;
+  // only cash collected by the shop itself counts as received in full once marked PAID
+  const isCash = (rec) => rec.paymentMethod === 'CASH_COD';
+  const needsRecon = (rec) => rec.paymentStatus !== 'PAID' || (!isCash(rec) && !(Number(rec.verifiedReceivedAmount) > 0));
   const kinds = {
     order: {
       find: (db, code) => findOrderByCodeOrId(db, code),
@@ -127,6 +131,7 @@ module.exports = function registerV462Routes(app, deps) {
           totalAmount: kinds[kind].paidTotal(r),
           paymentMethod: r.paymentMethod,
           paymentStatus: r.paymentStatus,
+          needsReconciliation: needsRecon(r),
           refundedAmount: r.refundedAmount || 0,
           previousDisputes: (r.disputeHistory || []).length,
           customerConfirmedAt: r.customerConfirmedAt || null,
@@ -166,17 +171,18 @@ module.exports = function registerV462Routes(app, deps) {
       const orderValue = kinds[kind].paidTotal(rec);
       let paymentRef = '';
       let received = 0;
-      if (rec.paymentStatus !== 'PAID') {
+      if (needsRecon(rec)) {
         received = Math.round(Number(b.receivedAmount));
-        paymentRef = String(b.paymentRef || '').trim().toUpperCase().slice(0, 80);
-        if (!Number.isFinite(received) || received <= 0 || received > orderValue || !paymentRef) {
+        // canonical form: NFKC, no whitespace / zero-width characters, upper case
+        paymentRef = String(b.paymentRef || '').normalize('NFKC').replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, '').toUpperCase();
+        if (!Number.isFinite(received) || received <= 0 || received > orderValue || !paymentRef || paymentRef.length > 80) {
           return res.status(400).json({ error: `Nhập số tiền thực nhận trên sao kê (1đ đến ${orderValue.toLocaleString('vi-VN')}đ) và mã giao dịch ngân hàng.`, code: 'REFUND_RECEIPT_REQUIRED' });
         }
         // one bank transaction can only prove the payment of one order/request
         const usedElsewhere = [...(db.orders || []), ...(db.errands || [])].some((x) => x !== rec && (x.paymentRefs || []).includes(paymentRef));
         if (usedElsewhere) return res.status(409).json({ error: 'Mã giao dịch này đã được dùng để đối chiếu cho đơn khác.', code: 'PAYMENT_REF_USED' });
       }
-      const receivedTotal = rec.paymentStatus === 'PAID' ? orderValue : Math.max(Number(rec.verifiedReceivedAmount) || 0, received);
+      const receivedTotal = rec.paymentStatus === 'PAID' && isCash(rec) ? orderValue : Math.max(Number(rec.verifiedReceivedAmount) || 0, received);
       refund = Math.round(Number(b.refundAmount));
       const remaining = receivedTotal - (Number(rec.refundedAmount) || 0);
       if (!Number.isFinite(refund) || refund <= 0 || refund > remaining) {

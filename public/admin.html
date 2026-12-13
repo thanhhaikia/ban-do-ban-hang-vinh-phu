@@ -686,7 +686,7 @@
             const [kind, id, resolution] = b.dataset.dsp.split('|');
             const row = disputes.find((x) => x.id === id);
             const refundAmount = resolution === 'REFUNDED' ? Number(prompt(`Số tiền đã hoàn cho khách (đ), tối đa ${vnd(row.totalAmount - row.refundedAmount)}:`, '0')) : 0;
-            const paymentVerified = resolution === 'REFUNDED' && row.paymentStatus !== 'PAID' ? confirm('Đơn chưa ghi nhận đã thu tiền. Bạn đã đối chiếu sao kê và thấy khách đã trả tiền?') : false;
+            const paymentVerified = resolution === 'REFUNDED' && row.needsReconciliation ? confirm('Tiền chuyển khoản/chưa ghi nhận thu tiền: phải đối chiếu sao kê. Bạn đã thấy khoản tiền này trên sao kê?') : false;
             const receivedAmount = paymentVerified ? Number(prompt('Số tiền thực nhận trên sao kê (đ):', String(row.totalAmount))) : undefined;
             const paymentRef = paymentVerified ? prompt('Mã giao dịch ngân hàng:', '') : undefined;
             const note = prompt('Ghi chú cách xử lý (khách và shop sẽ thấy):', '');

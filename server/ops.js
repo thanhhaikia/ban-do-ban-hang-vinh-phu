@@ -113,8 +113,8 @@ function newTokenEpoch(dbPath) {
   const v = crypto.randomBytes(12).toString('hex');
   const p = `${dbPath}.epoch`;
   refuseOddFile(p);
-  const tmp = `${p}.${process.pid}.tmp`;
-  const fd = fs.openSync(tmp, 'w', 0o600);
+  const tmp = `${p}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
   fs.writeSync(fd, v);
   fs.fsyncSync(fd);
   fs.closeSync(fd);

@@ -88,32 +88,7 @@ app.use(/^\/api\/shops\/me\/errands\/[^/]+\/receipt$/, express.json({ limit: '8m
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// while a dispute is OPEN, nothing may change the order's status, payment or evidence until Admin decides
-// (second layer: every handler also checks after looking up the record)
-const DISPUTE_GUARDED = [
-  [/^\/api\/orders\/([^/]+)\/(status|confirm-transfer)\/?$/i, 'orders'],
-  [/^\/api\/errands\/([^/]+)\/(accept|cancel)\/?$/i, 'errands'],
-  [/^\/api\/shops\/me\/errands\/([^/]+)\/(status|quote|receipt)\/?$/i, 'errands']
-];
-app.use((req, res, next) => {
-  if (req.method === 'GET') return next();
-  for (const [re, table] of DISPUTE_GUARDED) {
-    const m = req.path.match(re);
-    if (!m) continue;
-    let key = m[1];
-    try {
-      key = decodeURIComponent(key);
-    } catch (_) {
-      /* the handler will reject it */
-    }
-    key = key.trim().toUpperCase();
-    const rec = (loadDb()[table] || []).find((x) => [x.id, x.orderCode, x.code].some((v) => v && String(v).toUpperCase() === key));
-    if (rec && rec.dispute && rec.dispute.status === 'OPEN') {
-      return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
-    }
-  }
-  return next();
-});
+// open-dispute freezes are enforced inside each handler, after authentication and record lookup
 
 // take the exclusive database lock before the database is opened at all
 require('./ops').writeServerLock(require('./store').DB_PATH);
@@ -557,7 +532,7 @@ function computeOrderFingerprint({
 }
 
 function sanitizeOrderForTracking(order) {
-  const { trackingToken, idempotencyKey, idempotencyFingerprint, ...safe } = order;
+  const { trackingToken, idempotencyKey, idempotencyFingerprint, paymentRefs, verifiedReceivedAmount, ...safe } = order;
   const safeShop =
     safe.shop && !order.vietqrUnlocked
       ? {
@@ -844,6 +819,10 @@ app.get('/api/auth/me', requireMemberShop, (req, res) => {
 });
 
 app.get('/api/shops/me', requireMemberShop, (req, res) => {
+  if (['suspended', 'rejected'].includes(req.shop.verificationStatus)) {
+    const s = req.shop;
+    return res.json({ shop: { id: s.id, name: s.name, verificationStatus: s.verificationStatus, verificationNote: s.verificationNote || s.verificationReason || '' } });
+  }
   const formattedShop = formatShopPublic(req.shop, req.db.products, {
     includeProducts: true,
     includeInactiveProducts: true

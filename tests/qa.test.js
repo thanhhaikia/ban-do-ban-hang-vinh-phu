@@ -1797,11 +1797,37 @@ function assert(cond, msg) {
     await req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'approved' }) });
     assert(zAvail === 0 && susOrders.data.code === 'SHOP_SUSPENDED' && susMe.status === 200, '159. Reversing pending points never makes the spendable balance negative; a suspended shop only sees its profile (no customer order data)');
 
+    // V4.6.7
+    const raceImg = 'data:image/png;base64,' + (await sharp({ create: { width: 2000, height: 2000, channels: 3, background: '#eeeeee' } }).png().toBuffer()).toString('base64');
+    const buyingErrand = async (phone) => {
+      const x = await post('/api/errands', { ...errBase, customerPhone: phone, items: [{ name: 'Muối', quantity: 1 }] });
+      const q = await req('/api/shops/me/errands/' + x.data.errand.id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 20000 }], shippingFee: 10000 }) });
+      await post('/api/errands/' + x.data.errand.code + '/accept', { quoteVersion: q.data.errand.quoteVersion }, { 'x-tracking-token': x.data.trackingToken });
+      await req('/api/shops/me/errands/' + x.data.errand.id + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) });
+      return x.data.errand.id;
+    };
+    const ra = await buyingErrand('0911000093');
+    const rb = await buyingErrand('0911000094');
+    const twin = await Promise.all([ra, rb].map((id) => req('/api/shops/me/errands/' + id + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [20000], receiptImage: raceImg }) })));
+    assert(twin.filter((r) => r.status === 200).length === 1 && twin.filter((r) => r.data.code === 'ERRAND_RECEIPT_REUSED').length === 1, '160. Two parallel uploads of the same receipt photo: exactly one is accepted');
+
+    const tOrd = await mkOrder({ paymentMethod: 'TRANSFER_ON_DELIVERY' }, '0911000095', 1);
+    const tCode = tOrd.data.order.orderCode;
+    await setStatus(tCode, 'CONFIRMED');
+    await setStatus(tCode, 'SHIPPING');
+    await req('/api/orders/' + tCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED', paymentStatus: 'PAID' }) });
+    const tPaid = store.loadDb().orders.find((o) => o.orderCode === tCode).paymentStatus === 'PAID';
+    await post('/api/orders/' + tCode + '/dispute', { type: 'DAMAGED', reason: 'Hàng hỏng khi nhận' }, { 'x-tracking-token': tOrd.data.trackingToken });
+    const tRow = (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === tCode);
+    const tNoRef = await req('/api/admin/disputes/order/' + tRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ disputeId: tRow.dispute.id, resolution: 'REFUNDED', refundAmount: 1000, note: 'Hoàn một phần' }) });
+    const anonStatus = await req('/api/orders/' + tCode + '/status', { method: 'PATCH', body: JSON.stringify({ status: 'CANCELLED' }) });
+    assert(tPaid && tRow.needsReconciliation === true && tNoRef.data.code === 'REFUND_RECEIPT_REQUIRED' && anonStatus.status === 401, '161. A transfer marked PAID still needs the bank statement amount + reference before a refund; dispute state is not revealed before authentication');
+
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
-    const EXPECTED_ASSERTS = 159;
+    const EXPECTED_ASSERTS = 161;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

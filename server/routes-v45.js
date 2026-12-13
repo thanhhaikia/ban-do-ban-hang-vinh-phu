@@ -49,6 +49,13 @@ function safeEqual(a, b) {
 // env can only lower these limits, never raise them above the platform maximum
 const UNVERIFIED_CEILING = Math.min(1000000, Math.max(0, Number(process.env.ERRAND_UNVERIFIED_CEILING) || 1000000));
 const QUOTE_TTL_MS = 48 * 3600 * 1000;
+// a quote without a valid time (legacy) or dated in the future is treated as expired: the shop re-quotes
+const quoteExpired = (x) => {
+  if (x.status !== 'QUOTED') return false;
+  const t = Date.parse(x.quotedAt);
+  const now = Date.now();
+  return !Number.isFinite(t) || t > now + 5 * 60 * 1000 || now - t > QUOTE_TTL_MS;
+};
 const UNVERIFIED_FEES_MAX = Math.min(100000, Math.max(0, Number(process.env.ERRAND_UNVERIFIED_FEES_MAX) || 100000));
 function errandSettings(shop) {
   const e = shop.errand || {};
@@ -153,7 +160,7 @@ async function reencodeReceipt(raw) {
 }
 
 function publicErrand(e, { forShop = false } = {}) {
-  const { trackingToken, receiptImage, idempotencyKey, idempotencyKeyHash, ...rest } = e;
+  const { trackingToken, receiptImage, idempotencyKey, idempotencyKeyHash, receiptHashes, paymentRefs, ...rest } = e;
   const out = { ...rest, ...totals(e), hasReceiptImage: Boolean(receiptImage) };
   if (!forShop) {
     delete out.customerPhone;
@@ -547,7 +554,7 @@ module.exports = function registerV45Routes(app, deps) {
     }
     // requests made without OTP cannot block the real phone owner: a verified owner only counts verified requests
     const open = (db.errands || []).filter(
-      (e) => e.customerPhone === customerPhone && OPEN_STATUSES.includes(e.status) && (!phoneVerified || e.phoneVerified === true)
+      (e) => e.customerPhone === customerPhone && OPEN_STATUSES.includes(e.status) && !quoteExpired(e) && (!phoneVerified || e.phoneVerified === true)
     ).length;
     if (open >= 2) {
       return res.status(429).json({ error: 'Bạn đang có 2 yêu cầu mua hộ chưa hoàn tất; vui lòng chờ xong rồi gửi thêm.', code: 'ERRAND_OPEN_LIMIT' });
@@ -618,7 +625,7 @@ module.exports = function registerV45Routes(app, deps) {
     if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
     if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
     if (e.status !== 'QUOTED') return res.status(400).json({ error: 'Chỉ xác nhận được khi shop đã gửi báo giá.', code: 'ERRAND_NOT_QUOTED' });
-    if (e.quotedAt && Date.now() - Date.parse(e.quotedAt) > QUOTE_TTL_MS) {
+    if (quoteExpired(e)) {
       return res.status(409).json({ error: 'Báo giá đã quá 48 giờ, vui lòng nhờ shop báo giá lại.', code: 'ERRAND_QUOTE_EXPIRED' });
     }
     if (Number(req.body && req.body.quoteVersion) !== Number(e.quoteVersion)) {
@@ -720,7 +727,7 @@ module.exports = function registerV45Routes(app, deps) {
       const openOthers = (db.errands || [])
         .filter((x) => x.shopId === e.shopId && x.id !== e.id && x.phoneVerified !== true && ['QUOTED', 'ACCEPTED', 'BUYING', 'DELIVERING'].includes(x.status))
         // an expired quote no longer counts against the shop's exposure
-        .filter((x) => !(x.status === 'QUOTED' && x.quotedAt && Date.now() - Date.parse(x.quotedAt) > QUOTE_TTL_MS))
+        .filter((x) => !quoteExpired(x))
         .reduce((sum, x) => sum + (Number(totals(x).quotedTotal) || 0), 0);
       if (openOthers + quotedGoods + serviceFee + shippingFee > exposureMax) {
         return res.status(400).json({ error: `Tổng giá trị đơn mua hộ đang mở của khách chưa xác minh OTP vượt ${exposureMax.toLocaleString('vi-VN')}đ. Hoàn tất bớt đơn hoặc đề nghị khách xác minh OTP.`, code: 'ERRAND_SHOP_EXPOSURE' });
@@ -841,6 +848,10 @@ module.exports = function registerV45Routes(app, deps) {
       }
       if ((Number(liveShop.tokenVersion) || 0) !== tvBefore) {
         return res.status(401).json({ error: 'Phiên đăng nhập đã bị thu hồi (mật khẩu vừa đổi). Vui lòng đăng nhập lại.', code: 'TOKEN_REVOKED' });
+      }
+      // a parallel upload of the same photo may have been saved while this one was decoded
+      if ((targetDb.errands || []).some((x) => (x.receiptHashes || []).includes(receiptHash))) {
+        return res.status(409).json({ error: 'Ảnh hóa đơn này đã được dùng rồi. Chụp ảnh hóa đơn mới.', code: 'ERRAND_RECEIPT_REUSED' });
       }
     }
     target.items.forEach((it, i) => {

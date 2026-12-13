@@ -385,9 +385,12 @@ function budgetState(db) {
   const st = db.meta.aiBudget || {};
   if (st.day !== d) Object.assign(st, { day: d, daySpentNano: 0, alerts: {} });
   if (st.month !== m) Object.assign(st, { month: m, monthSpentNano: 0, monthAlerts: {} });
+  // corrupted / legacy counters must never make the budget look unspent: fail closed
+  for (const k of ['daySpentNano', 'monthSpentNano']) if (!Number.isFinite(Number(st[k])) || Number(st[k]) < 0) st[k] = Number.MAX_SAFE_INTEGER;
   st.reserved = st.reserved || {};
   const t = Date.now();
   for (const [id, x] of Object.entries(st.expired || {})) if (t - x.at > 35 * 86400000) delete st.expired[id];
+  for (const [id, at] of Object.entries(st.settled || {})) if (t - at > 35 * 86400000) delete st.settled[id];
   for (const [id, r] of Object.entries(st.reserved)) {
     // a reservation left behind by a crash is charged in full (conservative), in the period it was made
     if (t - r.at > RESERVATION_TTL_MS) {
@@ -429,9 +432,9 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   let status = opts.status || 'OK';
   const st = budgetState(db);
   // settle is idempotent: a reservation already settled is never charged or logged twice
-  if (!st.reserved[id] && !(st.expired || {})[id] && (db.aiUsageLedger || []).some((x) => x.reservationId === id && x.kind !== 'expired')) {
-    return { cost: 0, crossed: [] };
-  }
+  st.settled = st.settled || {};
+  if (st.settled[id]) return { cost: 0, crossed: [] };
+  st.settled[id] = Date.now();
   const r = st.reserved[id];
   const max = r ? r.nano : 0;
   delete st.reserved[id];
