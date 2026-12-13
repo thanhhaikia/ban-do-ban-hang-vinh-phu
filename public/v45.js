@@ -273,7 +273,7 @@
       .filter((x) => x.name);
     const shopEl = document.querySelector('input[name="errShop"]:checked');
     const l = loc() || {};
-    if (!errandIdem) errandIdem = window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+    if (!errandIdem) errandIdem = window.crypto && crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
     const body = {
       idempotencyKey: errandIdem,
       shopId: shopEl ? shopEl.value : '',

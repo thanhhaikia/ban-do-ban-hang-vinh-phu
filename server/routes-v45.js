@@ -103,7 +103,9 @@ function validImage(buf) {
     return false;
   }
   if (buf[0] === 0xff && buf[1] === 0xd8) {
-    if (buf[buf.length - 2] !== 0xff || buf[buf.length - 1] !== 0xd9) return false;
+    // phone/Zalo JPEGs may carry padding or metadata after EOI, so only require an EOI near the end
+    const tail = buf.slice(Math.max(2, buf.length - 65536));
+    if (tail.lastIndexOf(Buffer.from([0xff, 0xd9])) < 0) return false;
     let off = 2;
     let hasFrame = false;
     while (off + 4 <= buf.length) {
