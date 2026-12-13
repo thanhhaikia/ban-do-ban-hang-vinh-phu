@@ -99,8 +99,8 @@ function computeShipping(shop, distanceKm, subtotal = null) {
   if (shippingMode === 'FREE') {
     estimatedShipFee = 0;
   } else if (Number.isFinite(explicitFee) && explicitFee > 0) {
-    // Shop explicitly chose a flat shipping fee
-    estimatedShipFee = Math.round(explicitFee / 1000) * 1000;
+    // Shop explicitly chose a flat shipping fee — preserve exact amount (e.g. 12500 -> 12500)
+    estimatedShipFee = Math.round(explicitFee);
   } else {
     // Legacy distance-based calculation fallback
     const extraKm = dist <= 1.5 ? 0 : Math.ceil(dist - 1.5);

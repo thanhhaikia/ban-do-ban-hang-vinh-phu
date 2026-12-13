@@ -249,6 +249,7 @@ function createRateLimiter(maxRequests, windowMs) {
 
 const adminLoginLimiter = createRateLimiter(30, 15 * 60 * 1000);
 const orderLookupLimiter = createRateLimiter(120, 15 * 60 * 1000);
+const sseStreamLimiter = createRateLimiter(60, 15 * 60 * 1000);
 
 // ----------------------------------------------------------------------------
 // Shopee-style Real-time Notification Hub (SSE + Atomic db.json persistence)
@@ -287,9 +288,16 @@ function createNotification(db, { recipientType, recipientId, orderId, orderCode
     if (dup) return dup;
   }
   const now = new Date().toISOString();
+  db.meta = db.meta || {};
+  const prevSeq = Math.max(
+    Number(db.meta.lastNotificationSeq) || 0,
+    ...db.notifications.map((n) => Number(n.seq) || 0)
+  );
+  const nextSeq = prevSeq + 1;
+  db.meta.lastNotificationSeq = nextSeq;
   const notif = {
     id: generateId('ntf'),
-    seq: db.notifications.length + 1,
+    seq: nextSeq,
     recipientType,
     recipientId,
     orderId: orderId || '',
@@ -374,10 +382,18 @@ function parseShippingPolicyInput(body, existing = null) {
           ? Number(existing.shipFeePerKm)
           : 3000;
 
+  const resolvedFee = explicitFee > 0 ? explicitFee : baseShipFee;
+  if (resolvedFee <= 0 && shipFeePerKm <= 0) {
+    return {
+      ok: false,
+      error: 'Khi chuyển sang "Có phí ship", vui lòng nhập giá tiền phí ship lớn hơn 0đ.'
+    };
+  }
+
   return {
     ok: true,
     shippingMode: 'PAID',
-    shippingFee: explicitFee > 0 ? explicitFee : baseShipFee,
+    shippingFee: resolvedFee,
     baseShipFee,
     shipFeePerKm,
     freeShipMinOrder
@@ -655,6 +671,12 @@ app.post('/api/auth/login', (req, res) => {
       .status(401)
       .json({ error: 'Thông tin đăng nhập hoặc mật khẩu không chính xác.' });
   }
+  if (process.env.NODE_ENV === 'production' && shop.isDemo) {
+    return res.status(403).json({
+      error: 'Tài khoản shop mẫu (demo) bị khóa đăng nhập trên môi trường production.',
+      code: 'DEMO_DISABLED_IN_PRODUCTION'
+    });
+  }
 
   const token = createToken(shop.id, getAuthSecret());
   const formattedShop = formatShopPublic(shop, db.products, {
@@ -821,8 +843,17 @@ function handleUpdateMyShop(req, res) {
       nextBank.bankBin !== (shop.bankBin || '') ||
       nextBank.bankShortName !== (shop.bankShortName || '') ||
       nextBank.bankAccountName !== (shop.bankAccountName || '');
-    // Every bank change after registration requires explicit Admin approval regardless of shop status
+    // Every bank change after registration requires valid bank fields + explicit Admin approval
     if (bankChanged) {
+      if (!/^\d{6}$/.test(String(nextBank.bankBin || ''))) {
+        return res.status(400).json({ error: 'Mã BIN ngân hàng không hợp lệ (cần đúng 6 chữ số).' });
+      }
+      if (!/^\d{6,20}$/.test(String(nextBank.bankAccountNo || '').replace(/\s+/g, ''))) {
+        return res.status(400).json({ error: 'Số tài khoản ngân hàng không hợp lệ (cần 6–20 chữ số).' });
+      }
+      if (!String(nextBank.bankAccountName || '').trim()) {
+        return res.status(400).json({ error: 'Vui lòng nhập tên chủ tài khoản ngân hàng.' });
+      }
       shop.pendingBankChange = {
         ...nextBank,
         requestedAt: new Date().toISOString()
@@ -1624,6 +1655,14 @@ app.post('/api/orders', (req, res) => {
 
   const exactDist = haversineKm(custLat, custLng, shop.lat, shop.lng);
   const shipping = computeShipping(shop, exactDist, subtotal);
+  if (!shipping.canDeliverToCustomer) {
+    return res.status(400).json({
+      error: `Địa chỉ giao hàng cách cửa hàng ${shipping.distanceKm}km, vượt phạm vi giao hàng tối đa (${shipping.deliveryRadiusKm}km) của ${shop.shopName}.`,
+      code: 'OUT_OF_DELIVERY_RADIUS',
+      distanceKm: shipping.distanceKm,
+      deliveryRadiusKm: shipping.deliveryRadiusKm
+    });
+  }
   const shippingFee = shipping.shippingFee;
   const totalAmount = subtotal + shippingFee;
   const orderCode = generateOrderCode(db.orders);
@@ -1632,12 +1671,15 @@ app.post('/api/orders', (req, res) => {
   const paymentMeta = PAYMENT_METHODS.find((m) => m.id === paymentMethod);
   const vietqr = buildVietQr(shop, totalAmount, orderCode);
 
-  const shopZalo = String(shop.zaloPhone || shop.phone || '').replace(/[^\d]/g, '');
+  const shopZalo =
+    shop.showZalo !== false
+      ? String(shop.zaloPhone || shop.phone || '').replace(/[^\d]/g, '')
+      : '';
   const shopSummary = {
     id: shop.id,
     shopName: shop.shopName,
     ownerName: shop.ownerName,
-    phone: shop.phone,
+    phone: shop.showPhone !== false ? shop.phone : '',
     zaloPhone: shopZalo,
     zaloUrl: shopZalo ? `https://zalo.me/${shopZalo}` : '',
     email: shop.email,
@@ -1818,6 +1860,10 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
     });
   }
 
+  if (order.paymentStatus === 'CUSTOMER_MARKED_PAID') {
+    return res.json({ order: sanitizeOrderForTracking(order), idempotent: true });
+  }
+
   const now = new Date().toISOString();
   if (order.paymentStatus !== 'PAID') {
     order.paymentStatus = 'CUSTOMER_MARKED_PAID';
@@ -1841,7 +1887,7 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
       type: 'CUSTOMER_PAID_CLAIM',
       title: `Khách báo đã chuyển khoản #${order.orderCode}`,
       message: `Khách ${order.customerName} xác nhận đã chuyển ${order.totalAmount.toLocaleString('vi-VN')}đ qua VietQR. Vui lòng kiểm tra tài khoản và xác nhận.`,
-      eventKey: `CUSTOMER_PAID_CLAIM:${order.id}:${now}`
+      eventKey: `CUSTOMER_PAID_CLAIM:${order.id}`
     });
     saveDb(db);
     broadcastNotification(`SHOP:${order.shopId}`, paidClaimNotif);
@@ -1878,8 +1924,8 @@ function handleUpdateOrderStatus(req, res) {
     }
     if (order.status !== nextStatus) {
       const ALLOWED_TRANSITIONS = {
-        PENDING: ['CONFIRMED', 'SHIPPING', 'CANCELLED'],
-        CONFIRMED: ['SHIPPING', 'COMPLETED', 'CANCELLED'],
+        PENDING: ['CONFIRMED', 'CANCELLED'],
+        CONFIRMED: ['SHIPPING', 'CANCELLED'],
         SHIPPING: ['COMPLETED', 'CANCELLED'],
         COMPLETED: [],
         CANCELLED: []
@@ -2105,9 +2151,11 @@ app.patch('/api/orders/:orderCode/notifications/:id/read', orderLookupLimiter, (
   return res.json({ notification: notif });
 });
 
-app.get('/api/notifications/stream', (req, res) => {
+app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
   const db = loadDb();
   let channelKey = null;
+  let recipientType = null;
+  let recipientId = null;
 
   const authHeader = String(req.headers.authorization || '');
   if (authHeader.startsWith('Bearer ')) {
@@ -2115,12 +2163,18 @@ app.get('/api/notifications/stream', (req, res) => {
     const payload = verifyToken(token, getAuthSecret());
     if (payload && payload.shopId && payload.shopId !== '__ADMIN__') {
       const shop = db.shops.find((s) => s.id === payload.shopId && s.active !== false);
-      if (shop) channelKey = `SHOP:${shop.id}`;
+      if (shop) {
+        channelKey = `SHOP:${shop.id}`;
+        recipientType = 'SHOP';
+        recipientId = shop.id;
+      }
     }
   } else if (req.query.orderCode) {
     const order = findOrderByCodeOrId(db, req.query.orderCode);
     if (order && hasStrictTrackingToken(req, order)) {
       channelKey = `CUSTOMER:${order.orderCode}`;
+      recipientType = 'CUSTOMER';
+      recipientId = order.orderCode;
     }
   }
 
@@ -2133,6 +2187,21 @@ app.get('/api/notifications/stream', (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
   res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, channel: channelKey })}\n\n`);
+
+  // Replay missed notifications when client sends Last-Event-ID / lastEventId
+  const lastEventId = String(req.headers['last-event-id'] || req.query.lastEventId || '').trim();
+  if (lastEventId) {
+    const mine = (db.notifications || [])
+      .filter((n) => n.recipientType === recipientType && n.recipientId === recipientId)
+      .sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+    const anchor = mine.find((n) => n.id === lastEventId || String(n.seq) === lastEventId);
+    const anchorSeq = anchor ? Number(anchor.seq) || 0 : Number(lastEventId) || 0;
+    for (const n of mine) {
+      if ((Number(n.seq) || 0) > anchorSeq) {
+        res.write(`id: ${n.id}\nevent: notification\ndata: ${JSON.stringify(n)}\n\n`);
+      }
+    }
+  }
 
   registerSseClient(channelKey, res);
   const heartbeat = setInterval(() => {

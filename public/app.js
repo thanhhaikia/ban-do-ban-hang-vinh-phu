@@ -234,7 +234,7 @@
     if (shippingMode === 'FREE') {
       estimatedShipFee = 0;
     } else if (Number.isFinite(explicitFee) && explicitFee > 0) {
-      estimatedShipFee = Math.round(explicitFee / 1000) * 1000;
+      estimatedShipFee = Math.round(explicitFee);
     } else {
       const extraKm = dist <= 1.5 ? 0 : Math.ceil(dist - 1.5);
       estimatedShipFee = Math.round((baseShipFee + extraKm * shipFeePerKm) / 1000) * 1000;
@@ -308,8 +308,37 @@
 
   let shopNotifTimer = null;
   let customerTrackTimer = null;
+  let shopSseAbort = null;
+  let custSseAbort = null;
   let lastShopNotifId = null;
   let lastCustNotifId = null;
+
+  async function connectFetchSse(url, headers, signal, onNotification) {
+    try {
+      const res = await fetch(url, { headers, signal });
+      if (!res.ok || !res.body) return;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (!signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const chunks = buf.split('\n\n');
+        buf = chunks.pop() || '';
+        for (const chunk of chunks) {
+          const dataLine = chunk
+            .split('\n')
+            .find((l) => l.startsWith('data: '));
+          if (!dataLine) continue;
+          try {
+            const parsed = JSON.parse(dataLine.slice(6));
+            if (parsed && parsed.id && parsed.type) onNotification(parsed);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
 
   function playNotifChime() {
     try {
@@ -376,10 +405,33 @@
   function startShopNotifPolling() {
     stopShopNotifPolling();
     pollShopNotifications(true);
+    // Primary channel: Authenticated SSE via fetch stream (no secrets in URL)
+    if (state.merchantToken && typeof AbortController !== 'undefined') {
+      shopSseAbort = new AbortController();
+      connectFetchSse(
+        '/api/notifications/stream',
+        { Authorization: `Bearer ${state.merchantToken}` },
+        shopSseAbort.signal,
+        (notif) => {
+          if (notif.id !== lastShopNotifId) {
+            lastShopNotifId = notif.id;
+            playNotifChime();
+            showToast(`🔔 ${notif.title}`, 'success');
+            pollShopNotifications(false);
+            loadMerchantOrders();
+          }
+        }
+      );
+    }
+    // Fallback channel: 8s polling if SSE disconnects
     shopNotifTimer = setInterval(() => pollShopNotifications(false), 8000);
   }
 
   function stopShopNotifPolling() {
+    if (shopSseAbort) {
+      shopSseAbort.abort();
+      shopSseAbort = null;
+    }
     if (shopNotifTimer) {
       clearInterval(shopNotifTimer);
       shopNotifTimer = null;
@@ -388,6 +440,10 @@
   }
 
   function stopCustomerOrderPolling() {
+    if (custSseAbort) {
+      custSseAbort.abort();
+      custSseAbort = null;
+    }
     if (customerTrackTimer) {
       clearInterval(customerTrackTimer);
       customerTrackTimer = null;
@@ -398,6 +454,23 @@
     stopCustomerOrderPolling();
     if (!orderCode || !trackingToken) return;
     lastCustNotifId = null;
+    // Primary channel: Header-authenticated SSE (trackingToken in x-tracking-token header, not URL)
+    if (typeof AbortController !== 'undefined') {
+      custSseAbort = new AbortController();
+      connectFetchSse(
+        `/api/notifications/stream?orderCode=${encodeURIComponent(orderCode)}`,
+        { 'x-tracking-token': trackingToken },
+        custSseAbort.signal,
+        (notif) => {
+          if (notif.id !== lastCustNotifId) {
+            lastCustNotifId = notif.id;
+            playNotifChime();
+            showToast(`🔔 ${notif.title}`, 'success');
+            lookupOrderByCode(orderCode, { silent: true });
+          }
+        }
+      );
+    }
     const poll = async () => {
       const backdrop = document.getElementById('trackingModalBackdrop');
       if (!backdrop || backdrop.classList.contains('hidden')) {
@@ -3892,6 +3965,13 @@
         }
       });
     }
+    const testChimeBtn = document.getElementById('btnTestNotifChime');
+    if (testChimeBtn) {
+      testChimeBtn.addEventListener('click', () => {
+        playNotifChime();
+        showToast('🔊 Đã bật âm báo đơn hàng mới!', 'success');
+      });
+    }
     const readAllBtn = document.getElementById('btnShopNotifReadAll');
     if (readAllBtn) {
       readAllBtn.addEventListener('click', async () => {
@@ -3917,7 +3997,7 @@
           pollShopNotifications(false);
         } catch (_) {}
         if (bellDrop) bellDrop.classList.add('hidden');
-        switchDashboardTab('orders');
+        switchDashTab('orders');
         loadMerchantOrders();
       });
     }

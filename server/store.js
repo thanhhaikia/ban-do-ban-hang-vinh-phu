@@ -53,18 +53,29 @@ function saveDb(db = dbCache) {
           })()
         }
       : db;
-  const payload = JSON.stringify(dbToWrite, null, 2);
+  const payloadBuf = Buffer.from(JSON.stringify(dbToWrite, null, 2), 'utf8');
+  const dbDir = path.dirname(DB_PATH);
+  if (!fs.existsSync(dbDir)) {
+    fs.mkdirSync(dbDir, { recursive: true });
+  }
   const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
   let fd = null;
   try {
     fd = fs.openSync(tmpPath, 'w', 0o600);
-    fs.writeSync(fd, payload, 0, 'utf8');
+    let offset = 0;
+    while (offset < payloadBuf.length) {
+      const written = fs.writeSync(fd, payloadBuf, offset, payloadBuf.length - offset);
+      if (written <= 0) {
+        throw new Error('Short write while persisting database');
+      }
+      offset += written;
+    }
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
     fs.renameSync(tmpPath, DB_PATH);
     try {
-      const dirFd = fs.openSync(path.dirname(DB_PATH), 'r');
+      const dirFd = fs.openSync(dbDir, 'r');
       fs.fsyncSync(dirFd);
       fs.closeSync(dirFd);
     } catch (_) {}
@@ -531,12 +542,16 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
   const resolvedZaloPhone = String(safeShop.zaloPhone || safeShop.phone || '').replace(/[^\d]/g, '');
   const showPhone = safeShop.showPhone !== false;
   const showZalo = safeShop.showZalo !== false && Boolean(resolvedZaloPhone);
+  const exposeContacts = Boolean(options.includeSensitive || options.includeInactiveProducts);
+  const publicPhone = showPhone || exposeContacts ? safeShop.phone : '';
+  const publicZaloPhone = showZalo || exposeContacts ? resolvedZaloPhone : '';
   const zaloUrl = showZalo ? `https://zalo.me/${resolvedZaloPhone}` : '';
 
   const result = {
     ...safeShop,
     name: safeShop.shopName, // helpful alias for map popups/cards
-    zaloPhone: resolvedZaloPhone,
+    phone: publicPhone,
+    zaloPhone: publicZaloPhone,
     showPhone,
     showZalo,
     zaloUrl,

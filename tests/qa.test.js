@@ -231,8 +231,22 @@ function assert(cond, msg) {
       '13d. Same customer changing delivery address with same idempotencyKey returns 409 IDEMPOTENCY_CONFLICT'
     );
 
-    // 14-15. Unlock at SHIPPING, cancel restores stock to 600, State Machine blocks reopening CANCELLED
+    // 14-15. Sequential CONFIRMED -> SHIPPING unlocks VietQR, cancel restores stock to 600, State Machine blocks reopening CANCELLED
     const s22Login = await req('/api/auth/login', { method: 'POST', body: JSON.stringify({ login: '0905822022', password: '123456' }) });
+    const skipAttempt = await req('/api/orders/' + ord1.data.order.id + '/status', {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer ' + s22Login.data.token },
+      body: JSON.stringify({ status: 'SHIPPING' })
+    });
+    assert(
+      skipAttempt.status === 400 && skipAttempt.data.code === 'INVALID_STATE_TRANSITION',
+      '14a. State Machine blocks skipping PENDING -> SHIPPING directly (400)'
+    );
+    await req('/api/orders/' + ord1.data.order.id + '/status', {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer ' + s22Login.data.token },
+      body: JSON.stringify({ status: 'CONFIRMED' })
+    });
     const shipRes = await req('/api/orders/' + ord1.data.order.id + '/status', {
       method: 'PATCH',
       headers: { Authorization: 'Bearer ' + s22Login.data.token },
@@ -304,6 +318,11 @@ function assert(cond, msg) {
       method: 'PATCH',
       headers: { Authorization: 'Bearer ' + s23Login.data.token },
       body: JSON.stringify({ status: 'CONFIRMED', paymentStatus: 'PAID' })
+    });
+    await req('/api/orders/' + qrOrd.data.order.id + '/status', {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer ' + s23Login.data.token },
+      body: JSON.stringify({ status: 'SHIPPING' })
     });
     await req('/api/orders/' + qrOrd.data.order.id + '/status', {
       method: 'PATCH',
@@ -654,6 +673,105 @@ function assert(cond, msg) {
         pendingBankPatch.data.shop.bankAccountNo !== '999988887777',
       '37. Pending shop bank change is held in pendingBankChange until Admin approval'
     );
+
+    // 38. Switching FREE -> PAID without fee rejected (400)
+    const freeToPaidNoFee = await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ shippingMode: 'PAID' })
+    });
+    assert(freeToPaidNoFee.status === 400, '38. Switching FREE -> PAID without fee rejected (400)');
+
+    // 39. Exact non-1000 shippingFee (12500) preserved without rounding to 13000
+    await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ shippingMode: 'PAID', shippingFee: 12500, freeShipMinOrder: 9000000 })
+    });
+    const exactFeeOrd = await req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: 'shop-22',
+        customerName: 'Khách Ship 12500',
+        customerPhone: '0905125125',
+        customerAddress: 'Xã Thăng Điền, TP. Đà Nẵng',
+        paymentMethod: 'VIETQR_NOW',
+        items: [{ productId: warProd.data.product.id, quantity: 1 }]
+      })
+    });
+    assert(
+      exactFeeOrd.status === 201 &&
+        exactFeeOrd.data.order.shippingFee === 12500 &&
+        exactFeeOrd.data.order.totalAmount === 1262500,
+      '39. Exact shop shippingFee (12500) preserved without rounding'
+    );
+
+    // 40. confirm-transfer replay is idempotent & does not duplicate SHOP notifications
+    await req(`/api/orders/${exactFeeOrd.data.order.orderCode}/confirm-transfer`, {
+      method: 'POST',
+      body: JSON.stringify({ trackingToken: exactFeeOrd.data.trackingToken })
+    });
+    const replayClaim = await req(`/api/orders/${exactFeeOrd.data.order.orderCode}/confirm-transfer`, {
+      method: 'POST',
+      body: JSON.stringify({ trackingToken: exactFeeOrd.data.trackingToken })
+    });
+    const s22NotifAfterReplay = await req('/api/shops/me/notifications', {
+      headers: { Authorization: `Bearer ${shop22Token}` }
+    });
+    const claimNotifs = (s22NotifAfterReplay.data.notifications || []).filter(
+      (n) => n.orderCode === exactFeeOrd.data.order.orderCode && n.type === 'CUSTOMER_PAID_CLAIM'
+    );
+    assert(
+      replayClaim.status === 200 && replayClaim.data.idempotent === true && claimNotifs.length === 1,
+      '40. confirm-transfer replay is idempotent with single CUSTOMER_PAID_CLAIM notification'
+    );
+
+    // 41. Out-of-delivery-radius order rejected (400 OUT_OF_DELIVERY_RADIUS)
+    await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ deliveryRadiusKm: 2 })
+    });
+    const farOrd = await req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: 'shop-22',
+        customerName: 'Khách Quá Xa',
+        customerPhone: '0905000999',
+        customerAddress: 'Phường Hội An',
+        customerLat: 15.8801,
+        customerLng: 108.338,
+        paymentMethod: 'CASH_COD',
+        items: [{ productId: warProd.data.product.id, quantity: 1 }]
+      })
+    });
+    assert(
+      farOrd.status === 400 && farOrd.data.code === 'OUT_OF_DELIVERY_RADIUS',
+      '41. Out-of-delivery-radius order rejected (400 OUT_OF_DELIVERY_RADIUS)'
+    );
+
+    // 42. showPhone=false & showZalo=false truly hide contacts on public /api/shops/:id
+    await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ showPhone: false, showZalo: false })
+    });
+    const pubHidden = await req('/api/shops/shop-22');
+    assert(
+      pubHidden.status === 200 &&
+        pubHidden.data.shop.phone === '' &&
+        pubHidden.data.shop.zaloPhone === '' &&
+        pubHidden.data.shop.zaloUrl === '',
+      '42. showPhone=false & showZalo=false strip phone/zalo from public API'
+    );
+
+    // 43. Invalid bank BIN / account rejected (400) before pendingBankChange
+    const badBank = await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ bankBin: '12', bankAccountNo: 'abc' })
+    });
+    assert(badBank.status === 400, '43. Malformed bank BIN/account rejected (400) before pendingBankChange');
 
     console.log(`=== ALL ${passedCount}/${passedCount} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
