@@ -1,24 +1,75 @@
 'use strict';
 
 const CENTER = {
-  name: 'Vinh Phú, Bình Trung, Thăng Bình, Quảng Nam',
-  shortName: 'Vinh Phú, Bình Trung',
-  village: 'Thôn Vinh Phú',
-  commune: 'Xã Bình Trung',
-  district: 'Huyện Thăng Bình',
-  province: 'Tỉnh Quảng Nam',
+  appName: 'Bản Đồ Bán Hàng Xã Thăng Điền',
+  brandName: 'Siri Nono',
+  name: 'Xã Thăng Điền, TP. Đà Nẵng (tâm Vĩnh Phú)',
+  shortName: 'Xã Thăng Điền, TP. Đà Nẵng',
+  village: 'Khu vực Vĩnh Phú',
+  commune: 'Xã Thăng Điền',
+  communeCode: '20848',
+  district: null,
+  province: 'TP. Đà Nẵng',
+  provinceCode: '48',
+  legacyAliases: ['Vĩnh Phú', 'Bình Trung', 'Bình An', 'Bình Tú', 'Thăng Bình', 'Quảng Nam'],
   lat: 15.6566664,
   lng: 108.4103258
 };
 
+// Danh mục đơn vị hành chính cấp xã mới sau sáp nhập 01/07/2025 (NQ 1659/NQ-UBTVQH15, QĐ 19/2025/QĐ-TTg)
+// trong vùng phủ 50km quanh tâm Xã Thăng Điền, TP. Đà Nẵng (bỏ cấp huyện)
+const ADMIN_UNITS_50KM = [
+  { name: 'Xã Thăng Điền', code: '20848', legacy: ['Bình Trung', 'Bình An', 'Bình Tú', 'Vĩnh Phú', 'Thăng Bình'] },
+  { name: 'Xã Thăng Bình', code: '20791', legacy: ['Hà Lam', 'Bình Nguyên', 'Bình Quý', 'Bình Phục', 'Thăng Bình'] },
+  { name: 'Xã Thăng An', code: '20794', legacy: ['Bình Triều', 'Bình Giang', 'Bình Đào', 'Bình Minh', 'Bình Dương'] },
+  { name: 'Xã Thăng Trường', code: '20836', legacy: ['Bình Nam', 'Bình Hải', 'Bình Sa'] },
+  { name: 'Xã Thăng Phú', code: '20827', legacy: ['Bình Phú', 'Bình Quế'] },
+  { name: 'Xã Đồng Dương', code: '20818', legacy: ['Bình Lãnh', 'Bình Trị', 'Bình Định'] },
+  { name: 'Phường Tam Kỳ', code: '', legacy: ['Tam Kỳ', 'An Mỹ', 'An Xuân', 'Trường Xuân'] },
+  { name: 'Phường Quảng Phú', code: '', legacy: ['Tam Phú', 'Tam Thanh', 'An Phú', 'Tam Kỳ'] },
+  { name: 'Phường Hương Trà', code: '', legacy: ['An Sơn', 'Hòa Hương', 'Tam Ngọc', 'Tam Kỳ'] },
+  { name: 'Phường Bàn Thạch', code: '', legacy: ['Tân Thạnh', 'Hòa Thuận', 'Tam Thăng', 'Tam Kỳ'] },
+  { name: 'Xã Tây Hồ', code: '', legacy: ['Phú Ninh', 'Tam Phước', 'Tam An', 'Tam Thành'] },
+  { name: 'Xã Chiên Đàn', code: '', legacy: ['Phú Thịnh', 'Tam Đàn', 'Tam Thái', 'Phú Ninh'] },
+  { name: 'Xã Phú Ninh', code: '', legacy: ['Tam Dân', 'Tam Đại', 'Tam Lãnh', 'Phú Ninh'] },
+  { name: 'Xã Quế Sơn', code: '', legacy: ['Đông Phú', 'Quế Minh', 'Quế An', 'Quế Long', 'Quế Phong'] },
+  { name: 'Xã Quế Sơn Trung', code: '', legacy: ['Quế Thuận', 'Quế Hiệp', 'Quế Châu', 'Quế Mỹ'] },
+  { name: 'Xã Xuân Phú', code: '', legacy: ['Hương An', 'Quế Xuân 1', 'Quế Xuân 2', 'Quế Phú'] },
+  { name: 'Xã Nam Phước', code: '', legacy: ['Nam Phước', 'Duy Phước', 'Duy Vinh', 'Duy Xuyên'] },
+  { name: 'Xã Duy Nghĩa', code: '', legacy: ['Duy Nghĩa', 'Duy Hải', 'Duy Thành', 'Duy Xuyên'] },
+  { name: 'Xã Duy Xuyên', code: '', legacy: ['Duy Trung', 'Duy Sơn', 'Duy Trinh', 'Duy Xuyên'] },
+  { name: 'Phường Hội An', code: '', legacy: ['Minh An', 'Cẩm Phô', 'Sơn Phong', 'Cẩm Nam', 'Hội An'] },
+  { name: 'Phường Hội An Đông', code: '', legacy: ['Cẩm Châu', 'Cửa Đại', 'Cẩm Thanh', 'Hội An'] },
+  { name: 'Phường Hội An Tây', code: '', legacy: ['Thanh Hà', 'Tân An', 'Cẩm An', 'Cẩm Hà', 'Hội An'] },
+  { name: 'Phường Điện Bàn', code: '', legacy: ['Vĩnh Điện', 'Điện Phương', 'Điện Minh', 'Điện Bàn'] },
+  { name: 'Phường Điện Bàn Đông', code: '', legacy: ['Điện Ngọc', 'Điện Dương', 'Điện Nam', 'Điện Bàn'] },
+  { name: 'Phường An Thắng', code: '', legacy: ['Điện An', 'Điện Thắng', 'Điện Bàn'] },
+  { name: 'Xã Gò Nổi', code: '', legacy: ['Điện Phong', 'Điện Trung', 'Điện Quang', 'Điện Bàn'] },
+  { name: 'Xã Núi Thành', code: '', legacy: ['Núi Thành', 'Tam Quang', 'Tam Nghĩa', 'Tam Hiệp', 'Tam Giang'] },
+  { name: 'Xã Tam Xuân', code: '', legacy: ['Tam Xuân 1', 'Tam Xuân 2', 'Tam Tiến', 'Núi Thành'] },
+  { name: 'Xã Tam Anh', code: '', legacy: ['Tam Anh Bắc', 'Tam Anh Nam', 'Tam Hòa', 'Núi Thành'] },
+  { name: 'Xã Tiên Phước', code: '', legacy: ['Tiên Kỳ', 'Tiên Mỹ', 'Tiên Phong', 'Tiên Thọ', 'Tiên Phước'] },
+  { name: 'Xã Hiệp Đức', code: '', legacy: ['Tân Bình', 'Quế Tân', 'Quế Lưu', 'Hiệp Đức'] },
+  { name: 'Xã Đại Lộc', code: '', legacy: ['Ái Nghĩa', 'Đại Hiệp', 'Đại Hòa', 'Đại An', 'Đại Nghĩa'] },
+  { name: 'Phường Ngũ Hành Sơn', code: '', legacy: ['Mỹ An', 'Khuê Mỹ', 'Hòa Hải', 'Hòa Quý', 'Đà Nẵng'] },
+  { name: 'Phường Hòa Xuân', code: '', legacy: ['Hòa Xuân', 'Hòa Châu', 'Hòa Phước', 'Đà Nẵng'] },
+  { name: 'Phường Cẩm Lệ', code: '', legacy: ['Hòa Thọ Đông', 'Hòa Thọ Tây', 'Khuê Trung', 'Đà Nẵng'] },
+  { name: 'Phường Hải Châu', code: '', legacy: ['Hải Châu', 'Thạch Thang', 'Phước Ninh', 'Đà Nẵng'] }
+];
+
 const MAX_RADIUS_KM = 50;
 const RADIUS_FILTERS = [3, 5, 10, 30, 50];
 const VERIFICATION_STATUSES = ['pending', 'approved', 'rejected', 'suspended'];
-const IS_PROD = process.env.NODE_ENV === 'production';
-const ADMIN_CREDENTIALS = {
-  username: process.env.ADMIN_USER || (IS_PROD ? '' : 'admin'),
-  password: process.env.ADMIN_PASS || (IS_PROD ? '' : 'admin123')
-};
+
+function getAdminCredentials() {
+  const isProd = process.env.NODE_ENV === 'production';
+  return {
+    username: String(process.env.ADMIN_USER || (isProd ? '' : 'admin')).trim(),
+    password: String(process.env.ADMIN_PASS || (isProd ? '' : 'admin123'))
+  };
+}
+
+const ADMIN_CREDENTIALS = getAdminCredentials();
 
 const CATEGORIES = [
   {
@@ -157,10 +208,12 @@ function findCategory(categoryId) {
 
 module.exports = {
   CENTER,
+  ADMIN_UNITS_50KM,
   MAX_RADIUS_KM,
   RADIUS_FILTERS,
   VERIFICATION_STATUSES,
   ADMIN_CREDENTIALS,
+  getAdminCredentials,
   CATEGORIES,
   BANKS,
   PAYMENT_METHODS,

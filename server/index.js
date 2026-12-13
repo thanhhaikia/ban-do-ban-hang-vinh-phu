@@ -8,10 +8,12 @@ const cors = require('cors');
 
 const {
   CENTER,
+  ADMIN_UNITS_50KM,
   MAX_RADIUS_KM,
   RADIUS_FILTERS,
   VERIFICATION_STATUSES,
   ADMIN_CREDENTIALS,
+  getAdminCredentials,
   CATEGORIES,
   BANKS,
   PAYMENT_METHODS,
@@ -206,6 +208,68 @@ function recordSearchMiss(db, query) {
   saveDb(db);
 }
 
+function roundStock(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 10000) / 10000;
+}
+
+function safeEqualStr(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function createRateLimiter(maxRequests, windowMs) {
+  const hits = new Map();
+  return function rateLimitMiddleware(req, res, next) {
+    const ip = String(req.ip || (req.connection && req.connection.remoteAddress) || 'unknown');
+    const now = Date.now();
+    let entry = hits.get(ip);
+    if (!entry || now > entry.resetAt) {
+      entry = { count: 0, resetAt: now + windowMs };
+    }
+    entry.count += 1;
+    hits.set(ip, entry);
+    if (hits.size > 5000) {
+      for (const [k, v] of hits.entries()) {
+        if (now > v.resetAt) hits.delete(k);
+      }
+    }
+    if (entry.count > maxRequests) {
+      return res.status(429).json({
+        error: 'Bạn thao tác quá nhanh, vui lòng thử lại sau ít phút.',
+        code: 'RATE_LIMITED'
+      });
+    }
+    return next();
+  };
+}
+
+const adminLoginLimiter = createRateLimiter(30, 15 * 60 * 1000);
+const orderLookupLimiter = createRateLimiter(120, 15 * 60 * 1000);
+
+function computeOrderFingerprint(customerPhone, paymentMethod, items) {
+  const normItems = (Array.isArray(items) ? items : [])
+    .map((it) => `${it.productId}:${Number(it.quantity) || 0}:${String(it.selectedUnit || it.unit || '').trim().toLowerCase()}`)
+    .sort()
+    .join('|');
+  return crypto
+    .createHash('sha256')
+    .update(`${normalizePhone(customerPhone)}::${String(paymentMethod || '').toUpperCase()}::${normItems}`)
+    .digest('hex')
+    .slice(0, 24);
+}
+
+function sanitizeOrderForTracking(order) {
+  const { trackingToken, idempotencyKey, idempotencyFingerprint, ...safe } = order;
+  return {
+    ...safe,
+    vietqr: order.vietqrUnlocked ? order.vietqr : null
+  };
+}
+
 // ============================================================================
 // 1. Platform Config & Metadata
 // ============================================================================
@@ -213,7 +277,7 @@ app.get('/api/health', (req, res) => {
   const db = loadDb();
   res.json({
     ok: true,
-    service: 'vinh-phu-binh-trung-sales-map-api',
+    service: 'thang-dien-da-nang-sales-map-api',
     center: CENTER,
     maxRadiusKm: MAX_RADIUS_KM,
     counts: {
@@ -236,15 +300,21 @@ app.get('/api/config', (req, res) => {
   }));
 
   res.json({
+    appName: CENTER.appName,
+    brandName: CENTER.brandName,
     center: {
       name: CENTER.name,
       shortName: CENTER.shortName,
       commune: CENTER.commune,
+      communeCode: CENTER.communeCode,
       district: CENTER.district,
       province: CENTER.province,
+      provinceCode: CENTER.provinceCode,
+      legacyAliases: CENTER.legacyAliases,
       lat: CENTER.lat,
       lng: CENTER.lng
     },
+    adminUnits50km: ADMIN_UNITS_50KM,
     maxRadiusKm: MAX_RADIUS_KM,
     radiusFilters: RADIUS_FILTERS,
     verificationStatuses: VERIFICATION_STATUSES,
@@ -552,8 +622,11 @@ app.put('/api/shops/me', requireMemberShop, (req, res) => {
   ) {
     const nextBank = normalizeBankFields(body, shop);
     const bankChanged =
-      nextBank.bankAccountNo !== prevBankNo || nextBank.bankBin !== shop.bankBin;
-    if (bankChanged && shop.verificationStatus === 'approved' && prevBankNo) {
+      nextBank.bankAccountNo !== (prevBankNo || '') ||
+      nextBank.bankBin !== (shop.bankBin || '') ||
+      nextBank.bankShortName !== (shop.bankShortName || '') ||
+      nextBank.bankAccountName !== (shop.bankAccountName || '');
+    if (bankChanged && shop.verificationStatus === 'approved') {
       shop.pendingBankChange = {
         ...nextBank,
         requestedAt: new Date().toISOString()
@@ -563,7 +636,7 @@ app.put('/api/shops/me', requireMemberShop, (req, res) => {
       );
     } else {
       Object.assign(shop, nextBank);
-      if (shop.bankAccountNo !== prevBankNo) {
+      if (bankChanged) {
         sensitiveChanges.push(
           `STK VietQR: ${maskBankAccount(prevBankNo)} → ${maskBankAccount(shop.bankAccountNo)}`
         );
@@ -776,7 +849,7 @@ app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
       }
     }
     if (item.stockQty !== undefined && item.stockQty !== '') {
-      prod.stockQty = Math.max(0, Math.round(Number(item.stockQty) || 0));
+      prod.stockQty = Math.max(0, roundStock(Number(item.stockQty) || 0));
     }
     if (item.inStock !== undefined) {
       prod.inStock = Boolean(item.inStock);
@@ -1230,11 +1303,22 @@ app.post('/api/orders', (req, res) => {
   }
 
   const idempotencyKey = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+  const idempotencyFingerprint = computeOrderFingerprint(customerPhone, paymentMethod, body.items);
   if (idempotencyKey) {
     const existingOrder = (db.orders || []).find(
       (o) => o.shopId === shop.id && o.idempotencyKey && o.idempotencyKey === idempotencyKey
     );
     if (existingOrder) {
+      const sameCustomer = normalizePhone(existingOrder.customerPhone) === customerPhone;
+      const sameFingerprint =
+        !existingOrder.idempotencyFingerprint ||
+        existingOrder.idempotencyFingerprint === idempotencyFingerprint;
+      if (!sameCustomer || !sameFingerprint) {
+        return res.status(409).json({
+          error: 'Mã chống trùng đơn (idempotencyKey) đã được dùng cho một đơn hàng khác.',
+          code: 'IDEMPOTENCY_CONFLICT'
+        });
+      }
       const replayQr = existingOrder.vietqrUnlocked ? existingOrder.vietqr : null;
       return res.status(200).json({
         order: { ...existingOrder, vietqr: replayQr },
@@ -1286,7 +1370,8 @@ app.post('/api/orders', (req, res) => {
       if (matchedOpt) {
         resolvedUnit = matchedOpt.unit;
         unitPrice = Number(matchedOpt.price) || unitPrice;
-        conversionFactor = Math.max(1, Number(matchedOpt.conversionFactor) || 1);
+        const parsedFactor = Number(matchedOpt.conversionFactor);
+        conversionFactor = Number.isFinite(parsedFactor) && parsedFactor > 0 ? roundStock(parsedFactor) : 1;
       }
     }
 
@@ -1301,9 +1386,9 @@ app.post('/api/orders', (req, res) => {
       appliedWholesale = true;
     }
 
-    const baseUnitsDeducted = Math.round(quantity * conversionFactor);
-    const totalNeeded = (demandByProduct.get(product.id) || 0) + baseUnitsDeducted;
-    if (product.inStock === false || (typeof product.stockQty === 'number' && totalNeeded > product.stockQty)) {
+    const baseUnitsDeducted = roundStock(quantity * conversionFactor);
+    const totalNeeded = roundStock((demandByProduct.get(product.id) || 0) + baseUnitsDeducted);
+    if (product.inStock === false || (typeof product.stockQty === 'number' && totalNeeded > roundStock(product.stockQty) + 1e-9)) {
       return res.status(400).json({
         error: `Mặt hàng "${product.name}" không đủ tồn kho (tổng cần ${totalNeeded} ${product.baseUnit || product.unit}, hiện còn ${product.stockQty ?? 0}).`,
         code: 'INSUFFICIENT_STOCK'
@@ -1370,6 +1455,7 @@ app.post('/api/orders', (req, res) => {
     id: generateId('ord'),
     orderCode,
     idempotencyKey: idempotencyKey || null,
+    idempotencyFingerprint: idempotencyKey ? idempotencyFingerprint : null,
     trackingToken: crypto.randomBytes(12).toString('hex'),
     shopId: shop.id,
     shop: shopSummary,
@@ -1412,9 +1498,10 @@ app.post('/api/orders', (req, res) => {
   for (const item of orderItems) {
     const prod = db.products.find((p) => p.id === item.productId);
     if (prod && typeof prod.stockQty === 'number') {
-      const deduct = Number(item.baseUnitsDeducted) || item.quantity;
-      prod.stockQty = Math.max(0, prod.stockQty - deduct);
-      if (prod.stockQty === 0) {
+      const deduct = roundStock(Number(item.baseUnitsDeducted) || item.quantity);
+      prod.stockQty = roundStock(Math.max(0, prod.stockQty - deduct));
+      if (prod.stockQty <= 0) {
+        prod.stockQty = 0;
         prod.inStock = false;
       }
     }
@@ -1444,7 +1531,7 @@ function findOrderByCodeOrId(db, codeOrId) {
   );
 }
 
-app.get('/api/orders/:orderCode', (req, res) => {
+app.get('/api/orders/:orderCode', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
   if (!order) {
@@ -1459,20 +1546,17 @@ app.get('/api/orders/:orderCode', (req, res) => {
     });
   }
 
-  // Preserve snapshotted VietQR bank account from order creation; do not overwrite with later bank edits
-  const exposedVietQr = order.vietqrUnlocked ? order.vietqr : null;
+  // Preserve snapshotted VietQR bank account from order creation; strip sensitive tokens on lookup
+  const safeOrder = sanitizeOrderForTracking(order);
 
   return res.json({
-    order: {
-      ...order,
-      vietqr: exposedVietQr
-    },
+    order: safeOrder,
     shop: order.shop,
-    vietqr: exposedVietQr
+    vietqr: safeOrder.vietqr
   });
 });
 
-app.post('/api/orders/:orderCode/confirm-transfer', (req, res) => {
+app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
   if (!order) {
@@ -1484,6 +1568,12 @@ app.post('/api/orders/:orderCode/confirm-transfer', (req, res) => {
     return res.status(403).json({
       error: 'Không có quyền xác nhận chuyển khoản cho đơn hàng này (thiếu trackingToken hoặc SĐT đặt hàng).',
       code: 'TRACKING_AUTH_REQUIRED'
+    });
+  }
+  if (!order.vietqrUnlocked) {
+    return res.status(400).json({
+      error: 'Đơn hàng chưa mở khóa thanh toán VietQR (vui lòng đợi chủ shop chuyển sang trạng thái đang giao hàng).',
+      code: 'VIETQR_LOCKED'
     });
   }
 
@@ -1505,7 +1595,7 @@ app.post('/api/orders/:orderCode/confirm-transfer', (req, res) => {
     saveDb(db);
   }
 
-  return res.json({ order });
+  return res.json({ order: sanitizeOrderForTracking(order) });
 });
 
 function handleUpdateOrderStatus(req, res) {
@@ -1523,8 +1613,10 @@ function handleUpdateOrderStatus(req, res) {
   }
 
   const body = req.body || {};
-  let changed = false;
+  let nextStatusToApply = null;
+  let nextPayStatusToApply = null;
 
+  // Validate BOTH status and paymentStatus BEFORE mutating order or stock
   if (body.status !== undefined && String(body.status).trim() !== '') {
     const nextStatus = String(body.status).trim().toUpperCase();
     if (!ORDER_STATUSES.includes(nextStatus)) {
@@ -1533,7 +1625,6 @@ function handleUpdateOrderStatus(req, res) {
       });
     }
     if (order.status !== nextStatus) {
-      const prevStatus = order.status;
       const ALLOWED_TRANSITIONS = {
         PENDING: ['CONFIRMED', 'SHIPPING', 'CANCELLED'],
         CONFIRMED: ['SHIPPING', 'COMPLETED', 'CANCELLED'],
@@ -1541,32 +1632,14 @@ function handleUpdateOrderStatus(req, res) {
         COMPLETED: [],
         CANCELLED: []
       };
-      const allowed = ALLOWED_TRANSITIONS[prevStatus] || [];
+      const allowed = ALLOWED_TRANSITIONS[order.status] || [];
       if (!allowed.includes(nextStatus)) {
         return res.status(400).json({
-          error: `Không thể chuyển trạng thái đơn từ ${prevStatus} sang ${nextStatus}.`,
+          error: `Không thể chuyển trạng thái đơn từ ${order.status} sang ${nextStatus}.`,
           code: 'INVALID_STATE_TRANSITION'
         });
       }
-      order.status = nextStatus;
-      if (
-        order.paymentMethod === 'TRANSFER_ON_DELIVERY' &&
-        (nextStatus === 'SHIPPING' || nextStatus === 'COMPLETED')
-      ) {
-        order.vietqrUnlocked = true;
-      }
-      if (nextStatus === 'CANCELLED' && prevStatus !== 'CANCELLED' && !order.stockRestored) {
-        for (const item of order.items || []) {
-          const prod = db.products.find((p) => p.id === item.productId);
-          if (prod && typeof prod.stockQty === 'number') {
-            const restore = Number(item.baseUnitsDeducted) || item.quantity || 0;
-            prod.stockQty += restore;
-            if (prod.stockQty > 0) prod.inStock = true;
-          }
-        }
-        order.stockRestored = true;
-      }
-      changed = true;
+      nextStatusToApply = nextStatus;
     }
   }
 
@@ -1584,9 +1657,37 @@ function handleUpdateOrderStatus(req, res) {
           code: 'INVALID_PAYMENT_TRANSITION'
         });
       }
-      order.paymentStatus = nextPayStatus;
-      changed = true;
+      nextPayStatusToApply = nextPayStatus;
     }
+  }
+
+  let changed = false;
+  if (nextStatusToApply) {
+    const prevStatus = order.status;
+    order.status = nextStatusToApply;
+    if (
+      order.paymentMethod === 'TRANSFER_ON_DELIVERY' &&
+      (nextStatusToApply === 'SHIPPING' || nextStatusToApply === 'COMPLETED')
+    ) {
+      order.vietqrUnlocked = true;
+    }
+    if (nextStatusToApply === 'CANCELLED' && prevStatus !== 'CANCELLED' && !order.stockRestored) {
+      for (const item of order.items || []) {
+        const prod = db.products.find((p) => p.id === item.productId);
+        if (prod && typeof prod.stockQty === 'number') {
+          const restore = roundStock(Number(item.baseUnitsDeducted) || item.quantity || 0);
+          prod.stockQty = roundStock(prod.stockQty + restore);
+          if (prod.stockQty > 0) prod.inStock = true;
+        }
+      }
+      order.stockRestored = true;
+    }
+    changed = true;
+  }
+
+  if (nextPayStatusToApply) {
+    order.paymentStatus = nextPayStatusToApply;
+    changed = true;
   }
 
   if (changed || body.note) {
@@ -1613,20 +1714,29 @@ app.put('/api/orders/:id/status', requireMemberShop, handleUpdateOrderStatus);
 // ============================================================================
 // 6. Admin Portal APIs (Shop Registration Verification, Audit Logs, Stats)
 // ============================================================================
-app.post('/api/admin/login', (req, res) => {
+app.post('/api/admin/login', adminLoginLimiter, (req, res) => {
+  const creds = getAdminCredentials();
+  if (!creds.username || !creds.password) {
+    return res.status(503).json({
+      error: 'Tài khoản Admin chưa được cấu hình qua biến môi trường ADMIN_USER / ADMIN_PASS.',
+      code: 'ADMIN_NOT_CONFIGURED'
+    });
+  }
   const body = req.body || {};
   const username = String(body.username || '').trim();
   const password = String(body.password || '');
   if (
-    username !== ADMIN_CREDENTIALS.username ||
-    password !== ADMIN_CREDENTIALS.password
+    !username ||
+    !password ||
+    !safeEqualStr(username, creds.username) ||
+    !safeEqualStr(password, creds.password)
   ) {
     return res.status(401).json({ error: 'Tài khoản hoặc mật khẩu Admin không đúng.' });
   }
   const token = createToken('__ADMIN__', getAuthSecret());
   return res.json({
     token,
-    admin: { username: ADMIN_CREDENTIALS.username }
+    admin: { username: creds.username }
   });
 });
 
@@ -1718,7 +1828,13 @@ app.patch('/api/admin/shops/:id/bank-approval', requireAdmin, (req, res) => {
   if (!shop.pendingBankChange) {
     return res.status(400).json({ error: 'Cửa hàng không có yêu cầu đổi tài khoản VietQR đang chờ duyệt.' });
   }
-  const approve = Boolean(req.body && req.body.approve !== false);
+  if (!req.body || typeof req.body.approve !== 'boolean') {
+    return res.status(400).json({
+      error: 'Thiếu trường approve (phải là boolean true hoặc false).',
+      code: 'INVALID_APPROVE_FLAG'
+    });
+  }
+  const approve = req.body.approve;
   const prevAcc = shop.bankAccountNo;
   const nextAcc = shop.pendingBankChange.bankAccountNo;
   if (approve) {
@@ -1804,11 +1920,22 @@ app.use((err, req, res, next) => {
 let serverInstance = null;
 
 function startServer(port = PORT) {
+  if (process.env.NODE_ENV === 'production') {
+    const authSec = String(process.env.AUTH_SECRET || '').trim();
+    const creds = getAdminCredentials();
+    if (authSec.length < 16 || !creds.username || creds.password.length < 8) {
+      return Promise.reject(
+        new Error(
+          'Production yêu cầu cấu hình AUTH_SECRET (>=16 ký tự), ADMIN_USER và ADMIN_PASS (>=8 ký tự).'
+        )
+      );
+    }
+  }
   return new Promise((resolve, reject) => {
     const srv = app.listen(port, () => {
       serverInstance = srv;
       console.log(
-        `[VinhPhu-SalesMap] Server running at http://localhost:${srv.address().port}`
+        `[ThangDien-SalesMap] Server running at http://localhost:${srv.address().port}`
       );
       resolve(srv);
     });
@@ -1818,7 +1945,7 @@ function startServer(port = PORT) {
 
 if (require.main === module) {
   startServer(PORT).catch((err) => {
-    console.error('[VinhPhu-SalesMap] Failed to start server:', err.message);
+    console.error('[ThangDien-SalesMap] Failed to start server:', err.message);
     process.exit(1);
   });
 }

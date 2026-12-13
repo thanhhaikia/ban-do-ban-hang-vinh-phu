@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Trang Quản Trị Admin — Bản Đồ Bán Hàng Vĩnh Phú (50km)</title>
+  <title>Trang Quản Trị Admin — Bản Đồ Bán Hàng Xã Thăng Điền (Siri Nono · 50km)</title>
+  <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -169,7 +170,10 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>🛡️ Quản Trị Admin — Bản Đồ Bán Hàng Vĩnh Phú (Vùng 50km)</h1>
+    <h1>
+      <img src="/assets/siri-nono-emblem.png" alt="Logo Siri Nono" width="34" height="34" style="border-radius:9px;border:1.5px solid rgba(45,212,191,0.65);" />
+      <span>Quản Trị Admin — Bản Đồ Bán Hàng Xã Thăng Điền (TP. Đà Nẵng · 50km)</span>
+    </h1>
     <div style="display:flex;gap:10px;align-items:center;">
       <a href="/">← Quay lại Bản đồ Bán hàng</a>
       <button type="button" id="btnAdminLogout" class="hidden">Đăng xuất Admin</button>
@@ -179,7 +183,13 @@
   <main class="container">
     <!-- LOGIN VIEW -->
     <section id="adminLoginView" class="login-card">
-      <h2>Đăng nhập Quản trị viên</h2>
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
+        <img src="/assets/siri-nono-emblem.png" alt="Logo Siri Nono" width="48" height="48" style="border-radius:12px;border:1.5px solid rgba(45,212,191,0.7);" />
+        <div>
+          <h2 style="margin:0;">Đăng nhập Quản trị viên</h2>
+          <div style="font-size:12px;color:#0f766e;font-weight:700;">Siri Nono · Bản Đồ Bán Hàng Xã Thăng Điền</div>
+        </div>
+      </div>
       <p>Xem toàn bộ thông tin hồ sơ đăng ký của các shop, duyệt hiển thị lên bản đồ và kiểm soát nhật ký thay đổi VietQR.</p>
       <div id="loginError" class="error-box hidden"></div>
       <form id="adminLoginForm">

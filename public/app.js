@@ -10,8 +10,8 @@
   // Constants & Fallback Configuration
   // --------------------------------------------------------------------------
   const DEFAULT_CENTER = {
-    name: 'Vinh Phú, Bình Trung, Thăng Bình, Quảng Nam',
-    shortName: 'Vinh Phú, Bình Trung',
+    name: 'Xã Thăng Điền, TP. Đà Nẵng (tâm Vĩnh Phú)',
+    shortName: 'Xã Thăng Điền, TP. Đà Nẵng',
     lat: 15.6566664,
     lng: 108.4103258
   };
@@ -420,13 +420,13 @@
       interactive: false
     });
 
-    // Vinh Phú Center Anchor Marker
+    // Xã Thăng Điền (tâm Vĩnh Phú) Center Anchor Marker with Siri Nono Emblem
     const centerIcon = L.divIcon({
       className: 'custom-map-marker',
       html: `
-        <div class="center-hub-pin" title="Tâm Vinh Phú, Bình Trung">
+        <div class="center-hub-pin" title="Tâm Xã Thăng Điền, TP. Đà Nẵng (Vĩnh Phú) · Siri Nono">
           <div class="center-hub-pulse"></div>
-          <div class="center-hub-core"></div>
+          <img src="/assets/siri-nono-emblem.png" alt="Siri Nono" style="width:28px;height:28px;border-radius:50%;border:2px solid #ffffff;box-shadow:0 0 0 2px #0f766e, 0 2px 8px rgba(15,118,110,0.45);position:relative;z-index:2;object-fit:cover;" />
         </div>
       `,
       iconSize: [36, 36],
@@ -440,9 +440,9 @@
       .addTo(map)
       .bindPopup(`
         <div>
-          <div class="map-popup-title">🎯 Tâm Bản Đồ: Vinh Phú, Bình Trung</div>
+          <div class="map-popup-title">🎯 Tâm Bản Đồ: Xã Thăng Điền (Vĩnh Phú)</div>
           <div class="map-popup-meta">
-            Huyện Thăng Bình, Tỉnh Quảng Nam<br/>
+            Thành phố Đà Nẵng (sáp nhập từ Bình Trung, Bình An, Bình Tú)<br/>
             Tọa độ gốc: <strong>${center.lat.toFixed(6)}, ${center.lng.toFixed(6)}</strong><br/>
             Vùng phủ sóng thương mại: <strong>Bán kính ${state.config.maxRadiusKm} km</strong>
           </div>
@@ -490,8 +490,227 @@
     });
   }
 
+  // --------------------------------------------------------------------------
+  // 3D Satellite Terrain Mode (Lazy-loaded MapLibre GL JS + AWS Terrarium DEM)
+  // --------------------------------------------------------------------------
+  let mapLibrePromise = null;
+  function loadMapLibreAssets() {
+    if (window.maplibregl) return Promise.resolve(window.maplibregl);
+    if (mapLibrePromise) return mapLibrePromise;
+    mapLibrePromise = new Promise((resolve, reject) => {
+      if (!document.getElementById('maplibre-gl-css')) {
+        const link = document.createElement('link');
+        link.id = 'maplibre-gl-css';
+        link.rel = 'stylesheet';
+        link.href = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css';
+        document.head.appendChild(link);
+      }
+      const script = document.createElement('script');
+      script.src = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js';
+      script.async = true;
+      script.onload = () => (window.maplibregl ? resolve(window.maplibregl) : reject(new Error('MapLibre không khởi tạo được')));
+      script.onerror = () => reject(new Error('Không thể tải thư viện bản đồ 3D (MapLibre GL JS)'));
+      document.head.appendChild(script);
+    });
+    return mapLibrePromise;
+  }
+
+  function buildGeoJsonCircle(lat, lng, radiusKm, points = 96) {
+    const coords = [];
+    const latRad = (lat * Math.PI) / 180;
+    const degLat = radiusKm / 110.574;
+    const degLng = radiusKm / (111.32 * Math.cos(latRad));
+    for (let i = 0; i <= points; i++) {
+      const angle = (i / points) * Math.PI * 2;
+      coords.push([lng + degLng * Math.cos(angle), lat + degLat * Math.sin(angle)]);
+    }
+    return {
+      type: 'Feature',
+      geometry: { type: 'Polygon', coordinates: [coords] },
+      properties: {}
+    };
+  }
+
+  function destroyMap3D() {
+    if (state.map3dMarkers && state.map3dMarkers.length) {
+      state.map3dMarkers.forEach((m) => m.remove());
+      state.map3dMarkers = [];
+    }
+    if (state.map3d) {
+      try {
+        const c = state.map3d.getCenter();
+        const z = state.map3d.getZoom();
+        if (state.map && c) {
+          state.map.setView([c.lat, c.lng], Math.round(z), { animate: false });
+        }
+        state.map3d.remove();
+      } catch (_) {}
+      state.map3d = null;
+    }
+    const el3d = document.getElementById('map3d');
+    if (el3d) el3d.classList.add('hidden');
+  }
+
+  function syncMap3DMarkers() {
+    if (!state.map3d || !window.maplibregl) return;
+    if (state.map3dMarkers && state.map3dMarkers.length) {
+      state.map3dMarkers.forEach((m) => m.remove());
+    }
+    state.map3dMarkers = [];
+
+    const center = state.config.center;
+    // Siri Nono Center Pin
+    const centerEl = document.createElement('div');
+    centerEl.innerHTML = `<img src="/assets/siri-nono-emblem.png" alt="Tâm Xã Thăng Điền" title="Tâm Xã Thăng Điền, TP. Đà Nẵng (Siri Nono)" style="width:32px;height:32px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 2px #0f766e,0 4px 12px rgba(0,0,0,0.4);cursor:pointer;" />`;
+    state.map3dMarkers.push(
+      new window.maplibregl.Marker({ element: centerEl })
+        .setLngLat([center.lng, center.lat])
+        .addTo(state.map3d)
+    );
+
+    // Customer delivery pin
+    if (state.customerLoc) {
+      const custEl = document.createElement('div');
+      custEl.className = 'map3d-pin';
+      custEl.style.borderColor = '#2563eb';
+      custEl.innerHTML = `<span>📍</span><span>Vị trí bạn</span>`;
+      state.map3dMarkers.push(
+        new window.maplibregl.Marker({ element: custEl })
+          .setLngLat([state.customerLoc.lng, state.customerLoc.lat])
+          .addTo(state.map3d)
+      );
+    }
+
+    // Approved Shop Pins
+    (state.searchResults || []).forEach((item) => {
+      const shop = item.shop;
+      if (!shop || !Number.isFinite(Number(shop.lat)) || !Number.isFinite(Number(shop.lng))) return;
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'map3d-pin';
+      el.style.borderColor = shop.categoryColor || '#0f766e';
+      el.innerHTML = `<span>${shop.categoryIcon || '🏪'}</span><span>${escapeHtml(shop.shopName)}</span>`;
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openShopDrawer(shop.id);
+      });
+      state.map3dMarkers.push(
+        new window.maplibregl.Marker({ element: el })
+          .setLngLat([Number(shop.lng), Number(shop.lat)])
+          .addTo(state.map3d)
+      );
+    });
+  }
+
+  async function initMap3D() {
+    const el3d = document.getElementById('map3d');
+    if (!el3d) return;
+    el3d.classList.remove('hidden');
+
+    const maplibregl = await loadMapLibreAssets();
+    const center = state.map ? state.map.getCenter() : state.config.center;
+    const zoom = state.map ? Math.max(10.5, state.map.getZoom() - 0.5) : 12;
+
+    if (state.map3d) {
+      state.map3d.resize();
+      syncMap3DMarkers();
+      return;
+    }
+
+    const map3d = new maplibregl.Map({
+      container: 'map3d',
+      center: [center.lng, center.lat],
+      zoom,
+      pitch: 58,
+      bearing: -15,
+      maxPitch: 68,
+      antialias: true,
+      style: {
+        version: 8,
+        sources: {
+          esriSat: {
+            type: 'raster',
+            tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+            tileSize: 256,
+            attribution: 'Tiles © Esri'
+          },
+          esriLabels: {
+            type: 'raster',
+            tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
+            tileSize: 256
+          },
+          esriRoads: {
+            type: 'raster',
+            tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'],
+            tileSize: 256
+          },
+          terrainDem: {
+            type: 'raster-dem',
+            tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+            encoding: 'terrarium',
+            tileSize: 256,
+            maxzoom: 14
+          }
+        },
+        layers: [
+          { id: 'esri-sat-layer', type: 'raster', source: 'esriSat' },
+          { id: 'esri-roads-layer', type: 'raster', source: 'esriRoads', paint: { 'raster-opacity': 0.85 } },
+          { id: 'esri-labels-layer', type: 'raster', source: 'esriLabels', paint: { 'raster-opacity': 0.95 } }
+        ],
+        terrain: { source: 'terrainDem', exaggeration: 1.45 }
+      }
+    });
+
+    map3d.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+
+    map3d.on('load', () => {
+      const radiusCircle = buildGeoJsonCircle(
+        state.config.center.lat,
+        state.config.center.lng,
+        state.config.maxRadiusKm || 50
+      );
+      map3d.addSource('coverage-50km', { type: 'geojson', data: radiusCircle });
+      map3d.addLayer({
+        id: 'coverage-50km-fill',
+        type: 'fill',
+        source: 'coverage-50km',
+        paint: { 'fill-color': '#14b8a6', 'fill-opacity': 0.06 }
+      });
+      map3d.addLayer({
+        id: 'coverage-50km-line',
+        type: 'line',
+        source: 'coverage-50km',
+        paint: { 'line-color': '#2dd4bf', 'line-width': 2.5, 'line-dasharray': [3, 2] }
+      });
+      syncMap3DMarkers();
+    });
+
+    map3d.on('click', (e) => {
+      if (state.pickerMode && e.lngLat) {
+        handleMapPickerClick(e.lngLat.lat, e.lngLat.lng);
+      }
+    });
+
+    state.map3d = map3d;
+  }
+
   function switchBaseLayer(mode) {
     if (!state.map) return;
+    if (mode === '3d') {
+      state.layers.activeBase = '3d';
+      document.getElementById('btnLayerStreet').classList.remove('active');
+      document.getElementById('btnLayerSatellite').classList.remove('active');
+      const btn3d = document.getElementById('btnLayer3D');
+      if (btn3d) btn3d.classList.add('active');
+      showToast('Đang bật bản đồ 3D vệ tinh địa hình (kéo chuột phải hoặc 2 ngón để xoay/nghiêng góc 3D)...');
+      initMap3D().catch((err) => {
+        showToast(err.message || 'Không thể bật chế độ 3D, quay lại chế độ Vệ tinh 2D.', 'error');
+        switchBaseLayer('satellite');
+      });
+      return;
+    }
+
+    destroyMap3D();
     if (mode === 'satellite') {
       if (state.map.hasLayer(state.layers.street)) state.map.removeLayer(state.layers.street);
       if (!state.map.hasLayer(state.layers.satellite)) state.map.addLayer(state.layers.satellite);
@@ -504,6 +723,8 @@
 
     document.getElementById('btnLayerStreet').classList.toggle('active', state.layers.activeBase === 'street');
     document.getElementById('btnLayerSatellite').classList.toggle('active', state.layers.activeBase === 'satellite');
+    const btn3d = document.getElementById('btnLayer3D');
+    if (btn3d) btn3d.classList.remove('active');
   }
 
   function updateCustomerMarkerPopup() {
@@ -515,7 +736,7 @@
         <div class="map-popup-title">📍 Vị trí nhận hàng của bạn</div>
         <div class="map-popup-meta">
           Tọa độ: <strong>${lat.toFixed(6)}, ${lng.toFixed(6)}</strong><br/>
-          Cách tâm Vinh Phú: <strong>${formatKm(distCenter)}</strong><br/>
+          Cách tâm Xã Thăng Điền: <strong>${formatKm(distCenter)}</strong><br/>
           <em>(Kéo thả ghim này hoặc nhấn "Chọn điểm nhận hàng" để đổi vị trí tính khoảng cách & phí ship)</em>
         </div>
         <div class="map-popup-btns">
@@ -550,7 +771,7 @@
 
     if (opts.announce) {
       const distCenter = haversineKm(state.config.center.lat, state.config.center.lng, cleanLat, cleanLng);
-      showToast(`Đã cập nhật vị trí nhận hàng (cách tâm Vinh Phú ${formatKm(distCenter)})`);
+      showToast(`Đã cập nhật vị trí nhận hàng (cách tâm Xã Thăng Điền ${formatKm(distCenter)})`);
     }
 
     if (opts.refreshSearch !== false) {
@@ -568,7 +789,7 @@
     const distCenter = haversineKm(state.config.center.lat, state.config.center.lng, lat, lng);
     const isNearCenter = distCenter < 0.08;
     const labelText = `${lat.toFixed(4)}, ${lng.toFixed(4)} · ${
-      isNearCenter ? 'Tâm Vinh Phú (0.0 km)' : `Cách Vinh Phú ${formatKm(distCenter)}`
+      isNearCenter ? 'Tâm Xã Thăng Điền (0.0 km)' : `Cách Xã Thăng Điền ${formatKm(distCenter)}`
     }`;
 
     const headerEl = document.getElementById('headerCustomerCoords');
@@ -577,7 +798,7 @@
     const mobileEl = document.getElementById('mobileCustomerCoords');
     if (mobileEl) {
       mobileEl.textContent = `📍 Nhận hàng: ${
-        isNearCenter ? 'Tâm Vinh Phú' : `${lat.toFixed(4)}, ${lng.toFixed(4)} (${formatKm(distCenter)})`
+        isNearCenter ? 'Tâm Xã Thăng Điền' : `${lat.toFixed(4)}, ${lng.toFixed(4)} (${formatKm(distCenter)})`
       }`;
     }
 
@@ -586,7 +807,7 @@
 
     const checkoutCoord = document.getElementById('checkoutCoordReadout');
     if (checkoutCoord) {
-      checkoutCoord.innerHTML = `📍 Tọa độ nhận hàng: <strong>${lat.toFixed(6)}, ${lng.toFixed(6)}</strong> (Cách tâm Vinh Phú ${formatKm(distCenter)}) · <a href="${buildGoogleMapsPinUrl(lat, lng)}" target="_blank" rel="noopener">Xem Google Maps ↗</a>`;
+      checkoutCoord.innerHTML = `📍 Tọa độ nhận hàng: <strong>${lat.toFixed(6)}, ${lng.toFixed(6)}</strong> (Cách tâm Xã Thăng Điền ${formatKm(distCenter)}) · <a href="${buildGoogleMapsPinUrl(lat, lng)}" target="_blank" rel="noopener">Xem Google Maps ↗</a>`;
     }
   }
 
@@ -636,7 +857,7 @@
 
     if (mode === 'reg_shop' || mode === 'prof_shop') {
       titleEl.textContent = '🏪 Chấm chọn vị trí thực tế của Cửa hàng trên bản đồ';
-      descEl.textContent = `Nhấp vào vị trí cửa hàng của bạn (Bắt buộc nằm trong vòng ${state.config.maxRadiusKm}km từ tâm Vinh Phú, Bình Trung).`;
+      descEl.textContent = `Nhấp vào vị trí cửa hàng của bạn (Bắt buộc nằm trong vòng ${state.config.maxRadiusKm}km từ tâm Xã Thăng Điền, TP. Đà Nẵng).`;
     } else {
       titleEl.textContent = '📍 Chọn vị trí nhận hàng của bạn trên bản đồ';
       descEl.textContent = 'Nhấp chuột hoặc chạm lên bản đồ nơi bạn muốn cửa hàng giao tới.';
@@ -684,11 +905,11 @@
 
     if (isShopPick && dist > maxKm) {
       readoutEl.classList.add('invalid');
-      readoutEl.textContent = `✗ Tọa độ: ${lat.toFixed(5)}, ${lng.toFixed(5)} · Cách Vinh Phú ${formatKm(dist)} (Vượt quá giới hạn ${maxKm}km!)`;
+      readoutEl.textContent = `✗ Tọa độ: ${lat.toFixed(5)}, ${lng.toFixed(5)} · Cách Xã Thăng Điền ${formatKm(dist)} (Vượt quá giới hạn ${maxKm}km!)`;
       confirmBtn.disabled = true;
     } else {
       readoutEl.classList.remove('invalid');
-      readoutEl.textContent = `✓ Tọa độ: ${lat.toFixed(5)}, ${lng.toFixed(5)} · Cách tâm Vinh Phú: ${formatKm(dist)} ${
+      readoutEl.textContent = `✓ Tọa độ: ${lat.toFixed(5)}, ${lng.toFixed(5)} · Cách tâm Xã Thăng Điền: ${formatKm(dist)} ${
         isShopPick ? `(Hợp lệ ≤ ${maxKm}km)` : ''
       }`;
       confirmBtn.disabled = false;
@@ -980,6 +1201,7 @@
   }
 
   function renderMapShopMarkers(opts = {}) {
+    if (state.map3d) syncMap3DMarkers();
     if (!state.map || !state.layers.shopsGroup) return;
 
     state.layers.shopsGroup.clearLayers();
@@ -1212,7 +1434,7 @@
       document.getElementById('drawerShopMeta').innerHTML = `
         <div class="shop-detail-grid">
           <div><strong>👤 Chủ cơ sở:</strong> ${esc(shop.ownerName || 'Chủ shop')}</div>
-          <div><strong>📍 Khoảng cách tới bạn:</strong> <span style="color:#1d4ed8;font-weight:800;">${formatKm(shop.distanceKm)}</span> (Cách tâm Vinh Phú ${formatKm(shop.distanceFromCenterKm)})</div>
+          <div><strong>📍 Khoảng cách tới bạn:</strong> <span style="color:#1d4ed8;font-weight:800;">${formatKm(shop.distanceKm)}</span> (Cách tâm Xã Thăng Điền ${formatKm(shop.distanceFromCenterKm)})</div>
           <div><strong>📞 Điện thoại:</strong> <a href="tel:${esc(shop.phone)}"><strong>${esc(shop.phone)}</strong></a></div>
           <div><strong>✉️ Email:</strong> ${shop.email ? `<a href="mailto:${esc(shop.email)}">${esc(shop.email)}</a>` : 'Đang cập nhật'}</div>
           <div><strong>🏠 Địa chỉ:</strong> ${esc(shop.address)}</div>
@@ -2209,12 +2431,12 @@
     const dist = haversineKm(state.config.center.lat, state.config.center.lng, lat, lng);
     if (dist > maxKm) {
       badge.className = 'distance-validation-badge invalid';
-      badge.textContent = `✗ Cách tâm Vinh Phú, Bình Trung ${formatKm(dist)} — Vượt quá bán kính cho phép (${maxKm}km)!`;
+      badge.textContent = `✗ Cách tâm Xã Thăng Điền ${formatKm(dist)} — Vượt quá bán kính cho phép (${maxKm}km)!`;
       return false;
     }
 
     badge.className = 'distance-validation-badge valid';
-    badge.textContent = `✓ Cách tâm Vinh Phú, Bình Trung: ${formatKm(dist)} (Hợp lệ trong phạm vi ≤ ${maxKm}km)`;
+    badge.textContent = `✓ Cách tâm Xã Thăng Điền: ${formatKm(dist)} (Hợp lệ trong phạm vi ≤ ${maxKm}km)`;
     return true;
   }
 
@@ -2267,7 +2489,7 @@
     errBox.classList.add('hidden');
 
     if (!updateShopDistanceBadge('regLat', 'regLng', 'regDistanceValidation')) {
-      errBox.textContent = `Vị trí cửa hàng phải nằm trong phạm vi ≤ ${state.config.maxRadiusKm}km tính từ tâm Vinh Phú, Bình Trung.`;
+      errBox.textContent = `Vị trí cửa hàng phải nằm trong phạm vi ≤ ${state.config.maxRadiusKm}km tính từ tâm Xã Thăng Điền, TP. Đà Nẵng.`;
       errBox.classList.remove('hidden');
       return;
     }
@@ -2366,7 +2588,7 @@
         pillEl.style.color = '';
       }
     }
-    document.getElementById('dashShopMeta').textContent = `${shop.address}${shop.landmark ? ` (${shop.landmark})` : ''} · Tọa độ: ${Number(shop.lat).toFixed(5)}, ${Number(shop.lng).toFixed(5)} (Cách Vinh Phú ${formatKm(distCenter)}) · VietQR: ${shop.bankShortName} ${shop.bankAccountNo}`;
+    document.getElementById('dashShopMeta').textContent = `${shop.address}${shop.landmark ? ` (${shop.landmark})` : ''} · Tọa độ: ${Number(shop.lat).toFixed(5)}, ${Number(shop.lng).toFixed(5)} (Cách Xã Thăng Điền ${formatKm(distCenter)}) · VietQR: ${shop.bankShortName} ${shop.bankAccountNo}`;
 
     const products = Array.isArray(shop.products) ? shop.products : [];
     document.getElementById('dashProductCount').textContent = String(products.length);
@@ -2710,7 +2932,7 @@
 
     if (!updateShopDistanceBadge('profLat', 'profLng', 'profDistanceValidation')) {
       box.className = 'alert alert-error';
-      box.textContent = `Tọa độ ghim vượt quá bán kính ${state.config.maxRadiusKm}km từ tâm Vinh Phú, Bình Trung.`;
+      box.textContent = `Tọa độ ghim vượt quá bán kính ${state.config.maxRadiusKm}km từ tâm Xã Thăng Điền, TP. Đà Nẵng.`;
       box.classList.remove('hidden');
       return;
     }
@@ -2839,8 +3061,17 @@
       }
     };
 
-    // Brand Home -> Fly back to Vinh Phú 30km hub
+    // Brand Home -> Fly back to Xã Thăng Điền 50km hub (syncs both 2D & 3D)
     const flyToHub = () => {
+      if (state.map3d && state.layers.activeBase === '3d') {
+        state.map3d.flyTo({
+          center: [state.config.center.lng, state.config.center.lat],
+          zoom: 12.2,
+          pitch: 58,
+          bearing: -15
+        });
+        return;
+      }
       if (!state.map) return;
       state.map.setView([state.config.center.lat, state.config.center.lng], 12, { animate: true });
       if (state.layers.centerMarker) state.layers.centerMarker.openPopup();
@@ -2848,9 +3079,11 @@
     document.getElementById('brandHomeBtn').addEventListener('click', flyToHub);
     document.getElementById('btnResetCenter').addEventListener('click', flyToHub);
 
-    // Map Base Layer Switcher
+    // Map Base Layer Switcher (2D / Satellite / 3D)
     document.getElementById('btnLayerStreet').addEventListener('click', () => switchBaseLayer('street'));
     document.getElementById('btnLayerSatellite').addEventListener('click', () => switchBaseLayer('satellite'));
+    const btnLayer3D = document.getElementById('btnLayer3D');
+    if (btnLayer3D) btnLayer3D.addEventListener('click', () => switchBaseLayer('3d'));
 
     // Legend Toggle & Legend Category Filter
     document.getElementById('btnToggleLegend').addEventListener('click', () => {

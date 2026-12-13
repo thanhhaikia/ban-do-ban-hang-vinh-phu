@@ -23,21 +23,28 @@ function ensureDataDir() {
   }
 }
 
+function roundDecimal(val, decimals = 4) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  const factor = Math.pow(10, decimals);
+  return Math.round(num * factor) / factor;
+}
+
 function saveDb(db = dbCache) {
   if (!db) return;
   ensureDataDir();
   db.meta = db.meta || {};
   db.meta.updatedAt = new Date().toISOString();
   const payload = JSON.stringify(db, null, 2);
-  const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
+  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(tmpPath, payload, 'utf8');
     fs.renameSync(tmpPath, DB_PATH);
-  } catch (_) {
+  } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch (__) {}
-    fs.writeFileSync(DB_PATH, payload, 'utf8');
+    throw new Error(`Không thể lưu database an toàn: ${err.message}`);
   }
 }
 
@@ -49,9 +56,16 @@ function loadDb() {
     try {
       const raw = fs.readFileSync(DB_PATH, 'utf8');
       const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.shops) && parsed.shops.length > 0) {
-        dbCache = parsed;
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        !Array.isArray(parsed.shops) ||
+        !Array.isArray(parsed.products) ||
+        !Array.isArray(parsed.orders)
+      ) {
+        throw new Error('Cấu trúc schema db.json không hợp lệ (thiếu shops/products/orders).');
       }
+      dbCache = parsed;
     } catch (err) {
       const backupPath = `${DB_PATH}.corrupt.${Date.now()}.bak`;
       try {
@@ -63,9 +77,26 @@ function loadDb() {
   }
 
   if (!dbCache) {
-    const { buildInitialDatabase } = require('./data/seed');
-    dbCache = buildInitialDatabase();
-    saveDb(dbCache);
+    if (process.env.NODE_ENV === 'production') {
+      dbCache = {
+        meta: {
+          version: '4.2.0',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          authSecret: process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex')
+        },
+        shops: [],
+        products: [],
+        orders: [],
+        searchMisses: [],
+        auditLogs: []
+      };
+      saveDb(dbCache);
+    } else {
+      const { buildInitialDatabase } = require('./data/seed');
+      dbCache = buildInitialDatabase();
+      saveDb(dbCache);
+    }
   }
 
   dbCache.meta = dbCache.meta || {};
@@ -124,10 +155,10 @@ function normalizeUnitOptions(rawOptions, primaryUnit, primaryPrice, existingOpt
   const existingFactorByUnit = new Map();
   if (Array.isArray(existingOptions)) {
     for (const ex of existingOptions) {
-      if (ex && ex.unit && Number(ex.conversionFactor) >= 1) {
+      if (ex && ex.unit && Number.isFinite(Number(ex.conversionFactor)) && Number(ex.conversionFactor) > 0) {
         existingFactorByUnit.set(
           String(ex.unit).trim().toLowerCase(),
-          Math.max(1, Math.round(Number(ex.conversionFactor)))
+          Math.max(0.0001, roundDecimal(Number(ex.conversionFactor), 4))
         );
       }
     }
@@ -179,7 +210,10 @@ function normalizeUnitOptions(rawOptions, primaryUnit, primaryPrice, existingOpt
     const rawFactor = hasExplicitFactor
       ? Number(item.conversionFactor)
       : existingFactorByUnit.get(key) || 1;
-    const conversionFactor = Number.isFinite(rawFactor) && rawFactor >= 1 ? Math.round(rawFactor) : 1;
+    const conversionFactor =
+      Number.isFinite(rawFactor) && rawFactor > 0
+        ? Math.max(0.0001, roundDecimal(rawFactor, 4))
+        : 1;
 
     clean.push({
       unit: unitName,
@@ -231,9 +265,9 @@ function normalizeProductInput(input, shopId, shopCategory, existingProduct = nu
 
   const stockQty =
     input.stockQty !== undefined && input.stockQty !== ''
-      ? Math.max(0, Math.round(Number(input.stockQty) || 0))
+      ? Math.max(0, roundDecimal(Number(input.stockQty) || 0, 4))
       : base.stockQty !== undefined
-        ? base.stockQty
+        ? Math.max(0, roundDecimal(Number(base.stockQty) || 0, 4))
         : 50;
 
   let inStock;
@@ -397,7 +431,7 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
   const safeShop = includeInactiveProducts
     ? rawSafe
     : (() => {
-        const { businessCode, ...pubOnly } = rawSafe;
+        const { businessCode, pendingBankChange, ...pubOnly } = rawSafe;
         return pubOnly;
       })();
   const cat = findCategory(safeShop.category);

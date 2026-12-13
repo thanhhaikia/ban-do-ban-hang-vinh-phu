@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
-  <title>Bản Đồ Bán Hàng Thực Tế — Vinh Phú · Bình Trung (Bán kính 50km)</title>
-  <meta name="description" content="Nền tảng bản đồ bán hàng thực tế khu vực Vinh Phú, Bình Trung, Thăng Bình, Quảng Nam (bán kính 50km). Tìm mặt hàng gần nhất, xem bảng giá công khai, đặt giao tận nơi và thanh toán VietQR." />
+  <title>Bản Đồ Bán Hàng Xã Thăng Điền — TP. Đà Nẵng (Siri Nono · 50km)</title>
+  <meta name="description" content="Bản Đồ Bán Hàng Xã Thăng Điền, TP. Đà Nẵng (tâm Vĩnh Phú, bán kính 50km) — Siri Nono. Tìm mặt hàng gần nhất, xem bảng giá công khai, đặt giao tận nơi và thanh toán VietQR." />
+  <link rel="icon" type="image/png" href="/assets/favicon.png" />
 
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -24,19 +25,17 @@
 <body>
   <!-- TOP NAVIGATION HEADER -->
   <header class="topbar">
-    <div class="topbar-brand" id="brandHomeBtn" role="button" tabindex="0" title="Về tâm Vinh Phú, Bình Trung">
-      <div class="brand-logo" aria-hidden="true">
-        <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
-          <circle cx="16" cy="16" r="14" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" opacity="0.55" />
-          <path d="M16 6C11.58 6 8 9.58 8 14c0 5.75 8 12.5 8 12.5S24 19.75 24 14c0-4.42-3.58-8-8-8zm0 11a3 3 0 110-6 3 3 0 010 6z" fill="currentColor" />
-        </svg>
+    <div class="topbar-brand" id="brandHomeBtn" role="button" tabindex="0" title="Về tâm Xã Thăng Điền, TP. Đà Nẵng (Vĩnh Phú)">
+      <div class="brand-logo brand-logo-emblem">
+        <img src="/assets/siri-nono-emblem.png" alt="Logo Siri Nono" width="40" height="40" />
       </div>
       <div class="brand-text">
         <div class="brand-title-row">
-          <span class="brand-title">Bản Đồ Bán Hàng Vinh Phú</span>
+          <span class="brand-title">Bản Đồ Bán Hàng Xã Thăng Điền</span>
+          <span class="brand-siri-badge">Siri Nono</span>
           <span class="brand-radius-badge">Vùng 50km</span>
         </div>
-        <span class="brand-subtitle">Bình Trung · Thăng Bình · Quảng Nam (15.6567, 108.4103)</span>
+        <span class="brand-subtitle">Xã Thăng Điền · TP. Đà Nẵng (tâm Vĩnh Phú · 15.6567, 108.4103)</span>
       </div>
     </div>
 
@@ -46,7 +45,7 @@
         <span class="loc-dot" aria-hidden="true"></span>
         <div class="loc-meta">
           <span class="loc-label">Vị trí nhận hàng của bạn:</span>
-          <span class="loc-coords" id="headerCustomerCoords">15.6567, 108.4103 · Tâm Vinh Phú (0.0 km)</span>
+          <span class="loc-coords" id="headerCustomerCoords">15.6567, 108.4103 · Tâm Xã Thăng Điền (0.0 km)</span>
         </div>
       </div>
       <div class="loc-actions">
@@ -98,7 +97,7 @@
       <div class="mobile-sheet-header" id="mobileSheetToggle">
         <div class="sheet-grabber"></div>
         <div class="mobile-loc-row">
-          <span class="mobile-loc-text" id="mobileCustomerCoords">📍 Nhận hàng: Tâm Vinh Phú (0.0 km)</span>
+          <span class="mobile-loc-text" id="mobileCustomerCoords">📍 Nhận hàng: Tâm Xã Thăng Điền (0.0 km)</span>
           <div class="mobile-loc-btns">
             <button type="button" class="btn btn-xs btn-outline" id="btnMobilePickMap">Chấm vị trí</button>
             <button type="button" class="btn btn-xs btn-outline" id="btnMobileGps">GPS</button>
@@ -189,23 +188,27 @@
     </aside>
 
     <!-- RIGHT INTERACTIVE MAP PANE -->
-    <section class="map-pane" aria-label="Bản đồ thực tế Vinh Phú Bình Trung 50km">
+    <section class="map-pane" aria-label="Bản đồ thực tế Xã Thăng Điền TP. Đà Nẵng 50km">
       <div id="map" class="leaflet-map-canvas"></div>
+      <div id="map3d" class="map3d-canvas hidden" aria-label="Bản đồ 3D vệ tinh thực tế Xã Thăng Điền"></div>
 
       <!-- Floating Top-Left Layer & Quick View Controls -->
       <div class="map-overlay-top">
-        <div class="layer-switcher" role="group" aria-label="Chế độ nền bản đồ">
+        <div class="layer-switcher" role="group" aria-label="Chế độ nền bản đồ 2D, Vệ tinh, 3D">
           <button type="button" class="layer-btn active" id="btnLayerStreet" data-layer="street">
-            🗺️ Đường phố
+            🗺️ 2D Đường phố
           </button>
           <button type="button" class="layer-btn" id="btnLayerSatellite" data-layer="satellite">
-            🛰️ Vệ tinh thực tế
+            🛰️ Vệ tinh
+          </button>
+          <button type="button" class="layer-btn" id="btnLayer3D" data-layer="3d">
+            🏔️ 3D Thực tế
           </button>
         </div>
 
         <div class="map-quick-tools">
-          <button type="button" class="map-tool-btn" id="btnResetCenter" title="Quay về tâm Vinh Phú, Bình Trung (vòng phủ sóng 50km)">
-            🎯 Tâm Vinh Phú (50km)
+          <button type="button" class="map-tool-btn" id="btnResetCenter" title="Quay về tâm Xã Thăng Điền, TP. Đà Nẵng (vòng phủ sóng 50km)">
+            🎯 Tâm Thăng Điền (50km)
           </button>
           <button type="button" class="map-tool-btn" id="btnMapPickCustomer" title="Chấm chọn vị trí giao hàng trên bản đồ">
             📍 Chọn điểm nhận hàng
@@ -218,7 +221,7 @@
         <div class="picker-banner-content">
           <div class="picker-title" id="pickerBannerTitle">Đang chọn vị trí trên bản đồ</div>
           <div class="picker-desc" id="pickerBannerDesc">Hãy nhấp chuột (hoặc chạm) vào đúng vị trí thực tế trên bản đồ.</div>
-          <div class="picker-readout" id="pickerBannerReadout">Tọa độ: 15.6567, 108.4103 · Cách tâm Vinh Phú: 0.00 km</div>
+          <div class="picker-readout" id="pickerBannerReadout">Tọa độ: 15.6567, 108.4103 · Cách tâm Xã Thăng Điền: 0.00 km</div>
         </div>
         <div class="picker-banner-actions">
           <button type="button" class="btn btn-sm btn-primary" id="btnConfirmPickedCoord">Xác nhận vị trí</button>
@@ -252,7 +255,7 @@
         <div class="legend-body" id="legendBody">
           <div class="legend-item">
             <span class="legend-swatch swatch-center"></span>
-            <span>Tâm Vinh Phú, Bình Trung</span>
+            <span>Tâm Xã Thăng Điền (Vĩnh Phú)</span>
           </div>
           <div class="legend-item">
             <span class="legend-swatch swatch-customer"></span>
@@ -405,7 +408,7 @@
 
               <div class="form-group">
                 <label for="custAddress">Địa chỉ nhận hàng chi tiết <span class="req">*</span></label>
-                <input type="text" id="custAddress" required placeholder="Số nhà, thôn/tổ, xã/thị trấn (VD: Thôn Vinh Phú, xã Bình Trung, Thăng Bình)" />
+                <input type="text" id="custAddress" required placeholder="Số nhà, thôn/tổ, xã/phường (VD: Khu vực Vĩnh Phú, Xã Thăng Điền, TP. Đà Nẵng)" />
               </div>
 
               <div class="form-group">
@@ -512,7 +515,7 @@
         <div class="merchant-guard-banner">
           <div class="guard-shield" aria-hidden="true">🛡️</div>
           <div class="guard-text">
-            <strong>Quy chế Bản đồ Thương mại Vinh Phú - Bình Trung (50km):</strong>
+            <strong>Quy chế Bản Đồ Bán Hàng Xã Thăng Điền — TP. Đà Nẵng (50km):</strong>
             <span>"Chỉ cửa hàng đăng ký tài khoản thành viên mới được ghim vị trí và cập nhật bảng giá mặt hàng lên bản đồ."</span>
           </div>
         </div>
@@ -550,7 +553,7 @@
 
               <div class="section-box demo-credentials-box">
                 <h3>⚡ Kiểm thử nhanh (Tài khoản Shop Mẫu)</h3>
-                <p class="text-muted">Nhấn 1 chạm để tự động điền thông tin đăng nhập cửa hàng thành viên mẫu quanh Vinh Phú - Bình Trung:</p>
+                <p class="text-muted">Nhấn 1 chạm để tự động điền thông tin đăng nhập cửa hàng thành viên mẫu quanh Xã Thăng Điền, TP. Đà Nẵng:</p>
                 <div class="demo-shop-buttons" id="demoShopButtons">
                   <button type="button" class="btn btn-outline btn-block" id="btnFillDemoDefault">
                     🔑 Điền nhanh tài khoản Shop mẫu #1 (1 chạm)
@@ -559,7 +562,7 @@
                 <div class="demo-hint-box">
                   <strong>Quyền lợi sau khi đăng nhập:</strong>
                   <ul>
-                    <li>Cập nhật tọa độ ghim thực tế (trong bán kính ≤ 50km từ Vinh Phú)</li>
+                    <li>Cập nhật tọa độ ghim thực tế (trong bán kính ≤ 50km từ Xã Thăng Điền)</li>
                     <li>Thêm / sửa / xóa Bảng khai kê mặt hàng đa đơn vị tính (Thùng, Lốc, Bao, Cây, Kg...)</li>
                     <li>Cấu hình tài khoản ngân hàng tạo mã <strong>VietQR động</strong> tự động khi khách đặt mua</li>
                     <li>Tiếp nhận đơn hàng, xác nhận giao hàng và xem đường đi tới vị trí khách hàng</li>
@@ -575,7 +578,7 @@
               <div class="section-box-header">
                 <div>
                   <h3>Đăng ký Thành viên & Ghim Cửa hàng lên Bản đồ (≤ 50km)</h3>
-                  <p class="text-muted">Tất cả cửa hàng trong vòng 50km tính từ Vinh Phú, Bình Trung, Thăng Bình đều được đăng ký ghim vị trí thực tế.</p>
+                  <p class="text-muted">Tất cả cửa hàng trong vòng 50km tính từ tâm Xã Thăng Điền, TP. Đà Nẵng (khu vực Vĩnh Phú) đều được đăng ký ghim vị trí thực tế.</p>
                 </div>
               </div>
 
@@ -624,7 +627,29 @@
                   <div class="form-row-2">
                     <div class="form-group">
                       <label for="regCommune">Xã / Thị trấn / Phường <span class="req">*</span></label>
-                      <input type="text" id="regCommune" required placeholder="VD: Xã Bình Trung, Thăng Bình" />
+                      <input type="text" id="regCommune" list="commune50kmList" required placeholder="VD: Xã Thăng Điền, TP. Đà Nẵng" />
+                      <datalist id="commune50kmList">
+                        <option value="Xã Thăng Điền">Bình Trung, Bình An, Bình Tú cũ</option>
+                        <option value="Xã Thăng Bình">Hà Lam, Bình Nguyên, Bình Quý, Bình Phục cũ</option>
+                        <option value="Xã Thăng An">Bình Triều, Bình Giang, Bình Đào, Bình Minh, Bình Dương cũ</option>
+                        <option value="Xã Thăng Trường">Bình Nam, Bình Hải, Bình Sa cũ</option>
+                        <option value="Xã Thăng Phú">Bình Phú, Bình Quế cũ</option>
+                        <option value="Xã Đồng Dương">Bình Lãnh, Bình Trị, Bình Định cũ</option>
+                        <option value="Phường Tam Kỳ">TP. Tam Kỳ cũ</option>
+                        <option value="Phường Bàn Thạch">Tân Thạnh, Hòa Thuận, Tam Thăng cũ</option>
+                        <option value="Phường Quảng Phú">Tam Phú, Tam Thanh, An Phú cũ</option>
+                        <option value="Phường Hương Trà">An Sơn, Hòa Hương, Tam Ngọc cũ</option>
+                        <option value="Xã Chiên Đàn">Phú Thịnh, Tam Đàn, Tam Thái cũ</option>
+                        <option value="Xã Tây Hồ">Phú Ninh cũ</option>
+                        <option value="Xã Quế Sơn">Đông Phú, Quế Sơn cũ</option>
+                        <option value="Xã Nam Phước">Duy Xuyên cũ</option>
+                        <option value="Phường Hội An">TP. Hội An cũ</option>
+                        <option value="Phường Hội An Đông">Cẩm Châu, Cửa Đại, Cẩm Thanh cũ</option>
+                        <option value="Phường Điện Bàn">Vĩnh Điện, Điện Bàn cũ</option>
+                        <option value="Xã Núi Thành">Núi Thành cũ</option>
+                        <option value="Xã Tiên Phước">Tiên Kỳ, Tiên Phước cũ</option>
+                        <option value="Phường Hòa Xuân">Hòa Xuân, Hòa Phước cũ</option>
+                      </datalist>
                     </div>
                     <div class="form-group">
                       <label for="regOpenHours">Giờ mở cửa</label>
@@ -639,7 +664,7 @@
 
                   <div class="form-group">
                     <label for="regLandmark">Mốc chỉ đường dễ tìm (gần chợ, trường học, ngã ba...)</label>
-                    <input type="text" id="regLandmark" placeholder="VD: Cách chợ Bình Trung 100m, đối diện cổng trường Tiểu La" />
+                    <input type="text" id="regLandmark" placeholder="VD: Cách chợ Kế Xuyên 100m, Xã Thăng Điền (Bình Trung cũ)" />
                   </div>
 
                   <div class="form-group">
@@ -650,7 +675,7 @@
 
                 <!-- Col 2: Map Pin (<=50km) + Delivery + VietQR Bank -->
                 <div class="reg-col">
-                  <h4 class="sub-heading">2. Tọa độ Ghim Bản đồ (Bắt buộc ≤ 50km từ Vinh Phú)</h4>
+                  <h4 class="sub-heading">2. Tọa độ Ghim Bản đồ (Bắt buộc ≤ 50km từ Xã Thăng Điền)</h4>
                   <div class="pin-picker-box">
                     <div class="pin-picker-actions">
                       <button type="button" class="btn btn-primary btn-sm" id="btnRegPickOnMap">
@@ -673,7 +698,7 @@
                     </div>
 
                     <div class="distance-validation-badge valid" id="regDistanceValidation">
-                      ✓ Cách tâm Vinh Phú, Bình Trung: 0.29 km (Hợp lệ trong vùng ≤ 50km)
+                      ✓ Cách tâm Xã Thăng Điền: 0.29 km (Hợp lệ trong vùng ≤ 50km)
                     </div>
                   </div>
 
@@ -884,7 +909,7 @@
               <div class="form-row-2">
                 <div class="form-group">
                   <label for="prodDeliveryNote">Ghi chú giao hàng mặt hàng này</label>
-                  <input type="text" id="prodDeliveryNote" placeholder="VD: Giao nhanh 20 phút tại Bình Trung - Hà Lam" />
+                  <input type="text" id="prodDeliveryNote" placeholder="VD: Giao nhanh 20 phút tại Xã Thăng Điền - Xã Thăng Bình" />
                 </div>
                 <div class="form-group checkbox-inline-group">
                   <label class="checkbox-label">
@@ -995,7 +1020,7 @@
                     </div>
                   </div>
                   <div class="distance-validation-badge valid" id="profDistanceValidation">
-                    ✓ Khoảng cách tới tâm Vinh Phú: 0.00 km
+                    ✓ Khoảng cách tới tâm Xã Thăng Điền: 0.00 km
                   </div>
 
                   <div class="form-row-2 mt-3">

@@ -156,7 +156,7 @@ function assert(cond, msg) {
       '11. Idempotency replay returns same order with locked QR stripped & stock deducted once (600->555)'
     );
 
-    // 12-13. Order tracking & confirm-transfer require trackingToken or customerPhone
+    // 12-13. Order tracking & confirm-transfer require trackingToken or customerPhone, strip sensitive tokens & block locked QR confirm
     const unauthTrack = await req('/api/orders/' + ord1.data.order.orderCode);
     const unauthConfirm = await req('/api/orders/' + ord1.data.order.orderCode + '/confirm-transfer', {
       method: 'POST',
@@ -169,7 +169,37 @@ function assert(cond, msg) {
     const authTrack = await req(
       `/api/orders/${ord1.data.order.orderCode}?token=${encodeURIComponent(ord1.data.order.trackingToken)}`
     );
-    assert(authTrack.status === 200 && authTrack.data.vietqr === null, '13. Valid trackingToken retrieves order with VietQR still locked while PENDING');
+    assert(
+      authTrack.status === 200 &&
+        authTrack.data.vietqr === null &&
+        authTrack.data.order.trackingToken === undefined &&
+        authTrack.data.order.idempotencyKey === undefined,
+      '13. Valid trackingToken retrieves order with VietQR locked & trackingToken/idempotencyKey stripped'
+    );
+    const earlyConfirm = await req('/api/orders/' + ord1.data.order.orderCode + '/confirm-transfer', {
+      method: 'POST',
+      body: JSON.stringify({ trackingToken: ord1.data.order.trackingToken, transferNote: 'Too early' })
+    });
+    assert(
+      earlyConfirm.status === 400 && earlyConfirm.data.code === 'VIETQR_LOCKED',
+      '13b. confirm-transfer rejected (400 VIETQR_LOCKED) while TRANSFER_ON_DELIVERY is PENDING'
+    );
+    const crossCustomerReplay = await req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: 'shop-22',
+        idempotencyKey: idemKey,
+        customerName: 'Khach Khac',
+        customerPhone: '0909888777',
+        customerAddress: 'Xã Thăng Điền',
+        paymentMethod: 'TRANSFER_ON_DELIVERY',
+        items: [{ productId: 'prod-22-duabd', quantity: 1, selectedUnit: 'trái' }]
+      })
+    });
+    assert(
+      crossCustomerReplay.status === 409 && crossCustomerReplay.data.code === 'IDEMPOTENCY_CONFLICT',
+      '13c. Cross-customer idempotencyKey reuse returns 409 IDEMPOTENCY_CONFLICT'
+    );
 
     // 14-15. Unlock at SHIPPING, cancel restores stock to 600, State Machine blocks reopening CANCELLED
     const s22Login = await req('/api/auth/login', { method: 'POST', body: JSON.stringify({ login: '0905822022', password: '123456' }) });
@@ -263,6 +293,20 @@ function assert(cond, msg) {
         meAfterBankReq.data.shop.pendingBankChange.bankAccountNo === '999988887777',
       '19. Bank change held in pendingBankChange until Admin approves (active account unchanged)'
     );
+    const pubAfterBankReq = await req('/api/shops/shop-23');
+    assert(
+      pubAfterBankReq.status === 200 && pubAfterBankReq.data.shop.pendingBankChange === undefined,
+      '19b. Public /api/shops/:id strips pendingBankChange'
+    );
+    const missingApproveFlag = await req('/api/admin/shops/shop-23/bank-approval', {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer ' + adm.data.token },
+      body: JSON.stringify({})
+    });
+    assert(
+      missingApproveFlag.status === 400 && missingApproveFlag.data.code === 'INVALID_APPROVE_FLAG',
+      '19c. Bank approval rejects missing/non-boolean approve field (400)'
+    );
     const bankApprove = await req('/api/admin/shops/shop-23/bank-approval', {
       method: 'PATCH',
       headers: { Authorization: 'Bearer ' + adm.data.token },
@@ -294,7 +338,64 @@ function assert(cond, msg) {
     const catRes = await req('/api/catalog-templates');
     assert(catRes.data.templates.length === 115, '22. Catalog templates loaded cleanly (115 templates)');
 
-    console.log('=== ALL 22/22 SELF-CONTAINED P0 QA TESTS PASSED ===');
+    // 23. Fractional conversionFactor (< 1, e.g. 0.25 for 4m PVC pipe -> mét) preserved & deducted accurately
+    const pvcCreate = await req('/api/shops/me/products', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + s22Login.data.token },
+      body: JSON.stringify({
+        name: 'Ống PVC phi 21 test thập phân',
+        unit: 'cây 4m',
+        price: 40000,
+        stockQty: 10,
+        unitOptions: [
+          { unit: 'cây 4m', price: 40000, conversionFactor: 1 },
+          { unit: 'mét', price: 11000, conversionFactor: 0.25 }
+        ]
+      })
+    });
+    const metOpt = pvcCreate.data.product.unitOptions.find((u) => u.unit === 'mét');
+    assert(
+      pvcCreate.status === 201 && metOpt && metOpt.conversionFactor === 0.25,
+      '23. Fractional conversionFactor (0.25) preserved on product creation'
+    );
+    const pvcOrd = await req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: 'shop-22',
+        customerName: 'Khach Dien Nuoc',
+        customerPhone: '0905123789',
+        customerAddress: 'Xã Thăng Điền, TP. Đà Nẵng',
+        paymentMethod: 'CASH_COD',
+        items: [{ productId: pvcCreate.data.product.id, quantity: 4, selectedUnit: 'mét' }]
+      })
+    });
+    const s22AfterPvc = await req('/api/shops/shop-22');
+    const pvcAfter = s22AfterPvc.data.products.find((p) => p.id === pvcCreate.data.product.id);
+    assert(
+      pvcOrd.status === 201 && pvcAfter && pvcAfter.stockQty === 9,
+      '24. Ordering 4 mét (factor 0.25) deducts exactly 1 cây 4m (10 -> 9, not 4)'
+    );
+
+    // 25. Empty Admin login rejected (401)
+    const emptyAdmin = await req('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: '', password: '' })
+    });
+    assert(emptyAdmin.status === 401, '25. Empty Admin credentials rejected (401)');
+
+    // 26. Post-merger 2025/2026 administrative config verified (Xã Thăng Điền, TP. Đà Nẵng)
+    assert(
+      cfg.data.appName === 'Bản Đồ Bán Hàng Xã Thăng Điền' &&
+        cfg.data.center.commune === 'Xã Thăng Điền' &&
+        cfg.data.center.communeCode === '20848' &&
+        cfg.data.center.province === 'TP. Đà Nẵng' &&
+        cfg.data.center.district === null &&
+        Array.isArray(cfg.data.adminUnits50km) &&
+        cfg.data.adminUnits50km.length >= 20,
+      '26. Official post-merger administrative config verified (Xã Thăng Điền 20848, TP. Đà Nẵng 48)'
+    );
+
+    console.log('=== ALL 30/30 SELF-CONTAINED P0 QA TESTS PASSED ===');
   } finally {
     await new Promise((resolve) => srv.close(resolve));
     try {
