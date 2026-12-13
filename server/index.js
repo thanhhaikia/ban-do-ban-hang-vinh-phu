@@ -12,6 +12,7 @@ const {
   MAX_RADIUS_KM,
   RADIUS_FILTERS,
   VERIFICATION_STATUSES,
+  isDevMode,
   ADMIN_CREDENTIALS,
   getAdminCredentials,
   CATEGORIES,
@@ -65,6 +66,7 @@ const {
   generateOrderCode,
   normalizeProductInput,
   normalizeBankFields,
+  parseBool,
   isShopPubliclyVisible,
   formatShopPublic
 } = require('./store');
@@ -109,7 +111,7 @@ function requireMemberShop(req, res, next) {
       code: 'SHOP_NOT_FOUND'
     });
   }
-  if (process.env.NODE_ENV === 'production' && shop.isDemo) {
+  if (!isDevMode() && shop.isDemo) {
     return res.status(403).json({
       error: 'Tài khoản shop mẫu (demo) bị khóa trên môi trường production.',
       code: 'DEMO_DISABLED_IN_PRODUCTION'
@@ -147,8 +149,7 @@ function isOrderAccessAuthorized(req, order) {
     }
   }
   const suppliedToken = String(
-    (req.query && req.query.token) ||
-      req.headers['x-tracking-token'] ||
+    req.headers['x-tracking-token'] ||
       (req.body && req.body.trackingToken) ||
       ''
   ).trim();
@@ -323,16 +324,6 @@ function createNotification(db, { recipientType, recipientId, orderId, orderCode
   return notif;
 }
 
-function parseBool(val, fallback = true) {
-  if (val === undefined || val === null) return fallback;
-  if (typeof val === 'boolean') return val;
-  if (typeof val === 'number') return val !== 0;
-  const s = String(val).trim().toLowerCase();
-  if (s === 'false' || s === '0' || s === 'no' || s === 'off' || s === '') return false;
-  if (s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
-  return fallback;
-}
-
 function validateBankFields(bankObj) {
   const bin = String((bankObj && bankObj.bankBin) || '').trim();
   const accNo = String((bankObj && bankObj.bankAccountNo) || '').replace(/\s+/g, '');
@@ -503,7 +494,7 @@ app.get('/api/health', (req, res) => {
 
 app.get('/api/config', (req, res) => {
   const db = loadDb();
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd = !isDevMode();
   const demoShops = isProd
     ? []
     : db.shops.slice(0, 5).map((s) => ({
@@ -712,7 +703,7 @@ app.post('/api/auth/login', (req, res) => {
       .status(401)
       .json({ error: 'Thông tin đăng nhập hoặc mật khẩu không chính xác.' });
   }
-  if (process.env.NODE_ENV === 'production' && shop.isDemo) {
+  if (!isDevMode() && shop.isDemo) {
     return res.status(403).json({
       error: 'Tài khoản shop mẫu (demo) bị khóa đăng nhập trên môi trường production.',
       code: 'DEMO_DISABLED_IN_PRODUCTION'
@@ -1710,16 +1701,17 @@ app.post('/api/orders', (req, res) => {
   const paymentMeta = PAYMENT_METHODS.find((m) => m.id === paymentMethod);
   const vietqr = buildVietQr(shop, totalAmount, orderCode);
 
+  const shopShowPhone = parseBool(shop.showPhone, true);
+  const shopShowZalo = parseBool(shop.showZalo, true);
   const explicitShopZalo = String(shop.zaloPhone || '').replace(/[^\d]/g, '');
-  const shopZalo =
-    shop.showZalo !== false
-      ? explicitShopZalo || (shop.showPhone !== false ? String(shop.phone || '').replace(/[^\d]/g, '') : '')
-      : '';
+  const shopZalo = shopShowZalo
+    ? explicitShopZalo || (shopShowPhone ? String(shop.phone || '').replace(/[^\d]/g, '') : '')
+    : '';
   const shopSummary = {
     id: shop.id,
     shopName: shop.shopName,
     ownerName: shop.ownerName,
-    phone: shop.showPhone !== false ? shop.phone : '',
+    phone: shopShowPhone ? shop.phone : '',
     zaloPhone: shopZalo,
     zaloUrl: shopZalo ? `https://zalo.me/${shopZalo}` : '',
     email: shop.email,
@@ -2109,8 +2101,7 @@ app.put('/api/orders/:id/status', requireMemberShop, handleUpdateOrderStatus);
 // ============================================================================
 function hasStrictTrackingToken(req, order) {
   const token = String(
-    req.query.token ||
-      req.headers['x-tracking-token'] ||
+    req.headers['x-tracking-token'] ||
       (req.body && req.body.trackingToken) ||
       ''
   ).trim();
@@ -2209,7 +2200,7 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
     const payload = verifyToken(token, getAuthSecret());
     if (payload && payload.shopId && payload.shopId !== '__ADMIN__') {
       const shop = db.shops.find((s) => s.id === payload.shopId && s.active !== false);
-      if (shop && !(process.env.NODE_ENV === 'production' && shop.isDemo)) {
+      if (shop && !(!isDevMode() && shop.isDemo)) {
         channelKey = `SHOP:${shop.id}`;
         recipientType = 'SHOP';
         recipientId = shop.id;
@@ -2474,7 +2465,7 @@ app.use((err, req, res, next) => {
 let serverInstance = null;
 
 function startServer(port = PORT) {
-  if (process.env.NODE_ENV === 'production') {
+  if (!isDevMode()) {
     const authSec = String(process.env.AUTH_SECRET || '').trim();
     const creds = getAdminCredentials();
     if (authSec.length < 16 || !creds.username || creds.password.length < 8) {

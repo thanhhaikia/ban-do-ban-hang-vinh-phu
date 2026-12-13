@@ -2538,11 +2538,12 @@
 
     try {
       const recent = (state.recentOrders || []).find((o) => o.orderCode === clean);
+      const reqHeaders = {};
+      if (recent && recent.trackingToken) reqHeaders['x-tracking-token'] = recent.trackingToken;
       const qs = new URLSearchParams();
-      if (recent && recent.trackingToken) qs.set('token', recent.trackingToken);
       if (state.customerProfile && state.customerProfile.phone) qs.set('phone', state.customerProfile.phone);
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
-      const res = await apiRequest(`/api/orders/${encodeURIComponent(clean)}${suffix}`);
+      const res = await apiRequest(`/api/orders/${encodeURIComponent(clean)}${suffix}`, { headers: reqHeaders });
       const order = res.order || res;
       if (res.vietqr && !order.vietqr) order.vietqr = res.vietqr;
       state.trackedOrder = order;

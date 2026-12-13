@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { CENTER, MAX_RADIUS_KM, findCategory, findBank } = require('./config');
+const { CENTER, MAX_RADIUS_KM, isDevMode, findCategory, findBank } = require('./config');
 const {
   haversineKm,
   roundKm,
@@ -21,6 +21,16 @@ function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
+}
+
+function parseBool(val, fallback = true) {
+  if (val === undefined || val === null) return fallback;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const s = String(val).trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'no' || s === 'off' || s === '') return false;
+  if (s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
+  return fallback;
 }
 
 function roundDecimal(val, decimals = 4) {
@@ -118,7 +128,7 @@ function loadDb() {
   }
 
   if (!dbCache) {
-    if (process.env.NODE_ENV === 'production') {
+    if (!isDevMode()) {
       dbCache = {
         meta: {
           version: '4.2.0',
@@ -145,7 +155,13 @@ function loadDb() {
     dbCache.meta.authSecret = crypto.randomBytes(32).toString('hex');
     saveDb(dbCache);
   }
-  dbCache.shops = Array.isArray(dbCache.shops) ? dbCache.shops : [];
+  dbCache.shops = Array.isArray(dbCache.shops)
+    ? dbCache.shops.map((s) => ({
+        ...s,
+        showPhone: parseBool(s.showPhone, true),
+        showZalo: parseBool(s.showZalo, true)
+      }))
+    : [];
   dbCache.products = Array.isArray(dbCache.products) ? dbCache.products : [];
   dbCache.orders = Array.isArray(dbCache.orders) ? dbCache.orders : [];
   dbCache.notifications = Array.isArray(dbCache.notifications) ? dbCache.notifications : [];
@@ -481,7 +497,7 @@ function normalizeBankFields(input, existing = {}) {
 function isShopPubliclyVisible(shop) {
   if (!shop) return false;
   if (shop.active === false || shop.isMember === false) return false;
-  if (process.env.NODE_ENV === 'production' && shop.isDemo) return false;
+  if (!isDevMode() && shop.isDemo) return false;
   const status = shop.verificationStatus || 'approved';
   return status === 'approved';
 }
@@ -542,10 +558,10 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
   const sampleTags = shopProducts.slice(0, 6).map((p) => p.name);
   const verificationStatus = safeShop.verificationStatus || 'approved';
 
-  const showPhone = safeShop.showPhone !== false;
+  const showPhone = parseBool(safeShop.showPhone, true);
   const explicitZalo = String(safeShop.zaloPhone || '').replace(/[^\d]/g, '');
   const resolvedZaloPhone = explicitZalo || (showPhone ? String(safeShop.phone || '').replace(/[^\d]/g, '') : '');
-  const showZalo = safeShop.showZalo !== false && Boolean(resolvedZaloPhone);
+  const showZalo = parseBool(safeShop.showZalo, true) && Boolean(resolvedZaloPhone);
   const exposeContacts = Boolean(options.includeSensitive || options.includeInactiveProducts);
   const publicPhone = showPhone || exposeContacts ? safeShop.phone : '';
   const publicZaloPhone = showZalo || exposeContacts ? resolvedZaloPhone : '';
@@ -604,6 +620,7 @@ module.exports = {
   normalizeUnitOptions,
   normalizeProductInput,
   normalizeBankFields,
+  parseBool,
   isShopPubliclyVisible,
   enrichProductFreshness,
   formatShopPublic

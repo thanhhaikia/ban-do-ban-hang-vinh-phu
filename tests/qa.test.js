@@ -175,9 +175,9 @@ function assert(cond, msg) {
         ord1.data.trackingToken.length >= 16,
       '11b. Order creation strips internal tokens from order object and returns trackingToken once at top level'
     );
-    const authTrack = await req(
-      `/api/orders/${ord1.data.order.orderCode}?token=${encodeURIComponent(ord1.data.trackingToken)}`
-    );
+    const authTrack = await req(`/api/orders/${ord1.data.order.orderCode}`, {
+      headers: { 'x-tracking-token': ord1.data.trackingToken }
+    });
     assert(
       authTrack.status === 200 &&
         authTrack.data.vietqr === null &&
@@ -382,9 +382,9 @@ function assert(cond, msg) {
       headers: { Authorization: 'Bearer ' + adm.data.token },
       body: JSON.stringify({ approve: true })
     });
-    const oldOrderAfterApprove = await req(
-      `/api/orders/${qrOrd.data.order.orderCode}?token=${encodeURIComponent(qrOrd.data.trackingToken)}`
-    );
+    const oldOrderAfterApprove = await req(`/api/orders/${qrOrd.data.order.orderCode}`, {
+      headers: { 'x-tracking-token': qrOrd.data.trackingToken }
+    });
     assert(
       bankApprove.status === 200 &&
         bankApprove.data.bankAccountNo === '999988887777' &&
@@ -593,9 +593,9 @@ function assert(cond, msg) {
     });
 
     const custNoTok = await req(`/api/orders/${v43Order.orderCode}/notifications`);
-    const custWithTok = await req(
-      `/api/orders/${v43Order.orderCode}/notifications?token=${encodeURIComponent(v43Token)}`
-    );
+    const custWithTok = await req(`/api/orders/${v43Order.orderCode}/notifications`, {
+      headers: { 'x-tracking-token': v43Token }
+    });
     const custTypes = (custWithTok.data.notifications || []).map((n) => n.type);
     assert(
       custNoTok.status === 403 &&
@@ -897,6 +897,65 @@ function assert(cond, msg) {
     assert(
       sseReplayText.includes('event: connected') && sseReplayText.includes('event: notification'),
       '49. SSE stream replays missed notifications via Last-Event-ID header'
+    );
+
+    // 50. Query ?token=... is strictly rejected (403) on order lookup & customer notifications
+    const queryTokOrder = await req(
+      `/api/orders/${v43Order.orderCode}?token=${encodeURIComponent(v43Token)}`
+    );
+    const queryTokNotif = await req(
+      `/api/orders/${v43Order.orderCode}/notifications?token=${encodeURIComponent(v43Token)}`
+    );
+    assert(
+      queryTokOrder.status === 403 && queryTokNotif.status === 403,
+      '50. Query-string ?token= rejected (403) on order lookup & notifications (header-only)'
+    );
+
+    // 51. Legacy DB string "false" for showPhone/showZalo is parsed safely on read
+    const { formatShopPublic, isShopPubliclyVisible } = require('../server/store');
+    const { getAdminCredentials } = require('../server/config');
+    const legacyPub = formatShopPublic(
+      {
+        id: 'legacy-1',
+        shopName: 'Legacy Shop',
+        phone: '0905123456',
+        zaloPhone: '',
+        showPhone: 'false',
+        showZalo: 'true',
+        lat: 15.6566664,
+        lng: 108.4103258,
+        active: true,
+        isMember: true,
+        verificationStatus: 'approved'
+      },
+      []
+    );
+    assert(
+      legacyPub.showPhone === false && legacyPub.phone === '' && legacyPub.zaloUrl === '',
+      '51. Legacy DB string showPhone="false" safely hides phone & zaloUrl on read'
+    );
+
+    // 52. Fail-closed NODE_ENV: mistyped NODE_ENV="prod" hides isDemo shops & clears default admin creds
+    const savedNodeEnv = process.env.NODE_ENV;
+    const savedAdminUser = process.env.ADMIN_USER;
+    const savedAdminPass = process.env.ADMIN_PASS;
+    process.env.NODE_ENV = 'prod';
+    delete process.env.ADMIN_USER;
+    delete process.env.ADMIN_PASS;
+    const demoVisibleInTypoProd = isShopPubliclyVisible({
+      id: 'demo-x',
+      active: true,
+      isMember: true,
+      isDemo: true,
+      verificationStatus: 'approved'
+    });
+    const credsInTypoProd = getAdminCredentials();
+    process.env.NODE_ENV = savedNodeEnv;
+    process.env.ADMIN_USER = savedAdminUser;
+    process.env.ADMIN_PASS = savedAdminPass;
+    assert(
+      demoVisibleInTypoProd === false && credsInTypoProd.username === '' && credsInTypoProd.password === '',
+      '52. Mistyped NODE_ENV="prod" fails closed (hides demo shops & disables default admin creds)'
     );
 
     console.log(`=== ALL ${passedCount}/${passedCount} SELF-CONTAINED P0 QA TESTS PASSED ===`);

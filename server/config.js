@@ -61,11 +61,16 @@ const MAX_RADIUS_KM = 50;
 const RADIUS_FILTERS = [3, 5, 10, 30, 50];
 const VERIFICATION_STATUSES = ['pending', 'approved', 'rejected', 'suspended'];
 
+function isDevMode() {
+  const env = String(process.env.NODE_ENV || '').trim().toLowerCase();
+  return env === 'development' || env === 'test';
+}
+
 function getAdminCredentials() {
-  const isProd = process.env.NODE_ENV === 'production';
+  const dev = isDevMode();
   return {
-    username: String(process.env.ADMIN_USER || (isProd ? '' : 'admin')).trim(),
-    password: String(process.env.ADMIN_PASS || (isProd ? '' : 'admin123'))
+    username: String(process.env.ADMIN_USER || (dev ? 'admin' : '')).trim(),
+    password: String(process.env.ADMIN_PASS || (dev ? 'admin123' : ''))
   };
 }
 
@@ -212,6 +217,7 @@ module.exports = {
   MAX_RADIUS_KM,
   RADIUS_FILTERS,
   VERIFICATION_STATUSES,
+  isDevMode,
   ADMIN_CREDENTIALS,
   getAdminCredentials,
   CATEGORIES,
