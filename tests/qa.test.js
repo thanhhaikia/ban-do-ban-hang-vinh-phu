@@ -773,6 +773,132 @@ function assert(cond, msg) {
     });
     assert(badBank.status === 400, '43. Malformed bank BIN/account rejected (400) before pendingBankChange');
 
+    // 44. Atomic profile rollback: fake 6-digit BIN ('123456') rejects 400 AND does NOT mutate shopName in memory
+    const beforeRollback = await req('/api/shops/me', {
+      headers: { Authorization: `Bearer ${shop22Token}` }
+    });
+    const fakeBinPatch = await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({
+        shopName: 'SHOULD_NOT_PERSIST_NAME',
+        bankBin: '123456',
+        bankAccountNo: '1234567890',
+        bankAccountName: 'FAKE BIN'
+      })
+    });
+    const afterRollback = await req('/api/shops/me', {
+      headers: { Authorization: `Bearer ${shop22Token}` }
+    });
+    assert(
+      fakeBinPatch.status === 400 &&
+        afterRollback.data.shop.shopName === beforeRollback.data.shop.shopName,
+      '44. Fake 6-digit BIN rejected (400) with zero partial in-memory mutation'
+    );
+
+    // 45. String showPhone="false" hides phone AND does not leak phone via zaloUrl when zaloPhone is empty
+    await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ showPhone: 'false', showZalo: 'true', zaloPhone: '' })
+    });
+    const pubStrFalse = await req('/api/shops/shop-22');
+    assert(
+      pubStrFalse.status === 200 &&
+        pubStrFalse.data.shop.showPhone === false &&
+        pubStrFalse.data.shop.phone === '' &&
+        pubStrFalse.data.shop.zaloUrl === '',
+      '45. String showPhone="false" hides phone and prevents fallback phone leak via zaloUrl'
+    );
+
+    // 46. Registration with fake 6-digit BIN rejected (400)
+    const badRegBank = await req('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopName: 'Shop Fake BIN',
+        ownerName: 'Fake',
+        phone: '0905999771',
+        password: 'password123',
+        category: 'tap_hoa',
+        lat: 15.6566664,
+        lng: 108.4103258,
+        bankBin: '123456',
+        bankAccountNo: '9876543210',
+        bankAccountName: 'FAKE OWNER'
+      })
+    });
+    assert(badRegBank.status === 400, '46. Shop registration rejects unknown 6-digit bank BIN (400)');
+
+    // 47. Partial customer coordinates rejected (400 INVALID_CUSTOMER_COORDS)
+    const partialCoordsOrd = await req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: 'shop-22',
+        customerName: 'Khách Thiếu Lng',
+        customerPhone: '0905111000',
+        customerAddress: 'Xã Thăng Điền',
+        customerLat: 15.6566664,
+        paymentMethod: 'CASH_COD',
+        items: [{ productId: warProd.data.product.id, quantity: 1 }]
+      })
+    });
+    assert(
+      partialCoordsOrd.status === 400 && partialCoordsOrd.data.code === 'INVALID_CUSTOMER_COORDS',
+      '47. Partial customerLat without customerLng rejected (400 INVALID_CUSTOMER_COORDS)'
+    );
+
+    // 48. Cancelling a PAID order blocked (400 CANNOT_CANCEL_PAID_ORDER)
+    await req('/api/orders/' + exactFeeOrd.data.order.id + '/status', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ status: 'CONFIRMED', paymentStatus: 'PAID' })
+    });
+    const cancelPaidAttempt = await req('/api/orders/' + exactFeeOrd.data.order.id + '/status', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ status: 'CANCELLED' })
+    });
+    assert(
+      cancelPaidAttempt.status === 400 && cancelPaidAttempt.data.code === 'CANNOT_CANCEL_PAID_ORDER',
+      '48. Cancelling PAID order blocked (400 CANNOT_CANCEL_PAID_ORDER)'
+    );
+
+    // 49. SSE Last-Event-ID replays missed notifications
+    const sseReplayText = await new Promise((resolve, reject) => {
+      const ctrl = new AbortController();
+      fetch(base + '/api/notifications/stream', {
+        headers: {
+          Authorization: `Bearer ${shop22Token}`,
+          'Last-Event-ID': '1'
+        },
+        signal: ctrl.signal
+      })
+        .then(async (r) => {
+          const reader = r.body.getReader();
+          const dec = new TextDecoder();
+          let out = '';
+          const timer = setTimeout(() => ctrl.abort(), 1200);
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              out += dec.decode(value, { stream: true });
+              if (out.includes('event: notification')) {
+                clearTimeout(timer);
+                ctrl.abort();
+                break;
+              }
+            }
+          } catch (_) {}
+          resolve(out);
+        })
+        .catch(reject);
+    });
+    assert(
+      sseReplayText.includes('event: connected') && sseReplayText.includes('event: notification'),
+      '49. SSE stream replays missed notifications via Last-Event-ID header'
+    );
+
     console.log(`=== ALL ${passedCount}/${passedCount} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
     await new Promise((resolve) => srv.close(resolve));

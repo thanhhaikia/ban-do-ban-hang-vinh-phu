@@ -109,6 +109,12 @@ function requireMemberShop(req, res, next) {
       code: 'SHOP_NOT_FOUND'
     });
   }
+  if (process.env.NODE_ENV === 'production' && shop.isDemo) {
+    return res.status(403).json({
+      error: 'Tài khoản shop mẫu (demo) bị khóa trên môi trường production.',
+      code: 'DEMO_DISABLED_IN_PRODUCTION'
+    });
+  }
 
   if (
     req.method !== 'GET' &&
@@ -315,6 +321,32 @@ function createNotification(db, { recipientType, recipientId, orderId, orderCode
     db.notifications = db.notifications.slice(0, 500);
   }
   return notif;
+}
+
+function parseBool(val, fallback = true) {
+  if (val === undefined || val === null) return fallback;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const s = String(val).trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'no' || s === 'off' || s === '') return false;
+  if (s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
+  return fallback;
+}
+
+function validateBankFields(bankObj) {
+  const bin = String((bankObj && bankObj.bankBin) || '').trim();
+  const accNo = String((bankObj && bankObj.bankAccountNo) || '').replace(/\s+/g, '');
+  const accName = String((bankObj && bankObj.bankAccountName) || '').trim();
+  if (!/^\d{6}$/.test(bin) || !BANKS.some((b) => b.bin === bin)) {
+    return { ok: false, error: 'Mã BIN ngân hàng không hợp lệ hoặc chưa thuộc danh sách VietQR được hỗ trợ.' };
+  }
+  if (!/^\d{6,20}$/.test(accNo)) {
+    return { ok: false, error: 'Số tài khoản ngân hàng không hợp lệ (cần 6–20 chữ số).' };
+  }
+  if (!accName) {
+    return { ok: false, error: 'Vui lòng nhập tên chủ tài khoản ngân hàng.' };
+  }
+  return { ok: true };
 }
 
 function normalizeZaloPhone(rawZalo, fallbackPhone = '') {
@@ -579,15 +611,24 @@ app.post('/api/auth/register', (req, res) => {
   const category = validCat ? validCat.id : String(body.category || 'tap_hoa').trim() || 'tap_hoa';
   const ownerName = String(body.ownerName || `Chủ shop ${shopName}`).trim();
   const bankFields = normalizeBankFields({ ...body, ownerName });
+  const hasBankInput =
+    Boolean(String(body.bankAccountNo || '').trim()) ||
+    Boolean(String(body.bankBin || '').trim());
+  if (hasBankInput && String(body.bankAccountNo || '').trim()) {
+    const bankCheck = validateBankFields(bankFields);
+    if (!bankCheck.ok) {
+      return res.status(400).json({ error: bankCheck.error });
+    }
+  }
   const now = new Date().toISOString();
 
   const newShop = {
     id: generateId('shop'),
     ownerName,
     phone,
-    zaloPhone: zaloCheck.value,
-    showPhone: body.showPhone !== false,
-    showZalo: body.showZalo !== false,
+    zaloPhone: String(body.zaloPhone || '').trim() ? zaloCheck.value : '',
+    showPhone: parseBool(body.showPhone, true),
+    showZalo: parseBool(body.showZalo, true),
     email,
     passwordHash: hashPassword(password),
     shopName,
@@ -711,13 +752,14 @@ function handleUpdateMyShop(req, res) {
   const shop = req.shop;
   const body = req.body || {};
 
+  // Phase 1: Validate ALL incoming fields BEFORE mutating shop in memory (atomic rollback safety)
+  const patch = {};
   const sensitiveChanges = [];
   const prevPhone = shop.phone;
   const prevLat = shop.lat;
   const prevLng = shop.lng;
   const prevBankNo = shop.bankAccountNo;
 
-  // Validate coordinates if updated
   if (body.lat !== undefined || body.lng !== undefined) {
     const nextLat = body.lat !== undefined ? body.lat : shop.lat;
     const nextLng = body.lng !== undefined ? body.lng : shop.lng;
@@ -730,10 +772,10 @@ function handleUpdateMyShop(req, res) {
         maxRadiusKm: MAX_RADIUS_KM
       });
     }
-    shop.lat = geoCheck.lat;
-    shop.lng = geoCheck.lng;
-    if (shop.lat !== prevLat || shop.lng !== prevLng) {
-      sensitiveChanges.push(`Tọa độ: (${prevLat},${prevLng}) → (${shop.lat},${shop.lng})`);
+    patch.lat = geoCheck.lat;
+    patch.lng = geoCheck.lng;
+    if (patch.lat !== prevLat || patch.lng !== prevLng) {
+      sensitiveChanges.push(`Tọa độ: (${prevLat},${prevLng}) → (${patch.lat},${patch.lng})`);
     }
   }
 
@@ -748,7 +790,7 @@ function handleUpdateMyShop(req, res) {
     if (conflict) {
       return res.status(409).json({ error: 'Số điện thoại này đã thuộc về cửa hàng khác.' });
     }
-    shop.phone = nextPhone;
+    patch.phone = nextPhone;
   }
 
   if (body.email !== undefined) {
@@ -761,7 +803,7 @@ function handleUpdateMyShop(req, res) {
         return res.status(409).json({ error: 'Email này đã thuộc về cửa hàng khác.' });
       }
     }
-    shop.email = nextEmail;
+    patch.email = nextEmail;
   }
 
   if (body.shopName !== undefined || body.name !== undefined) {
@@ -769,7 +811,7 @@ function handleUpdateMyShop(req, res) {
     if (!nextName) {
       return res.status(400).json({ error: 'Tên cửa hàng không được để trống.' });
     }
-    shop.shopName = nextName;
+    patch.shopName = nextName;
   }
 
   const stringFields = [
@@ -783,31 +825,35 @@ function handleUpdateMyShop(req, res) {
   ];
   for (const field of stringFields) {
     if (body[field] !== undefined) {
-      shop[field] = String(body[field]).trim();
+      patch[field] = String(body[field]).trim();
     }
   }
 
   if (body.category !== undefined && String(body.category).trim()) {
     const validCat = findCategory(body.category);
-    shop.category = validCat ? validCat.id : String(body.category).trim();
+    patch.category = validCat ? validCat.id : String(body.category).trim();
   }
 
   if (body.zaloPhone !== undefined) {
-    const zaloCheck = normalizeZaloPhone(body.zaloPhone, shop.phone);
-    if (!zaloCheck.ok) {
-      return res.status(400).json({ error: zaloCheck.error });
+    if (String(body.zaloPhone).trim() === '') {
+      patch.zaloPhone = '';
+    } else {
+      const zaloCheck = normalizeZaloPhone(body.zaloPhone, '');
+      if (!zaloCheck.ok) {
+        return res.status(400).json({ error: zaloCheck.error });
+      }
+      patch.zaloPhone = zaloCheck.value;
     }
-    shop.zaloPhone = zaloCheck.value;
   }
   if (body.showPhone !== undefined) {
-    shop.showPhone = Boolean(body.showPhone);
+    patch.showPhone = parseBool(body.showPhone, shop.showPhone !== false);
   }
   if (body.showZalo !== undefined) {
-    shop.showZalo = Boolean(body.showZalo);
+    patch.showZalo = parseBool(body.showZalo, shop.showZalo !== false);
   }
 
   if (body.deliveryRadiusKm !== undefined && body.deliveryRadiusKm !== '') {
-    shop.deliveryRadiusKm = Math.min(MAX_RADIUS_KM, Math.max(1, Number(body.deliveryRadiusKm) || 15));
+    patch.deliveryRadiusKm = Math.min(MAX_RADIUS_KM, Math.max(1, Number(body.deliveryRadiusKm) || 15));
   }
   if (
     body.shippingMode !== undefined ||
@@ -820,15 +866,15 @@ function handleUpdateMyShop(req, res) {
     if (!shipPolicy.ok) {
       return res.status(400).json({ error: shipPolicy.error });
     }
-    shop.shippingMode = shipPolicy.shippingMode;
-    shop.shippingFee = shipPolicy.shippingFee;
-    shop.baseShipFee = shipPolicy.baseShipFee;
-    shop.shipFeePerKm = shipPolicy.shipFeePerKm;
-    shop.freeShipMinOrder = shipPolicy.freeShipMinOrder;
+    patch.shippingMode = shipPolicy.shippingMode;
+    patch.shippingFee = shipPolicy.shippingFee;
+    patch.baseShipFee = shipPolicy.baseShipFee;
+    patch.shipFeePerKm = shipPolicy.shipFeePerKm;
+    patch.freeShipMinOrder = shipPolicy.freeShipMinOrder;
   }
 
   if (body.password && String(body.password).length >= 4) {
-    shop.passwordHash = hashPassword(String(body.password));
+    patch.passwordHash = hashPassword(String(body.password));
   }
 
   if (
@@ -843,18 +889,12 @@ function handleUpdateMyShop(req, res) {
       nextBank.bankBin !== (shop.bankBin || '') ||
       nextBank.bankShortName !== (shop.bankShortName || '') ||
       nextBank.bankAccountName !== (shop.bankAccountName || '');
-    // Every bank change after registration requires valid bank fields + explicit Admin approval
     if (bankChanged) {
-      if (!/^\d{6}$/.test(String(nextBank.bankBin || ''))) {
-        return res.status(400).json({ error: 'Mã BIN ngân hàng không hợp lệ (cần đúng 6 chữ số).' });
+      const bankCheck = validateBankFields(nextBank);
+      if (!bankCheck.ok) {
+        return res.status(400).json({ error: bankCheck.error });
       }
-      if (!/^\d{6,20}$/.test(String(nextBank.bankAccountNo || '').replace(/\s+/g, ''))) {
-        return res.status(400).json({ error: 'Số tài khoản ngân hàng không hợp lệ (cần 6–20 chữ số).' });
-      }
-      if (!String(nextBank.bankAccountName || '').trim()) {
-        return res.status(400).json({ error: 'Vui lòng nhập tên chủ tài khoản ngân hàng.' });
-      }
-      shop.pendingBankChange = {
+      patch.pendingBankChange = {
         ...nextBank,
         requestedAt: new Date().toISOString()
       };
@@ -863,6 +903,9 @@ function handleUpdateMyShop(req, res) {
       );
     }
   }
+
+  // Phase 2: All validations passed — apply patch atomically
+  Object.assign(shop, patch);
   if (shop.phone !== prevPhone) {
     sensitiveChanges.push(`SĐT: ${prevPhone} → ${shop.phone}`);
   }
@@ -1506,23 +1549,19 @@ app.post('/api/orders', (req, res) => {
     return res.status(400).json({ error: 'Giỏ hàng trống. Vui lòng chọn ít nhất 1 mặt hàng.' });
   }
 
-  const custLat =
-    body.customerLat !== undefined &&
-    body.customerLat !== '' &&
-    body.customerLat !== null &&
-    Number.isFinite(Number(body.customerLat))
-      ? Number(body.customerLat)
-      : CENTER.lat;
-  const custLng =
-    body.customerLng !== undefined &&
-    body.customerLng !== '' &&
-    body.customerLng !== null &&
-    Number.isFinite(Number(body.customerLng))
-      ? Number(body.customerLng)
-      : CENTER.lng;
+  const hasRawLat = body.customerLat !== undefined && body.customerLat !== '' && body.customerLat !== null;
+  const hasRawLng = body.customerLng !== undefined && body.customerLng !== '' && body.customerLng !== null;
+  if (hasRawLat !== hasRawLng) {
+    return res.status(400).json({
+      error: 'Vui lòng cung cấp đủ cả vĩ độ (customerLat) và kinh độ (customerLng) giao hàng.',
+      code: 'INVALID_CUSTOMER_COORDS'
+    });
+  }
+  const custLat = hasRawLat ? Number(body.customerLat) : CENTER.lat;
+  const custLng = hasRawLng ? Number(body.customerLng) : CENTER.lng;
 
   if (!isValidLatLng(custLat, custLng)) {
-    return res.status(400).json({ error: 'Tọa độ giao hàng không hợp lệ.' });
+    return res.status(400).json({ error: 'Tọa độ giao hàng không hợp lệ.', code: 'INVALID_CUSTOMER_COORDS' });
   }
 
   const idempotencyKey = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
@@ -1671,9 +1710,10 @@ app.post('/api/orders', (req, res) => {
   const paymentMeta = PAYMENT_METHODS.find((m) => m.id === paymentMethod);
   const vietqr = buildVietQr(shop, totalAmount, orderCode);
 
+  const explicitShopZalo = String(shop.zaloPhone || '').replace(/[^\d]/g, '');
   const shopZalo =
     shop.showZalo !== false
-      ? String(shop.zaloPhone || shop.phone || '').replace(/[^\d]/g, '')
+      ? explicitShopZalo || (shop.showPhone !== false ? String(shop.phone || '').replace(/[^\d]/g, '') : '')
       : '';
   const shopSummary = {
     id: shop.id,
@@ -1937,6 +1977,12 @@ function handleUpdateOrderStatus(req, res) {
           code: 'INVALID_STATE_TRANSITION'
         });
       }
+      if (nextStatus === 'CANCELLED' && order.paymentStatus === 'PAID') {
+        return res.status(400).json({
+          error: 'Đơn hàng đã xác nhận thanh toán (PAID) không thể hủy trực tiếp; vui lòng xử lý hoàn tiền.',
+          code: 'CANNOT_CANCEL_PAID_ORDER'
+        });
+      }
       nextStatusToApply = nextStatus;
     }
   }
@@ -2163,7 +2209,7 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
     const payload = verifyToken(token, getAuthSecret());
     if (payload && payload.shopId && payload.shopId !== '__ADMIN__') {
       const shop = db.shops.find((s) => s.id === payload.shopId && s.active !== false);
-      if (shop) {
+      if (shop && !(process.env.NODE_ENV === 'production' && shop.isDemo)) {
         channelKey = `SHOP:${shop.id}`;
         recipientType = 'SHOP';
         recipientId = shop.id;

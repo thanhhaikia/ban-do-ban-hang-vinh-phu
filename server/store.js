@@ -84,6 +84,7 @@ function saveDb(db = dbCache) {
       if (fd !== null) fs.closeSync(fd);
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch (__) {}
+    dbCache = null;
     throw new Error(`Không thể lưu database an toàn: ${err.message}`);
   }
 }
@@ -455,7 +456,8 @@ function normalizeBankFields(input, existing = {}) {
       ? String(input.bankShortName).trim()
       : existing.bankShortName;
 
-  const matched = findBank(rawBin) || findBank(rawShort);
+  const hasExplicitBin = input.bankBin !== undefined && String(input.bankBin).trim() !== '';
+  const matched = hasExplicitBin ? findBank(rawBin) : findBank(rawBin) || findBank(rawShort);
   const bankBin = matched ? matched.bin : rawBin || '970436';
   const bankShortName = matched ? matched.shortName : rawShort || 'Vietcombank';
   const bankAccountNo =
@@ -479,6 +481,7 @@ function normalizeBankFields(input, existing = {}) {
 function isShopPubliclyVisible(shop) {
   if (!shop) return false;
   if (shop.active === false || shop.isMember === false) return false;
+  if (process.env.NODE_ENV === 'production' && shop.isDemo) return false;
   const status = shop.verificationStatus || 'approved';
   return status === 'approved';
 }
@@ -539,8 +542,9 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
   const sampleTags = shopProducts.slice(0, 6).map((p) => p.name);
   const verificationStatus = safeShop.verificationStatus || 'approved';
 
-  const resolvedZaloPhone = String(safeShop.zaloPhone || safeShop.phone || '').replace(/[^\d]/g, '');
   const showPhone = safeShop.showPhone !== false;
+  const explicitZalo = String(safeShop.zaloPhone || '').replace(/[^\d]/g, '');
+  const resolvedZaloPhone = explicitZalo || (showPhone ? String(safeShop.phone || '').replace(/[^\d]/g, '') : '');
   const showZalo = safeShop.showZalo !== false && Boolean(resolvedZaloPhone);
   const exposeContacts = Boolean(options.includeSensitive || options.includeInactiveProducts);
   const publicPhone = showPhone || exposeContacts ? safeShop.phone : '';

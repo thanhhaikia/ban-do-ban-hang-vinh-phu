@@ -314,30 +314,47 @@
   let lastCustNotifId = null;
 
   async function connectFetchSse(url, headers, signal, onNotification) {
-    try {
-      const res = await fetch(url, { headers, signal });
-      if (!res.ok || !res.body) return;
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (!signal.aborted) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const chunks = buf.split('\n\n');
-        buf = chunks.pop() || '';
-        for (const chunk of chunks) {
-          const dataLine = chunk
-            .split('\n')
-            .find((l) => l.startsWith('data: '));
-          if (!dataLine) continue;
-          try {
-            const parsed = JSON.parse(dataLine.slice(6));
-            if (parsed && parsed.id && parsed.type) onNotification(parsed);
-          } catch (_) {}
+    let lastEventId = '';
+    let backoffMs = 2000;
+    while (!signal.aborted) {
+      try {
+        const reqHeaders = { ...headers };
+        if (lastEventId) reqHeaders['Last-Event-ID'] = lastEventId;
+        const res = await fetch(url, { headers: reqHeaders, signal });
+        if (!res.ok || !res.body) {
+          if (res.status === 401 || res.status === 403) return;
+          throw new Error(`SSE HTTP ${res.status}`);
         }
-      }
-    } catch (_) {}
+        backoffMs = 2000;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const chunks = buf.split('\n\n');
+          buf = chunks.pop() || '';
+          for (const chunk of chunks) {
+            const lines = chunk.split('\n');
+            const idLine = lines.find((l) => l.startsWith('id: '));
+            if (idLine) lastEventId = idLine.slice(4).trim();
+            const dataLine = lines.find((l) => l.startsWith('data: '));
+            if (!dataLine) continue;
+            try {
+              const parsed = JSON.parse(dataLine.slice(6));
+              if (parsed && parsed.id && parsed.type) {
+                lastEventId = parsed.id;
+                onNotification(parsed);
+              }
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+      if (signal.aborted) return;
+      await new Promise((r) => setTimeout(r, backoffMs));
+      backoffMs = Math.min(15000, backoffMs * 2);
+    }
   }
 
   function playNotifChime() {
@@ -479,7 +496,8 @@
       }
       try {
         const res = await apiRequest(
-          `/api/orders/${encodeURIComponent(orderCode)}/notifications?token=${encodeURIComponent(trackingToken)}`
+          `/api/orders/${encodeURIComponent(orderCode)}/notifications`,
+          { headers: { 'x-tracking-token': trackingToken } }
         );
         const list = Array.isArray(res.notifications) ? res.notifications : [];
         const newest = list[0];
@@ -1929,6 +1947,8 @@
       lat: Number(shop.lat),
       lng: Number(shop.lng),
       deliveryRadiusKm: shop.deliveryRadiusKm,
+      shippingMode: shop.shippingMode,
+      shippingFee: shop.shippingFee,
       baseShipFee: shop.baseShipFee,
       shipFeePerKm: shop.shipFeePerKm,
       freeShipMinOrder: shop.freeShipMinOrder,
@@ -3252,6 +3272,12 @@
     if (document.getElementById('profZaloPhone')) {
       document.getElementById('profZaloPhone').value = shop.zaloPhone || shop.phone || '';
     }
+    if (document.getElementById('profShowPhone')) {
+      document.getElementById('profShowPhone').checked = shop.showPhone !== false;
+    }
+    if (document.getElementById('profShowZalo')) {
+      document.getElementById('profShowZalo').checked = shop.showZalo !== false;
+    }
     document.getElementById('profEmail').value = shop.email || '';
     document.getElementById('profCommune').value = shop.commune || '';
     document.getElementById('profOpenHours').value = shop.openHours || '';
@@ -3299,6 +3325,8 @@
       category: document.getElementById('profCategory').value,
       phone: document.getElementById('profPhone').value.trim(),
       zaloPhone: document.getElementById('profZaloPhone')?.value.trim() || '',
+      showPhone: document.getElementById('profShowPhone') ? document.getElementById('profShowPhone').checked : true,
+      showZalo: document.getElementById('profShowZalo') ? document.getElementById('profShowZalo').checked : true,
       email: document.getElementById('profEmail').value.trim(),
       commune: document.getElementById('profCommune').value.trim(),
       openHours: document.getElementById('profOpenHours').value.trim(),
