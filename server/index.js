@@ -72,6 +72,7 @@ const {
 } = require('./store');
 
 const promo = require('./promo');
+const otp = require('./otp');
 const routing = require('./routing');
 const directory = require('./directory');
 
@@ -80,6 +81,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 app.use(cors());
+// receipt photos (up to ~5 MB) are only accepted on the personal-shopping receipt route
+app.use(/^\/api\/shops\/me\/errands\/[^/]+\/receipt$/, express.json({ limit: '8mb' }));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -1708,7 +1711,7 @@ app.post('/api/orders', (req, res) => {
     customerPhone,
     voucherCode: body.voucherCode,
     redeemPoints: body.redeemPoints,
-    loyaltyProof: body.loyaltyProof
+    phoneVerified: otp.sessionValid(db, req.get('x-phone-token'), customerPhone, getAuthSecret())
   });
   if (promoResult.fail) {
     return res.status(promoResult.fail.status).json(promoResult.fail.body);
@@ -2518,6 +2521,8 @@ require('./routes-v45')(app, {
   broadcastNotification,
   handleSearch
 });
+
+require('./routes-v46')(app, { requireAdmin, createRateLimiter, recordAuditLog });
 
 app.use('/api', (req, res) => {
   res.status(404).json({

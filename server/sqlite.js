@@ -17,6 +17,9 @@ const COLLECTIONS = {
   pointsLedger: { table: 'points_ledger', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.type, phone: (r) => r.customerPhone, code: (r) => r.eventKey },
   directoryEntries: { table: 'directory_entries', key: (r) => r.id, status: (r) => r.status, code: (r) => r.batchId },
   errands: { table: 'errands', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.status, phone: (r) => r.customerPhone, code: (r) => r.code },
+  otpChallenges: { table: 'otp_challenges', key: (r) => r.id, status: (r) => (r.consumedAt ? 'CONSUMED' : r.sendStatus), phone: (r) => r.phone, code: (r) => r.purpose },
+  phoneSessions: { table: 'phone_sessions', key: (r) => r.id, status: (r) => (r.revokedAt ? 'REVOKED' : 'ACTIVE'), phone: (r) => r.phone },
+  aiUsageLedger: { table: 'ai_usage_ledger', key: (r) => r.id, status: (r) => r.status, code: (r) => r.kind },
   prizeClaims: { table: 'prize_claims', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.status, phone: (r) => r.customerPhone, code: (r) => r.orderCode }
 };
 const COLLECTION_NAMES = Object.keys(COLLECTIONS);

@@ -269,13 +269,42 @@
           <label style="font-size:13px;">API key mới<br><input id="aiKey" type="password" autocomplete="new-password" style="width:100%;padding:8px;" placeholder="Dán key (để trống nếu giữ key cũ)" /></label>
           <label style="font-size:13px;">Giới hạn câu hỏi AI / ngày<br><input id="aiDaily" type="number" min="1" max="10000" style="width:100%;padding:8px;" /></label>
           <label style="font-size:13px;">Khi AI tắt<br><select id="aiFallback" style="width:100%;padding:8px;"><option value="BASIC">Vẫn hiện chatbox (tìm kiếm cơ bản)</option><option value="HIDE">Ẩn chatbox</option></select></label>
+          <label style="font-size:13px;">Giá input (USD / 1 triệu token)<br><input id="aiPriceIn" type="number" min="0" step="0.0001" style="width:100%;padding:8px;" placeholder="VD 0.15" /></label>
+          <label style="font-size:13px;">Giá output (USD / 1 triệu token)<br><input id="aiPriceOut" type="number" min="0" step="0.0001" style="width:100%;padding:8px;" placeholder="VD 0.60" /></label>
+          <label style="font-size:13px;">Giá input cache (để trống = như input)<br><input id="aiPriceCached" type="number" min="0" step="0.0001" style="width:100%;padding:8px;" /></label>
+          <label style="font-size:13px;">Ngân sách / ngày (USD)<br><input id="aiBudgetDay" type="number" min="0" step="0.01" style="width:100%;padding:8px;" placeholder="0 = không gọi AI" /></label>
+          <label style="font-size:13px;">Ngân sách / tháng (USD)<br><input id="aiBudgetMonth" type="number" min="0" step="0.01" style="width:100%;padding:8px;" placeholder="0 = không gọi AI" /></label>
           <label style="font-size:13px;"><input id="aiEnabled" type="checkbox" /> Bật trả lời bằng AI</label>
         </div>
+        <p style="font-size:12px;color:#64748b;margin:8px 0 0;">Lấy giá token trên trang bảng giá chính thức của nhà cung cấp cho đúng model. Chưa nhập giá hoặc ngân sách = 0 thì chatbox chỉ dùng tìm kiếm cơ bản, không gọi AI. Hệ thống giữ trước chi phí tối đa của mỗi câu hỏi và trừ theo số token thực tế nhà cung cấp trả về.</p>
+        <div id="aiBudgetStatus" style="font-size:13px;margin-top:8px;"></div>
         <div id="aiStatus" style="font-size:13px;margin:10px 0;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary" id="btnAiSave">💾 Lưu cấu hình</button>
           <button type="button" class="btn" id="btnAiTest">🔌 Kiểm tra kết nối</button>
           <button type="button" class="btn" id="btnAiClear">🗑️ Xóa API key</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>📱 Xác minh số điện thoại bằng SMS (OTP)</h2>
+        </div>
+        <p style="font-size:13px;color:#475569;margin:0 0 10px;">Khách phải nhập mã OTP gửi qua SMS trước khi dùng điểm thưởng hoặc được hạn mức "khách quen" của Đi chợ hộ. Chưa cấu hình SMS thì mua hàng vẫn bình thường, chỉ hai quyền lợi này bị khóa. Key được mã hóa, chỉ lưu trên máy chủ.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:end;">
+          <label style="font-size:13px;">Nhà cung cấp SMS<br><select id="smsProvider" style="width:100%;padding:8px;"></select></label>
+          <label style="font-size:13px;"><span id="smsKeyLabel">API key</span><br><input id="smsKey" type="password" autocomplete="new-password" style="width:100%;padding:8px;" placeholder="để trống nếu giữ key cũ" /></label>
+          <label style="font-size:13px;"><span id="smsSecretLabel">Secret</span><br><input id="smsSecret" type="password" autocomplete="new-password" style="width:100%;padding:8px;" placeholder="để trống nếu giữ" /></label>
+          <label style="font-size:13px;">Brandname / số gửi<br><input id="smsSender" maxlength="20" style="width:100%;padding:8px;" placeholder="VD SIRINONO" /></label>
+          <label style="font-size:13px;">Tối đa SMS / ngày<br><input id="smsDaily" type="number" min="1" max="20000" style="width:100%;padding:8px;" /></label>
+          <label style="font-size:13px;">Giá 1 tin (đ, để thống kê)<br><input id="smsCost" type="number" min="0" max="5000" style="width:100%;padding:8px;" /></label>
+          <label style="font-size:13px;"><input id="smsEnabled" type="checkbox" /> Bật gửi SMS thật</label>
+        </div>
+        <div id="smsStatus" style="font-size:13px;margin:10px 0;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" id="btnSmsSave">💾 Lưu cấu hình SMS</button>
+          <button type="button" class="btn" id="btnSmsTest">📨 Gửi tin thử</button>
+          <button type="button" class="btn" id="btnSmsClear">🗑️ Xóa key SMS</button>
         </div>
       </div>
 
@@ -499,6 +528,7 @@
       document.getElementById('btnAdminLogout').classList.remove('hidden');
       loadDirectoryAdmin();
       loadAiConfig();
+      loadSmsConfig();
       loadAdminData().catch((err) => {
         adminToken = '';
         localStorage.removeItem(TOKEN_KEY);
@@ -550,7 +580,17 @@
 
     async function loadAiConfig() {
       try {
-        const { config: c, usageToday } = await adminFetch('/api/admin/ai-config');
+        const { config: c, usageToday, budget: b } = await adminFetch('/api/admin/ai-config');
+        document.getElementById('aiPriceIn').value = c.inputPricePerM || '';
+        document.getElementById('aiPriceOut').value = c.outputPricePerM || '';
+        document.getElementById('aiPriceCached').value = c.cachedPricePerM == null ? '' : c.cachedPricePerM;
+        document.getElementById('aiBudgetDay').value = c.dailyBudgetUsd;
+        document.getElementById('aiBudgetMonth').value = c.monthlyBudgetUsd;
+        const usd = (n) => '$' + Number(n || 0).toFixed(4);
+        const warn = (p) => (p >= 100 ? '🔴' : p >= 80 ? '🟠' : p >= 50 ? '🟡' : '🟢');
+        document.getElementById('aiBudgetStatus').innerHTML = !c.priceKnown
+          ? '⚠️ Chưa nhập giá token: AI sẽ không được gọi.'
+          : `💵 Hôm nay ${warn(b.dayPct)} <b>${usd(b.daySpentUsd)}</b> / ${usd(b.dailyBudgetUsd)} (${b.dayPct ?? 0}%) · Tháng này ${warn(b.monthPct)} <b>${usd(b.monthSpentUsd)}</b> / ${usd(b.monthlyBudgetUsd)} (${b.monthPct ?? 0}%)${b.heldUsd ? ` · đang giữ trước ${usd(b.heldUsd)}` : ''}`;
         const sel = document.getElementById('aiProvider');
         sel.innerHTML = '<option value="">— Chọn —</option>' + c.providers.map((p) => `<option value="${p.id}">${p.label} (mặc định ${p.defaultModel})</option>`).join('');
         sel.value = c.provider;
@@ -571,6 +611,11 @@
         dailyLimit: document.getElementById('aiDaily').value,
         fallbackMode: document.getElementById('aiFallback').value,
         enabled: document.getElementById('aiEnabled').checked,
+        inputPricePerM: document.getElementById('aiPriceIn').value || 0,
+        outputPricePerM: document.getElementById('aiPriceOut').value || 0,
+        cachedPricePerM: document.getElementById('aiPriceCached').value,
+        dailyBudgetUsd: document.getElementById('aiBudgetDay').value || 0,
+        monthlyBudgetUsd: document.getElementById('aiBudgetMonth').value || 0,
         ...extra
       };
       const key = document.getElementById('aiKey').value.trim();
@@ -588,6 +633,64 @@
       try { const r = await adminFetch('/api/admin/ai-config/test', { method: 'POST', body: '{}' }); alert('Kết nối OK: ' + r.sample); }
       catch (err) { alert(err.message); }
       loadAiConfig();
+    });
+
+    let smsProviders = [];
+    function smsLabels() {
+      const p = smsProviders.find((x) => x.id === document.getElementById('smsProvider').value) || {};
+      document.getElementById('smsKeyLabel').textContent = p.keyLabel || 'API key';
+      document.getElementById('smsSecretLabel').textContent = p.secretLabel || '(không cần secret)';
+      document.getElementById('smsSecret').disabled = !p.secretLabel;
+    }
+    async function loadSmsConfig() {
+      try {
+        const { config: c } = await adminFetch('/api/admin/sms-config');
+        smsProviders = c.providers;
+        const sel = document.getElementById('smsProvider');
+        sel.innerHTML = '<option value="">— Chọn —</option>' + c.providers.map((p) => `<option value="${p.id}">${p.label}</option>`).join('');
+        sel.value = c.provider;
+        smsLabels();
+        document.getElementById('smsSender').value = c.sender;
+        document.getElementById('smsDaily').value = c.dailyLimit;
+        document.getElementById('smsCost').value = c.costVnd;
+        document.getElementById('smsEnabled').checked = c.enabled;
+        document.getElementById('smsKey').value = '';
+        document.getElementById('smsSecret').value = '';
+        document.getElementById('smsStatus').innerHTML = (c.hasKey ? `🔑 Đã có key <b>${c.keyHint}</b>` : '⚠️ Chưa có key SMS')
+          + ` · <b>${c.active ? 'ĐANG GỬI SMS THẬT' : (c.devMode ? 'Chế độ thử: mã OTP hiện trên màn hình' : 'TẮT: khách chưa dùng được điểm / hạn mức khách quen')}</b>`
+          + ` · Đã gửi hôm nay: ${c.usageToday}/${c.dailyLimit}${c.costVnd ? ` (~${(c.usageToday * c.costVnd).toLocaleString('vi-VN')}đ)` : ''}`;
+      } catch (err) {
+        document.getElementById('smsStatus').textContent = err.message;
+      }
+    }
+    async function saveSmsConfig(extra) {
+      const body = {
+        provider: document.getElementById('smsProvider').value,
+        sender: document.getElementById('smsSender').value.trim(),
+        dailyLimit: document.getElementById('smsDaily').value,
+        costVnd: document.getElementById('smsCost').value,
+        enabled: document.getElementById('smsEnabled').checked,
+        ...extra
+      };
+      const k = document.getElementById('smsKey').value.trim();
+      const s = document.getElementById('smsSecret').value.trim();
+      if (k) body.apiKey = k;
+      if (s) body.apiSecret = s;
+      try {
+        await adminFetch('/api/admin/sms-config', { method: 'PUT', body: JSON.stringify(body) });
+        alert('Đã lưu cấu hình SMS.');
+      } catch (err) { alert(err.message); }
+      loadSmsConfig();
+    }
+    document.getElementById('smsProvider').addEventListener('change', smsLabels);
+    document.getElementById('btnSmsSave').addEventListener('click', () => saveSmsConfig({}));
+    document.getElementById('btnSmsClear').addEventListener('click', () => { if (confirm('Xóa key SMS và tắt gửi SMS?')) saveSmsConfig({ clearKey: true, enabled: false }); });
+    document.getElementById('btnSmsTest').addEventListener('click', async () => {
+      const phone = prompt('Số điện thoại nhận tin thử:');
+      if (!phone) return;
+      try { await adminFetch('/api/admin/sms-config/test', { method: 'POST', body: JSON.stringify({ phone }) }); alert('Đã gửi tin thử.'); }
+      catch (err) { alert(err.message); }
+      loadSmsConfig();
     });
 
     async function loadDirectoryAdmin() {

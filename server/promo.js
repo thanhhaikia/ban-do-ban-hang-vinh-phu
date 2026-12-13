@@ -281,7 +281,7 @@ function fail(status, error, code) {
   return { fail: { status, body: { error, code } } };
 }
 
-function applyPromotions(db, shop, { subtotal, baseShippingFee, customerPhone, voucherCode, redeemPoints, loyaltyProof }) {
+function applyPromotions(db, shop, { subtotal, baseShippingFee, customerPhone, voucherCode, redeemPoints, phoneVerified }) {
   const phone = normalizePhone(customerPhone);
   const nowIso = new Date().toISOString();
   let voucher = null;
@@ -325,8 +325,9 @@ function applyPromotions(db, shop, { subtotal, baseShippingFee, customerPhone, v
   if (wantPoints < 0) return fail(400, 'Số điểm đổi không hợp lệ.', 'INVALID_REDEEM_POINTS');
   if (wantPoints > 0) {
     if (!loyalty.enabled) return fail(400, 'Cửa hàng chưa bật chương trình tích điểm.', 'LOYALTY_DISABLED');
-    if (!verifyLoyaltyProof(db, shop.id, phone, loyaltyProof)) {
-      return fail(403, 'Không xác minh được ví điểm. Hãy đổi điểm trên thiết bị đã dùng để đặt đơn trước đó.', 'LOYALTY_PROOF_REQUIRED');
+    // spending points requires an SMS-verified phone session for this exact phone (V4.6)
+    if (!phoneVerified) {
+      return fail(403, 'Cần xác minh số điện thoại bằng mã OTP trước khi dùng điểm.', 'PHONE_OTP_REQUIRED');
     }
     if (wantPoints < loyalty.minRedeemPoints) {
       return fail(400, `Cần đổi tối thiểu ${loyalty.minRedeemPoints} điểm mỗi lần.`, 'LOYALTY_MIN_REDEEM');

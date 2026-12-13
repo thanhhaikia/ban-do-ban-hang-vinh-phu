@@ -5,7 +5,8 @@
  * prize claims and the Admin-imported reference directory of business households.
  */
 const { CENTER, MAX_RADIUS_KM } = require('./config');
-const { loadDb, saveDb, generateId, isShopPubliclyVisible } = require('./store');
+const { loadDb, saveDb, generateId, isShopPubliclyVisible, getAuthSecret } = require('./store');
+const otp = require('./otp');
 const { normalizePhone } = require('./utils/auth');
 
 module.exports = function registerV44Routes(app, deps) {
@@ -218,7 +219,7 @@ module.exports = function registerV44Routes(app, deps) {
     res.json({ loyalty: shop.loyalty });
   });
 
-  // Customer wallet: balance is only revealed with proof (tracking token of an earlier order)
+  // Customer wallet: balance is only revealed to an SMS-verified phone session for that phone
   app.post('/api/loyalty/balance', loyaltyLimiter, (req, res) => {
     const db = loadDb();
     const body = req.body || {};
@@ -227,12 +228,12 @@ module.exports = function registerV44Routes(app, deps) {
     const loyalty = promo.publicLoyalty(shop);
     if (!loyalty.enabled) return res.json({ loyalty, verified: false, balance: null });
     const phone = normalizePhone(body.customerPhone);
-    const verified = Boolean(phone) && promo.verifyLoyaltyProof(db, shop.id, phone, body.loyaltyProof);
+    const verified = Boolean(phone) && otp.sessionValid(db, req.get('x-phone-token'), phone, getAuthSecret());
     res.json({
       loyalty,
       verified,
       balance: verified ? promo.pointsBalance(db, shop.id, phone) : null,
-      hint: verified ? '' : 'Điểm được cộng sau khi đơn hoàn tất; xem và đổi điểm trên thiết bị đã dùng để đặt đơn.'
+      hint: verified ? '' : 'Xác minh số điện thoại bằng mã OTP để xem và dùng điểm.'
     });
   });
 

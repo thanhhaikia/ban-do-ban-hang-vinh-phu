@@ -14,6 +14,7 @@ process.env.DB_PATH = tempDbPath;
 process.env.AUTH_SECRET = 'qa-ephemeral-secret-' + Date.now();
 process.env.ADMIN_USER = 'admin';
 process.env.ADMIN_PASS = 'admin123';
+process.env.OTP_IP_HOURLY = '500';
 
 const { startServer } = require('../server/index');
 const ai = require('../server/ai');
@@ -995,8 +996,9 @@ function assert(cond, msg) {
     });
     assert(v44Prod.status === 201 && v44Prod.data.product.prizePolicy && v44Prod.data.product.prizePolicy.hasPrize === true, '54. Product stores prize policy');
     const pid = v44Prod.data.product.id;
-    const mkOrder = (extra = {}, phone = '0911000001', qty = 2) => req('/api/orders', {
+    const mkOrder = ({ phoneToken, ...extra } = {}, phone = '0911000001', qty = 2) => req('/api/orders', {
       method: 'POST',
+      headers: phoneToken ? { 'x-phone-token': phoneToken } : undefined,
       body: JSON.stringify({
         shopId: v44Shop, customerName: 'Khách V44', customerPhone: phone, customerLat: 15.661, customerLng: 108.411,
         paymentMethod: 'CASH_COD', items: [{ productId: pid, quantity: qty, note: 'Ướp lạnh <script>alert(1)</script> giúp em' }], ...extra
@@ -1049,27 +1051,35 @@ function assert(cond, msg) {
     // Loyalty points
     const loyOff = await mkOrder({ redeemPoints: 10 }, '0911000010');
     await req('/api/shops/me/loyalty', { method: 'PUT', headers: v44H, body: JSON.stringify({ enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRedeemPoints: 5, maxRedeemPercent: 20 }) });
+    const verifyPhone = async (phone) => {
+      const r = await req('/api/otp/request', { method: 'POST', body: JSON.stringify({ phone }) });
+      const v = await req('/api/otp/verify', { method: 'POST', body: JSON.stringify({ phone, challengeId: r.data.challengeId, code: r.data.devCode }) });
+      return v.data.phoneToken;
+    };
+    const tok10 = await verifyPhone('0911000010');
+    const tok30 = await verifyPhone('0911000030');
+    const tokOther = await verifyPhone('0911000099');
     const earnOrd = await mkOrder({}, '0911000010', 3);
     const proof = { orderCode: earnOrd.data.order.orderCode, trackingToken: earnOrd.data.trackingToken };
-    const balBefore = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
+    const balBefore = await req('/api/loyalty/balance', { method: 'POST', headers: { 'x-phone-token': tok10 }, body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }) });
     await complete(earnOrd.data.order.orderCode);
     await setStatus(earnOrd.data.order.orderCode, 'COMPLETED');
-    const balAfter = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
-    assert(loyOff.data.code === 'LOYALTY_DISABLED' && balBefore.data.balance === null && balAfter.data.balance === 30, '65. Points credited only when order COMPLETED, exactly once (300.000đ -> 30 điểm)');
+    const balAfter = await req('/api/loyalty/balance', { method: 'POST', headers: { 'x-phone-token': tok10 }, body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }) });
+    assert(loyOff.data.code === 'LOYALTY_DISABLED' && balBefore.data.balance === 0 && balAfter.data.balance === 30, '65. Points credited only when order COMPLETED, exactly once (300.000đ -> 30 điểm)');
     const noProofBal = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }) });
-    const wrongProofBal = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: { orderCode: noteOrd.data.order.orderCode, trackingToken: noteOrd.data.trackingToken } }) });
+    const wrongProofBal = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }), headers: { 'x-phone-token': tokOther } });
     const noProofRedeem = await mkOrder({ redeemPoints: 10 }, '0911000010');
-    assert(noProofBal.data.balance === null && wrongProofBal.data.balance === null && noProofRedeem.status === 403 && noProofRedeem.data.code === 'LOYALTY_PROOF_REQUIRED', '66. Knowing a phone number alone neither reveals nor spends its points (proof token required)');
-    const overRedeem = await mkOrder({ redeemPoints: 31, loyaltyProof: proof }, '0911000010');
-    const negRedeem = await mkOrder({ redeemPoints: -5, loyaltyProof: proof }, '0911000010');
-    const capRedeem = await mkOrder({ redeemPoints: 30, loyaltyProof: proof }, '0911000010', 1);
+    assert(noProofBal.data.balance === null && wrongProofBal.data.balance === null && noProofRedeem.status === 403 && noProofRedeem.data.code === 'PHONE_OTP_REQUIRED', '66. Knowing a phone number alone (or another phone\'s OTP session) neither reveals nor spends its points');
+    const overRedeem = await mkOrder({ redeemPoints: 31, phoneToken: tok10 }, '0911000010');
+    const negRedeem = await mkOrder({ redeemPoints: -5, phoneToken: tok10 }, '0911000010');
+    const capRedeem = await mkOrder({ redeemPoints: 30, phoneToken: tok10 }, '0911000010', 1);
     assert(overRedeem.data.code === 'LOYALTY_INSUFFICIENT_POINTS' && negRedeem.data.code === 'INVALID_REDEEM_POINTS' && capRedeem.data.code === 'LOYALTY_MAX_REDEEM', '67. Redeem above balance, negative points and above max-% cap rejected');
-    const redeemOrd = await mkOrder({ redeemPoints: 20, loyaltyProof: proof, idempotencyKey: 'v44-redeem-1' }, '0911000010');
-    const redeemReplay = await mkOrder({ redeemPoints: 20, loyaltyProof: proof, idempotencyKey: 'v44-redeem-1' }, '0911000010');
-    const balHeld = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
+    const redeemOrd = await mkOrder({ redeemPoints: 20, phoneToken: tok10, idempotencyKey: 'v44-redeem-1' }, '0911000010');
+    const redeemReplay = await mkOrder({ redeemPoints: 20, phoneToken: tok10, idempotencyKey: 'v44-redeem-1' }, '0911000010');
+    const balHeld = await req('/api/loyalty/balance', { method: 'POST', headers: { 'x-phone-token': tok10 }, body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }) });
     assert(redeemOrd.status === 201 && redeemOrd.data.order.pointsDiscount === 20000 && redeemOrd.data.order.totalAmount === 200000 - 20000 + 15000 && redeemReplay.data.idempotentReplay === true && balHeld.data.balance === 10, '68. Redeeming 20 điểm discounts 20.000đ and holds points once (idempotent replay does not double-spend)');
     await setStatus(redeemOrd.data.order.orderCode, 'CANCELLED');
-    const balRefund = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
+    const balRefund = await req('/api/loyalty/balance', { method: 'POST', headers: { 'x-phone-token': tok10 }, body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }) });
     assert(balRefund.data.balance === 30, '69. Cancelling the order refunds redeemed points exactly once');
 
     // Prize claims
@@ -1115,11 +1125,11 @@ function assert(cond, msg) {
     const trCode = trOrd.data.order.orderCode;
     const trDone = await complete(trCode);
     const trProof = { orderCode: trCode, trackingToken: trOrd.data.trackingToken };
-    const trBalUnpaid = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000030', loyaltyProof: trProof }) });
+    const trBalUnpaid = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000030' }), headers: { 'x-phone-token': tok30 } });
     const trPaid = await req('/api/orders/' + trCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID' }) });
     await req('/api/orders/' + trCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ paymentStatus: 'PAID', note: 'replay' }) });
-    const trBalPaid = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000030', loyaltyProof: trProof }) });
-    assert(trDone.status === 200 && !trDone.data.order.pointsEarned && trBalUnpaid.data.balance === null && trPaid.status === 200 && trBalPaid.data.balance === 20, '78. Points are credited only when the order is COMPLETED and PAID, exactly once (transfer paid after delivery)');
+    const trBalPaid = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000030' }), headers: { 'x-phone-token': tok30 } });
+    assert(trDone.status === 200 && !trDone.data.order.pointsEarned && trBalUnpaid.data.balance === 0 && trPaid.status === 200 && trBalPaid.data.balance === 20, '78. Points are credited only when the order is COMPLETED and PAID, exactly once (transfer paid after delivery)');
 
     const phoneLookup = await req('/api/orders/' + trCode + '?phone=0911000030');
     const phoneLookupBody = await req('/api/orders/' + trCode + '/confirm-transfer', { method: 'POST', body: JSON.stringify({ customerPhone: '0911000030' }) });
@@ -1171,7 +1181,7 @@ function assert(cond, msg) {
     const aiGuest = await req('/api/admin/ai-config', { method: 'PUT', body: JSON.stringify({ provider: 'openai', apiKey: fakeKey }) });
     const aiNoKey = await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'openai', enabled: true }) });
     const aiBadProv = await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'evil.example.com' }) });
-    const aiSet = await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'openai', model: 'gpt-4o-mini', apiKey: fakeKey, enabled: true, dailyLimit: 50 }) });
+    const aiSet = await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'openai', model: 'gpt-4o-mini', apiKey: fakeKey, enabled: true, dailyLimit: 50, inputPricePerM: 0.15, outputPricePerM: 0.6, dailyBudgetUsd: 1, monthlyBudgetUsd: 10 }) });
     const aiGet = await req('/api/admin/ai-config', { headers: admH });
     const cfgPublic = await req('/api/config');
     const aiRaw = JSON.stringify([aiSet.data, aiGet.data, cfgPublic.data]);
@@ -1224,7 +1234,7 @@ function assert(cond, msg) {
     const custNotifs = await req('/api/errands/' + eCode + '/notifications', { headers: eTok });
     const custNotifsNoTok = await req('/api/errands/' + eCode + '/notifications');
     const custImg = await req('/api/errands/' + eCode + '/receipt-image', { headers: eTok });
-    assert(delivNoReceipt.data.code === 'ERRAND_RECEIPT_REQUIRED' && overReceipt.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && badImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && receipt.status === 200 && deliv.status === 200 && done.data.errand.status === 'COMPLETED' && done.data.errand.actualTotal === 18000 + 175000 + 20000 + 15000 && custImg.data.receiptImage.startsWith('data:image/png') && doneNoPay.data.code === 'ERRAND_PAYMENT_CONFIRM_REQUIRED' && done.data.errand.paymentStatus === 'PAID' && custNotifsNoTok.status === 403 && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_COMPLETED') && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_QUOTED'), '92. Real receipt required before delivery, cannot exceed the accepted quote; final total = actual goods + fees; customer can see the receipt photo');
+    assert(delivNoReceipt.data.code === 'ERRAND_RECEIPT_REQUIRED' && overReceipt.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && badImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && receipt.status === 200 && deliv.status === 200 && done.data.errand.status === 'COMPLETED' && done.data.errand.actualTotal === 18000 + 175000 + 20000 + 15000 && custImg.data.receiptImage.startsWith('data:image/jpeg') && doneNoPay.data.code === 'ERRAND_PAYMENT_CONFIRM_REQUIRED' && done.data.errand.paymentStatus === 'PAID' && custNotifsNoTok.status === 403 && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_COMPLETED') && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_QUOTED'), '92. Real receipt required before delivery, cannot exceed the accepted quote; final total = actual goods + fees; customer can see the receipt photo');
     const o1 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
     const o2 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
     const o3 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
@@ -1268,6 +1278,147 @@ function assert(cond, msg) {
     const { loadDb: loadDbForQuota } = require('../server/store');
     assert(fakePrice.data.mode === 'basic' && fakePrice.data.note === 'AI_UNVERIFIED_PRICE' && realPrice.data.mode === 'ai' && realPriceStill.data.mode === 'basic' && realPrice.data.cards.length > 0 && usage.data.usageToday >= 3 && loadDbForQuota().meta.aiUsage.count >= 3, '97. AI answer with a price not in the database is replaced by the database answer; AI quota is persisted in the database');
 
+
+    {
+    // ---------------- V4.6: OTP phone verification ----------------
+    const otpMod = require('../server/otp');
+    const post = (u, b, h) => req(u, { method: 'POST', headers: h, body: JSON.stringify(b) });
+    let fakeNow = Date.now();
+    otpMod.setNow(() => fakeNow);
+    const P = '0911000050';
+    const o1 = await post('/api/otp/request', { phone: P });
+    const oBad = await post('/api/otp/request', { phone: '12345' });
+    const oWait = await post('/api/otp/request', { phone: P });
+    const chRaw = JSON.stringify(loadDbForQuota().otpChallenges);
+    assert(o1.status === 200 && /^\d{6}$/.test(o1.data.devCode) && oBad.data.code === 'PHONE_INVALID' && oWait.status === 429 && oWait.data.code === 'OTP_RESEND_WAIT' && !chRaw.includes('"' + o1.data.devCode + '"') && !chRaw.includes(':' + o1.data.devCode), '109. OTP is 6 random digits stored only as HMAC; resend blocked for 60 s; invalid phone rejected');
+    const wrongPhone = await post('/api/otp/verify', { phone: '0911000051', challengeId: o1.data.challengeId, code: o1.data.devCode });
+    const wrongCode = await post('/api/otp/verify', { phone: P, challengeId: o1.data.challengeId, code: o1.data.devCode === '000000' ? '111111' : '000000' });
+    const okVerify = await post('/api/otp/verify', { phone: P, challengeId: o1.data.challengeId, code: o1.data.devCode });
+    const replay = await post('/api/otp/verify', { phone: P, challengeId: o1.data.challengeId, code: o1.data.devCode });
+    const sessRaw = JSON.stringify(loadDbForQuota().phoneSessions);
+    assert(wrongPhone.data.code === 'OTP_INVALID' && wrongCode.data.code === 'OTP_WRONG' && wrongCode.data.attemptsLeft === 4 && okVerify.status === 200 && okVerify.data.phoneToken && replay.data.code === 'OTP_INVALID' && !sessRaw.includes(okVerify.data.phoneToken.split('.')[1]), '110. OTP bound to its phone, wrong code counted, single use; session token stored only as hash');
+    fakeNow += 61000;
+    const o2 = await post('/api/otp/request', { phone: P });
+    fakeNow += 301000;
+    const expired = await post('/api/otp/verify', { phone: P, challengeId: o2.data.challengeId, code: o2.data.devCode });
+    fakeNow += 61000;
+    const o3 = await post('/api/otp/request', { phone: P });
+    fakeNow += 61000;
+    const o4 = await post('/api/otp/request', { phone: P });
+    assert(o2.status === 200 && expired.data.code === 'OTP_EXPIRED' && o3.status === 200 && o4.status === 429 && o4.data.code === 'OTP_PHONE_LIMIT', '111. Expired code rejected after 5 minutes; max 3 codes per phone per hour');
+    const Q = '0911000052';
+    const q1 = await post('/api/otp/request', { phone: Q });
+    let lastWrong;
+    for (let i = 0; i < 5; i++) lastWrong = await post('/api/otp/verify', { phone: Q, challengeId: q1.data.challengeId, code: q1.data.devCode === '000000' ? '111111' : '000000' });
+    const lockedRight = await post('/api/otp/verify', { phone: Q, challengeId: q1.data.challengeId, code: q1.data.devCode });
+    fakeNow += 61000;
+    const lockedResend = await post('/api/otp/request', { phone: Q });
+    fakeNow += 31 * 60000;
+    const unlocked = await post('/api/otp/request', { phone: Q });
+    assert(lastWrong.data.code === 'OTP_LOCKED' && lockedRight.data.code === 'OTP_LOCKED' && lockedResend.data.code === 'OTP_LOCKED' && unlocked.status === 200, '112. 5 wrong codes lock the phone for 30 minutes (correct code and resend refused), then unlock');
+    const R = '0911000053';
+    const r1 = await post('/api/otp/request', { phone: R });
+    const [ra, rb] = await Promise.all([1, 2].map(() => post('/api/otp/verify', { phone: R, challengeId: r1.data.challengeId, code: r1.data.devCode })));
+    assert([ra, rb].filter((x) => x.status === 200).length === 1, '113. Two simultaneous verifications of the same code issue only one session');
+    const tokR = (ra.status === 200 ? ra : rb).data.phoneToken;
+    const out = await post('/api/otp/logout', {}, { 'x-phone-token': tokR });
+    const balRevoked = await post('/api/loyalty/balance', { shopId: v44Shop, customerPhone: R }, { 'x-phone-token': tokR });
+    fakeNow += 25 * 3600 * 1000;
+    const balExpired = await post('/api/loyalty/balance', { shopId: v44Shop, customerPhone: '0911000010' }, { 'x-phone-token': tok10 });
+    const redeemExpired = await mkOrder({ redeemPoints: 10, phoneToken: tok10 }, '0911000010');
+    assert(out.data.ok === true && balRevoked.data.verified === false && balExpired.data.verified === false && redeemExpired.data.code === 'PHONE_OTP_REQUIRED', '114. Logged-out or 24h-expired phone session can no longer view or spend points');
+    process.env.NODE_ENV = 'production';
+    const prodNoSms = await post('/api/otp/request', { phone: '0911000054' });
+    process.env.NODE_ENV = savedNodeEnv;
+    assert(prodNoSms.status === 503 && prodNoSms.data.code === 'OTP_UNAVAILABLE', '115. Production without an SMS provider: OTP unavailable (shopping still works, points/returning cap stay locked)');
+    const smsKey = 'speedsms-secret-token-ABCD';
+    const smsSet = await req('/api/admin/sms-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'speedsms', apiKey: smsKey, enabled: true, dailyLimit: 2 }) });
+    const smsGet = await req('/api/admin/sms-config', { headers: admH });
+    let smsCall = null;
+    otpMod.setSmsFetcher(async (url, opts) => { smsCall = { url, opts }; return { ok: true, json: async () => ({ status: 'success', code: '00' }) }; });
+    const sReal = await post('/api/otp/request', { phone: '0911000055' });
+    const smsBody = smsCall && JSON.parse(smsCall.opts.body);
+    otpMod.setSmsFetcher(async () => { throw new Error('down'); });
+    const sFail = await post('/api/otp/request', { phone: '0911000056' });
+    const sFailVerify = await post('/api/otp/verify', { phone: '0911000056', challengeId: 'x', code: '123456' });
+    const sDaily = await post('/api/otp/request', { phone: '0911000057' });
+    otpMod.setSmsFetcher(null);
+    await req('/api/admin/sms-config', { method: 'PUT', headers: admH, body: JSON.stringify({ clearKey: true, enabled: false }) });
+    const smsRaw = JSON.stringify([smsSet.data, smsGet.data, sReal.data]);
+    assert(smsSet.status === 200 && smsGet.data.config.keyHint === '••••ABCD' && !smsRaw.includes(smsKey) && !smsRaw.includes('encKey') && sReal.status === 200 && sReal.data.devCode === undefined && smsCall.url === 'https://api.speedsms.vn/index.php/sms/send' && smsBody.to[0] === '84911000055' && /\d{6}/.test(smsBody.content) && sFail.status === 502 && sFail.data.code === 'OTP_SEND_FAILED' && sFailVerify.data.code === 'OTP_INVALID' && sDaily.data.code === 'OTP_DAILY_LIMIT', '116. Real SMS mode: code only sent by SMS (never in the API response), key encrypted, send failure and daily SMS cap handled');
+    otpMod.setNow(null);
+
+    // Returning-customer personal-shopping cap needs an OTP session
+    const doneErr = loadDbForQuota().errands.find((e) => e.status === 'COMPLETED');
+    const retBase = { ...errBase, customerPhone: doneErr.customerPhone, items: [{ name: 'Bánh mì', quantity: 1 }] };
+    const retNoTok = await post('/api/errands', { ...retBase, idempotencyKey: 'v46-ret-1-' + Date.now() });
+    const retTok = await verifyPhone(doneErr.customerPhone);
+    const retWithTok = await post('/api/errands', { ...retBase, idempotencyKey: 'v46-ret-2-' + Date.now() }, { 'x-phone-token': retTok });
+    assert(retNoTok.status === 201 && retNoTok.data.errand.returningCustomer === false && retNoTok.data.errand.goodsCap <= 500000 && retWithTok.status === 201 && retWithTok.data.errand.returningCustomer === true && retWithTok.data.errand.goodsCap > retNoTok.data.errand.goodsCap, '117. A completed errand on a phone only unlocks the higher returning-customer cap with an OTP session for that phone');
+
+    // ---------------- V4.6: receipt image decode + re-encode (Sharp) ----------------
+    const sharp = require('sharp');
+    const { reencodeReceipt } = require('../server/routes-v45');
+    const fromData = (d) => Buffer.from(d.slice(d.indexOf(',') + 1), 'base64');
+    const exifJpg = Buffer.concat([await sharp({ create: { width: 40, height: 30, channels: 3, background: '#88aa22' } }).jpeg().withMetadata({ exif: { IFD0: { Copyright: 'GPS-SECRET-DEVICE' } } }).toBuffer(), Buffer.from('TRAILING-PAYLOAD')]);
+    const cleanOut = fromData(await reencodeReceipt(exifJpg));
+    const cleanMeta = await sharp(cleanOut).metadata();
+    assert(exifJpg.includes('GPS-SECRET-DEVICE') && cleanMeta.format === 'jpeg' && !cleanMeta.exif && !cleanOut.includes('GPS-SECRET-DEVICE') && !cleanOut.includes('TRAILING-PAYLOAD'), '118. Receipt is decoded and re-encoded: EXIF/device metadata and bytes after the image are removed');
+    const rotated = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#fff' } }).jpeg().withMetadata({ orientation: 6 }).toBuffer();
+    const rotMeta = await sharp(fromData(await reencodeReceipt(rotated))).metadata();
+    const wide = await sharp({ create: { width: 3000, height: 1000, channels: 3, background: '#fff' } }).png().toBuffer();
+    const wideMeta = await sharp(fromData(await reencodeReceipt(wide))).metadata();
+    assert(rotMeta.width === 30 && rotMeta.height === 40 && wideMeta.width === 2048 && wideMeta.height === 683, '119. Phone EXIF rotation applied; large photos scaled down to 2048 px');
+    const huge = await sharp({ create: { width: 5000, height: 5000, channels: 3, background: '#fff' } }).png().toBuffer();
+    const rejects = async (buf) => reencodeReceipt(buf).then(() => false, () => true);
+    const gif = Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', 'base64');
+    assert((await rejects(huge)) && (await rejects(Buffer.from('not an image at all'))) && (await rejects(exifJpg.subarray(0, 120))) && (await rejects(gif)), '120. Oversized (25 MP), garbage, truncated and unsupported (GIF) images rejected');
+
+    // ---------------- V4.6: AI money budget ----------------
+    let aiCalls = 0;
+    let aiDelay = 0;
+    let aiReply = { ok: true, json: async () => ({ choices: [{ message: { content: 'Shop gần nhất có bia Tiger.' } }], usage: { prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 0 } } }) };
+    ai.setAiFetcher(async () => { aiCalls++; if (aiDelay) await new Promise((r) => setTimeout(r, aiDelay)); return aiReply; });
+    const putAi = (b) => req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify(b) });
+    const chat = () => post('/api/chat', { message: 'bia tiger' });
+    const lastLedger = () => { const l = loadDbForQuota().aiUsageLedger; return l[l.length - 1]; };
+    await putAi({ enabled: true, inputPricePerM: 1, outputPricePerM: 2, dailyBudgetUsd: 0, monthlyBudgetUsd: 10 });
+    const cZero = await chat();
+    await putAi({ model: 'gpt-4.1-mini', dailyBudgetUsd: 5 });
+    const afterModel = await req('/api/admin/ai-config', { headers: admH });
+    const cNoPrice = await chat();
+    assert(cZero.data.mode === 'basic' && cZero.data.note === 'AI_BUDGET_ZERO' && afterModel.data.config.priceKnown === false && cNoPrice.data.note === 'AI_PRICE_UNKNOWN' && aiCalls === 0, '121. Budget 0 or unknown token price (prices reset when the model changes) => no paid AI call, database answer');
+    await putAi({ inputPricePerM: 1, outputPricePerM: 2, cachedPricePerM: 0.5, dailyBudgetUsd: 5, monthlyBudgetUsd: 10 });
+    const cOk = await chat();
+    const okEntry = lastLedger();
+    assert(cOk.data.mode === 'ai' && okEntry.inputTokens === 1000 && okEntry.outputTokens === 100 && okEntry.costNano === 1200000 && okEntry.reservedNano >= okEntry.costNano && ai.costNano({ inputPricePerM: 1, outputPricePerM: 2, cachedPricePerM: 0.5 }, { input: 1000, cached: 400, output: 100 }) === 1000000, '122. Actual provider token usage is charged in integer nano-USD (1000 in + 100 out = $0.0012); cached input priced separately');
+    aiReply = { ok: false, status: 500, json: async () => ({}) };
+    await chat();
+    const e500 = lastLedger();
+    aiReply = { ok: false, status: 401, json: async () => ({}) };
+    await chat();
+    const e401 = lastLedger();
+    assert(e500.costNano === e500.reservedNano && e500.costNano > 0 && e401.costNano === 0, '123. Server error/timeout is charged the full reservation (may have been billed); a rejected 4xx request costs nothing');
+    const spent = (await req('/api/admin/ai-config', { headers: admH })).data.budget;
+    await putAi({ dailyBudgetUsd: Math.max(0.000001, spent.daySpentUsd - 0.000001) + 0.0000001 });
+    const callsBefore = aiCalls;
+    const cDay = await chat();
+    const tDay = await post('/api/admin/ai-config/test', {}, admH);
+    await putAi({ dailyBudgetUsd: 100, monthlyBudgetUsd: Math.max(0.000001, spent.monthSpentUsd) });
+    const cMonth = await chat();
+    assert(cDay.data.note === 'AI_BUDGET_DAY' && tDay.status === 400 && tDay.data.code === 'AI_BUDGET_DAY' && cMonth.data.note === 'AI_BUDGET_MONTH' && aiCalls === callsBefore, '124. Daily and monthly money budgets enforced before calling the provider, including the Admin "Test connection" button');
+    aiReply = { ok: true, json: async () => ({ choices: [{ message: { content: 'Shop gần nhất có bia Tiger.' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }) };
+    const room = okEntry.reservedNano * 1.5;
+    await putAi({ dailyBudgetUsd: (spent.daySpentUsd * 1e9 + room) / 1e9, monthlyBudgetUsd: 100 });
+    aiDelay = 150;
+    const callsBefore2 = aiCalls;
+    const [ca, cb] = await Promise.all([chat(), chat()]);
+    aiDelay = 0;
+    const alerts = loadDbForQuota().auditLogs.filter((a) => a.action === 'AI_BUDGET_ALERT');
+    assert([ca, cb].filter((x) => x.data.mode === 'ai').length === 1 && [ca, cb].some((x) => x.data.note === 'AI_BUDGET_DAY') && aiCalls === callsBefore2 + 1 && alerts.length > 0, '125. Concurrent questions cannot overspend: the budget is reserved before the call (2nd blocked); 50/80/100% alerts logged');
+    ai.setAiFetcher(null);
+    await putAi({ enabled: false });
+    }
     console.log(`=== ALL ${passedCount}/${passedCount} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
     await new Promise((resolve) => srv.close(resolve));

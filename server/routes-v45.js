@@ -11,6 +11,7 @@ const { loadDb, saveDb, generateId, getAuthSecret, isShopPubliclyVisible } = req
 const { normalizePhone } = require('./utils/auth');
 const { haversineKm, roundKm, computeShipping } = require('./utils/geo');
 const ai = require('./ai');
+const otp = require('./otp');
 
 const ERRAND_STATUSES = ['REQUESTED', 'QUOTED', 'ACCEPTED', 'BUYING', 'DELIVERING', 'COMPLETED', 'CANCELLED', 'REJECTED'];
 const ERRAND_FLOW = {
@@ -125,6 +126,25 @@ function validImage(buf) {
   return false;
 }
 
+// Fully decode the photo, cap its pixel count, apply EXIF rotation, then re-encode as JPEG.
+// Re-encoding drops all metadata (GPS, device) and any bytes appended after the image data.
+const RECEIPT_MAX_INPUT_PIXELS = 20 * 1000 * 1000;
+const RECEIPT_MAX_EDGE = 2048;
+const RECEIPT_MAX_CONCURRENT = 2;
+let receiptJobs = 0;
+async function reencodeReceipt(raw) {
+  const sharp = require('sharp');
+  const img = sharp(raw, { limitInputPixels: RECEIPT_MAX_INPUT_PIXELS, failOn: 'error' });
+  const meta = await img.metadata();
+  if (!['jpeg', 'png', 'webp'].includes(meta.format) || !meta.width || !meta.height) throw new Error('UNSUPPORTED_IMAGE');
+  const out = await img
+    .rotate()
+    .resize({ width: RECEIPT_MAX_EDGE, height: RECEIPT_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 82, mozjpeg: true })
+    .toBuffer();
+  return `data:image/jpeg;base64,${out.toString('base64')}`;
+}
+
 function publicErrand(e, { forShop = false } = {}) {
   const { trackingToken, receiptImage, idempotencyKey, idempotencyKeyHash, ...rest } = e;
   const out = { ...rest, ...totals(e), hasReceiptImage: Boolean(receiptImage) };
@@ -137,6 +157,12 @@ function publicErrand(e, { forShop = false } = {}) {
 
 module.exports = function registerV45Routes(app, deps) {
   const { requireMemberShop, requireAdmin, createRateLimiter, recordAuditLog, createNotification, broadcastNotification, handleSearch } = deps;
+
+  // events queued by a request whose save failed must never leak into the next request
+  app.use('/api', (req, res, next) => {
+    pendingBroadcasts = [];
+    next();
+  });
 
   const chatLimiter = createRateLimiter(20, 60 * 60 * 1000);
   const AI_MAX_CONCURRENT = 3;
@@ -198,7 +224,13 @@ module.exports = function registerV45Routes(app, deps) {
       })
       .filter(Boolean);
     res.json({
-      stats: { shops: shops.length, products: products.length, radiusKm: MAX_RADIUS_KM, errandShops: shops.filter((s) => errandSettings(s).enabled).length },
+      stats: {
+        shops: shops.length,
+        products: products.length,
+        radiusKm: MAX_RADIUS_KM,
+        errandShops: shops.filter((s) => errandSettings(s).enabled).length,
+        platformFeeVnd: Math.max(0, Number(process.env.PLATFORM_FEE_VND) || 0)
+      },
       categoryShops,
       bestSellers,
       bestSellerMinOrders: MIN_ORDERS
@@ -247,22 +279,35 @@ module.exports = function registerV45Routes(app, deps) {
     let reply = '';
     let note;
     if (ai.isActive(cfg) && aiInflight < AI_MAX_CONCURRENT && ai.takeQuota(db, ai.publicConfig(cfg).dailyLimit)) {
-      saveDb(db); // quota counter survives restarts
-      aiInflight++;
-      try {
-        const history = Array.isArray(body.history) ? body.history.slice(-ai.MAX_HISTORY) : [];
-        const out = await ai.callProvider(cfg, getAuthSecret(db), ai.systemPrompt(lang, cards, keywords), history, message);
-        if (ai.verifyReply(out, cards)) {
-          reply = out;
-          mode = 'ai';
-        } else {
-          note = 'AI_UNVERIFIED_PRICE';
-          console.warn('[ai] reply mentioned a price not in the database; using database answer');
+      const history = Array.isArray(body.history) ? body.history.slice(-ai.MAX_HISTORY) : [];
+      const system = ai.systemPrompt(lang, cards, keywords);
+      const resv = ai.reserveBudget(db, cfg, ai.estimateTokens(system, message, ...history.map((h) => h && h.content)));
+      saveDb(db); // quota counter and budget reservation survive restarts
+      if (!resv.ok) {
+        note = resv.reason;
+      } else {
+        aiInflight++;
+        let settled;
+        try {
+          const out = await ai.callProvider(cfg, getAuthSecret(db), system, history, message);
+          settled = ai.settleBudget(db, cfg, resv.id, out.usage, { charge: 'max', status: out.usage ? 'OK' : 'OK_NO_USAGE' });
+          if (ai.verifyReply(out.text, cards)) {
+            reply = out.text;
+            mode = 'ai';
+          } else {
+            note = 'AI_UNVERIFIED_PRICE';
+            console.warn('[ai] reply mentioned a money amount; using database answer');
+          }
+        } catch (err) {
+          settled = ai.settleBudget(db, cfg, resv.id, err.usage || null, { charge: err.charge || 'max', status: err.message });
+          console.warn('[ai] provider call failed:', err.message);
+        } finally {
+          aiInflight--;
+          if (settled && settled.crossed.length) {
+            recordAuditLog(db, { actor: 'system', action: 'AI_BUDGET_ALERT', detail: `Chi phí AI đã chạm ngưỡng ${settled.crossed.join(', ')}` });
+          }
+          saveDb(db);
         }
-      } catch (err) {
-        console.warn('[ai] provider call failed:', err.message);
-      } finally {
-        aiInflight--;
       }
     }
     if (!reply) reply = ai.basicReply(lang, keywords, cards);
@@ -271,7 +316,7 @@ module.exports = function registerV45Routes(app, deps) {
 
   app.get('/api/admin/ai-config', requireAdmin, (req, res) => {
     const cfg = (req.db.meta || {}).aiConfig || {};
-    res.json({ config: ai.publicConfig(cfg), usageToday: ai.usageToday(req.db) });
+    res.json({ config: ai.publicConfig(cfg), usageToday: ai.usageToday(req.db), budget: ai.budgetSummary(req.db, cfg) });
   });
 
   app.put('/api/admin/ai-config', requireAdmin, (req, res) => {
@@ -297,10 +342,20 @@ module.exports = function registerV45Routes(app, deps) {
     const db = req.db;
     const cfg = (db.meta || {}).aiConfig || {};
     if (!cfg.encKey || !ai.PROVIDERS[cfg.provider]) return res.status(400).json({ error: 'Chưa có API key.', code: 'AI_KEY_REQUIRED' });
+    // the connection test goes through the same money budget as customer questions
+    const resv = ai.reserveBudget(db, cfg, ai.estimateTokens('Trả lời đúng một từ: OK', 'ping'));
+    if (!resv.ok) {
+      return res.status(400).json({ ok: false, error: `Chưa thể gọi AI: ${resv.reason === 'AI_PRICE_UNKNOWN' ? 'nhập giá token của model' : 'ngân sách đã hết hoặc bằng 0'}.`, code: resv.reason });
+    }
+    saveDb(db);
     try {
-      const reply = await ai.callProvider(cfg, getAuthSecret(db), 'Trả lời đúng một từ: OK', [], 'ping');
-      res.json({ ok: true, sample: reply.slice(0, 60) });
+      const out = await ai.callProvider(cfg, getAuthSecret(db), 'Trả lời đúng một từ: OK', [], 'ping');
+      ai.settleBudget(db, cfg, resv.id, out.usage, { charge: 'max', status: 'OK', kind: 'test' });
+      saveDb(db);
+      res.json({ ok: true, sample: out.text.slice(0, 60) });
     } catch (err) {
+      ai.settleBudget(db, cfg, resv.id, err.usage || null, { charge: err.charge || 'max', status: err.message, kind: 'test' });
+      saveDb(db);
       res.status(502).json({ ok: false, error: `Kết nối thất bại (${String(err.message).slice(0, 40)}).`, code: 'AI_TEST_FAILED' });
     }
   });
@@ -456,7 +511,10 @@ module.exports = function registerV45Routes(app, deps) {
     }
     const budget = b.budget === undefined || b.budget === '' || b.budget === null ? null : money(b.budget, 50000000);
     const hadCompleted = (db.errands || []).some((e) => e.shopId === shop.id && e.customerPhone === customerPhone && e.status === 'COMPLETED');
-    const cap = hadCompleted ? st.maxGoodsValue : Math.min(st.maxGoodsValue, st.newCustomerMaxValue);
+    // the higher "returning customer" cap needs proof that the requester owns this phone (OTP session)
+    const phoneVerified = otp.sessionValid(db, req.get('x-phone-token'), customerPhone, getAuthSecret(db));
+    const returning = hadCompleted && phoneVerified;
+    const cap = returning ? st.maxGoodsValue : Math.min(st.maxGoodsValue, st.newCustomerMaxValue);
     if (budget !== null && budget > cap) {
       return res.status(400).json({ error: `Ngân sách tối đa cho đơn mua hộ tại shop này là ${cap.toLocaleString('vi-VN')}đ.`, code: 'ERRAND_BUDGET_LIMIT' });
     }
@@ -497,6 +555,8 @@ module.exports = function registerV45Routes(app, deps) {
       deliverAt,
       budget,
       goodsCap: cap,
+      phoneVerified,
+      returningCustomer: returning,
       idempotencyKeyHash: idempotencyKey ? crypto.createHash('sha256').update(idempotencyKey).digest('hex') : null,
       items,
       paymentMethod,
@@ -641,7 +701,7 @@ module.exports = function registerV45Routes(app, deps) {
   });
 
   // Receipt with real prices; must not exceed the accepted quote without a new customer approval
-  app.patch('/api/shops/me/errands/:id/receipt', requireMemberShop, (req, res) => {
+  app.patch('/api/shops/me/errands/:id/receipt', requireMemberShop, async (req, res) => {
     const db = req.db;
     const e = shopErrand(req, res);
     if (!e) return;
@@ -670,13 +730,29 @@ module.exports = function registerV45Routes(app, deps) {
     let receiptImage = null;
     if (b.receiptImage) {
       const img = String(b.receiptImage);
-      if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(img) || img.length > 900000) {
-        return res.status(400).json({ error: 'Ảnh hóa đơn phải là JPG/PNG/WebP, tối đa ~650KB.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
+      if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(img) || img.length > 7000000) {
+        return res.status(400).json({ error: 'Ảnh hóa đơn phải là JPG/PNG/WebP, tối đa 5 MB.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
       }
-      if (!validImage(Buffer.from(img.slice(img.indexOf(',') + 1), 'base64'))) {
+      const raw = Buffer.from(img.slice(img.indexOf(',') + 1), 'base64');
+      if (!validImage(raw)) {
         return res.status(400).json({ error: 'Ảnh hóa đơn không đúng định dạng JPG/PNG/WebP.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
       }
-      receiptImage = img;
+      if (receiptJobs >= RECEIPT_MAX_CONCURRENT) {
+        return res.status(503).json({ error: 'Máy chủ đang xử lý ảnh khác, vui lòng thử lại sau vài giây.', code: 'ERRAND_IMAGE_BUSY' });
+      }
+      receiptJobs++;
+      try {
+        receiptImage = await reencodeReceipt(raw);
+      } catch (err) {
+        return res.status(400).json({ error: 'Không đọc được ảnh hóa đơn, vui lòng chụp lại.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
+      } finally {
+        receiptJobs--;
+      }
+      // the request may have raced with another update while the image was decoded
+      const fresh = (req.db.errands || []).find((x) => x.id === e.id);
+      if (!fresh || fresh.status !== 'BUYING' || fresh.quoteVersion !== e.quoteVersion) {
+        return res.status(409).json({ error: 'Đơn đã thay đổi, vui lòng tải lại.', code: 'ERRAND_CHANGED' });
+      }
     }
     e.items.forEach((it, i) => {
       it.actualAmount = parsed[i];
@@ -752,3 +828,5 @@ module.exports = function registerV45Routes(app, deps) {
     res.json({ receiptImage: e.receiptImage || null });
   });
 };
+
+module.exports.reencodeReceipt = reencodeReceipt;

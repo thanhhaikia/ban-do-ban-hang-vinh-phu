@@ -2201,16 +2201,6 @@
   // --------------------------------------------------------------------------
   // Checkout promotions: voucher + loyalty points (display only; server recomputes)
   // --------------------------------------------------------------------------
-  function findLoyaltyProof(shopId, phone) {
-    const norm = String(phone || '').replace(/[\s.\-()]/g, '').replace(/^\+84/, '0');
-    // Only a delivered + paid order is accepted by the server, so offer every candidate on this device
-    const hits = (state.recentOrders || [])
-      .filter((o) => o.shopId === shopId && o.trackingToken && (!norm || !o.customerPhone || o.customerPhone === norm))
-      .slice(0, 10)
-      .map((o) => ({ orderCode: o.orderCode, trackingToken: o.trackingToken }));
-    return hits.length ? hits : null;
-  }
-
   function voucherBlockReason(v, subtotal) {
     if (v.state !== 'RUNNING') return `Bắt đầu ${new Date(v.startAt).toLocaleDateString('vi-VN')}`;
     if (subtotal < v.minOrder) return `Mua thêm ${formatVnd(v.minOrder - subtotal)}`;
@@ -2285,7 +2275,7 @@
       const L = calc.loyalty;
       let line;
       if (!Number.isFinite(promo.balance)) {
-        line = `Mua ${formatVnd(L.earnPerVnd)} được 1 điểm · 1 điểm = ${formatVnd(L.pointValueVnd)}. Điểm được cộng sau khi đơn hoàn tất và dùng được từ đơn sau trên thiết bị này.`;
+        line = `Mua ${formatVnd(L.earnPerVnd)} được 1 điểm · 1 điểm = ${formatVnd(L.pointValueVnd)}. Điểm được cộng sau khi đơn hoàn tất. <button type="button" class="btn-link" id="btnVerifyPoints">🔐 Xác minh SĐT bằng mã OTP để xem & dùng điểm</button>`;
       } else if (calc.maxPoints > 0) {
         line = `<label class="points-toggle"><input type="checkbox" id="chkUsePoints" ${promo.usePoints ? 'checked' : ''}/> Dùng <strong>${calc.maxPoints} điểm</strong> giảm <strong>${formatVnd(calc.maxPoints * L.pointValueVnd)}</strong> <span class="text-muted">(bạn có ${promo.balance} điểm)</span></label>`;
       } else {
@@ -2316,11 +2306,12 @@
       state.cart.shopSnapshot.vouchers = data.vouchers || [];
       state.cart.shopSnapshot.loyalty = data.loyalty || { enabled: false };
       const phone = document.getElementById('custPhone').value.trim();
-      const proof = findLoyaltyProof(shopId, phone);
-      if (data.loyalty && data.loyalty.enabled && proof && phone) {
+      const ptok = window.SiriOtp && window.SiriOtp.token(phone);
+      if (data.loyalty && data.loyalty.enabled && ptok && phone) {
         const bal = await apiRequest('/api/loyalty/balance', {
           method: 'POST',
-          body: { shopId, customerPhone: phone, loyaltyProof: proof }
+          headers: { 'x-phone-token': ptok },
+          body: { shopId, customerPhone: phone }
         });
         if (bal.verified) state.checkoutPromo.balance = bal.balance;
       }
@@ -2408,11 +2399,12 @@
       if (promoCalc.voucher) payload.voucherCode = promoCalc.voucher.code;
       if (promoCalc.points > 0) {
         payload.redeemPoints = promoCalc.points;
-        payload.loyaltyProof = findLoyaltyProof(state.cart.shopId, customerPhone);
       }
+      const phoneTok = promoCalc.points > 0 && window.SiriOtp ? window.SiriOtp.token(customerPhone) : null;
 
       const res = await apiRequest('/api/orders', {
         method: 'POST',
+        headers: phoneTok ? { 'x-phone-token': phoneTok } : undefined,
         body: payload
       });
       state.checkoutIdempotencyKey = null;
@@ -4437,6 +4429,12 @@
     });
 
     document.getElementById('checkoutPromoBox').addEventListener('click', (ev) => {
+      if (ev.target.id === 'btnVerifyPoints' && window.SiriOtp) {
+        window.SiriOtp.verify(document.getElementById('custPhone').value).then((tok) => {
+          if (tok) refreshCheckoutPromoData();
+        });
+        return;
+      }
       const chip = ev.target.closest('[data-voucher-code]');
       if (!chip) return;
       const code = chip.getAttribute('data-voucher-code');

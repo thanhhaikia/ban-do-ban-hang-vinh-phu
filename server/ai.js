@@ -40,7 +40,9 @@ function setAiFetcher(fn) {
 }
 
 function encKey(secret) {
-  return crypto.createHash('sha256').update(String(process.env.AI_CONFIG_KEY || secret || 'siri-nono-ai')).digest();
+  const base = process.env.AI_CONFIG_KEY || secret;
+  if (!base) throw new Error('AI_CONFIG_KEY_MISSING');
+  return crypto.createHash('sha256').update(String(base)).digest();
 }
 
 function encryptKey(plain, secret) {
@@ -71,6 +73,12 @@ function publicConfig(cfg) {
     keyHint: c.keyHint || '',
     dailyLimit: Number(c.dailyLimit) || 300,
     fallbackMode: c.fallbackMode === 'HIDE' ? 'HIDE' : 'BASIC',
+    inputPricePerM: Number(c.inputPricePerM) || 0,
+    outputPricePerM: Number(c.outputPricePerM) || 0,
+    cachedPricePerM: c.cachedPricePerM === null || c.cachedPricePerM === undefined ? null : Number(c.cachedPricePerM),
+    dailyBudgetUsd: Number(c.dailyBudgetUsd) || 0,
+    monthlyBudgetUsd: Number(c.monthlyBudgetUsd) || 0,
+    priceKnown: priceKnown(c),
     updatedAt: c.updatedAt || null,
     providers: Object.entries(PROVIDERS).map(([id, p]) => ({ id, label: p.label, defaultModel: p.defaultModel }))
   };
@@ -89,10 +97,27 @@ function normalizeConfigInput(body, existing, secret) {
     }
     out.provider = body.provider || '';
   }
+  const prevModel = `${existing ? existing.provider : ''}/${existing ? existing.model : ''}`;
   if (body.model !== undefined) {
     const m = String(body.model || '').trim();
     if (m && !MODEL_RE.test(m)) return { error: 'Tên model không hợp lệ.' };
     out.model = m;
+  }
+  // token prices belong to one model: changing provider/model clears them unless new prices are sent
+  if (`${out.provider || ''}/${out.model || ''}` !== prevModel && body.inputPricePerM === undefined) {
+    out.inputPricePerM = 0;
+    out.outputPricePerM = 0;
+    out.cachedPricePerM = null;
+  }
+  for (const [k, max] of [['inputPricePerM', 1000], ['outputPricePerM', 1000], ['cachedPricePerM', 1000], ['dailyBudgetUsd', 10000], ['monthlyBudgetUsd', 100000]]) {
+    if (body[k] === undefined) continue;
+    if ((body[k] === '' || body[k] === null) && k === 'cachedPricePerM') {
+      out[k] = null;
+      continue;
+    }
+    const n = Number(body[k]);
+    if (!Number.isFinite(n) || n < 0 || n > max) return { error: `Giá trị ${k} không hợp lệ.` };
+    out[k] = Math.round(n * 1e6) / 1e6;
   }
   if (body.apiKey) {
     const k = String(body.apiKey).trim();
@@ -274,18 +299,159 @@ async function callProvider(cfg, secret, system, history, message) {
         })
       });
     }
-    if (!res.ok) throw new Error(`AI_HTTP_${res.status}`);
+    if (!res.ok) {
+      const e = new Error(`AI_HTTP_${res.status}`);
+      // a rejected request (4xx) is not billed; a server error may already have been processed
+      e.charge = res.status >= 500 ? 'max' : 'none';
+      throw e;
+    }
     const data = await res.json();
     const text =
       p.style === 'gemini'
         ? (((data.candidates || [])[0] || {}).content || { parts: [] }).parts.map((x) => x.text || '').join('')
         : (((data.choices || [])[0] || {}).message || {}).content;
     const out = String(text || '').trim();
-    if (!out) throw new Error('AI_EMPTY');
-    return out.slice(0, 2000);
+    const usage = parseUsage(p.style, data);
+    if (!out) {
+      const e = new Error('AI_EMPTY');
+      e.usage = usage;
+      e.charge = 'max';
+      throw e;
+    }
+    return { text: out.slice(0, 2000), usage };
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      const e = new Error('AI_TIMEOUT');
+      e.charge = 'max'; // the provider may still have processed (and billed) the request
+      throw e;
+    }
+    if (!err.charge) err.charge = 'max';
+    throw err;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function parseUsage(style, data) {
+  if (style === 'gemini') {
+    const u = data.usageMetadata;
+    if (!u || u.promptTokenCount === undefined) return null;
+    return { input: Number(u.promptTokenCount) || 0, output: (Number(u.candidatesTokenCount) || 0) + (Number(u.thoughtsTokenCount) || 0), cached: Number(u.cachedContentTokenCount) || 0 };
+  }
+  const u = data.usage;
+  if (!u || u.prompt_tokens === undefined) return null;
+  const cached = Number(u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || Number(u.prompt_cache_hit_tokens) || 0;
+  return { input: Number(u.prompt_tokens) || 0, output: Number(u.completion_tokens) || 0, cached };
+}
+
+// ---------------------------------------------------------------------------
+// Money budget: all amounts are integer nano-USD; prices are USD per 1M tokens set by Admin
+// ---------------------------------------------------------------------------
+const RESERVATION_TTL_MS = 120000;
+function priceKnown(cfg) {
+  return Boolean(cfg) && Number(cfg.inputPricePerM) > 0 && Number(cfg.outputPricePerM) > 0;
+}
+const usdToNano = (usd) => Math.round((Number(usd) || 0) * 1e9);
+function costNano(cfg, u) {
+  const inP = Number(cfg.inputPricePerM) || 0;
+  const outP = Number(cfg.outputPricePerM) || 0;
+  const cP = cfg.cachedPricePerM === null || cfg.cachedPricePerM === undefined ? inP : Number(cfg.cachedPricePerM);
+  const input = Number(u.input) || 0;
+  const cached = Math.min(Number(u.cached) || 0, input);
+  // tokens x USD/1M tokens x 1e9 nano / 1e6 = tokens x price x 1000
+  return Math.ceil(((input - cached) * inP + cached * cP + (Number(u.output) || 0) * outP) * 1000);
+}
+function estimateTokens(...texts) {
+  // upper bound: providers never produce more tokens than characters for this text
+  return texts.reduce((s, t) => s + String(t || '').length, 0) + 50;
+}
+function budgetState(db) {
+  db.meta = db.meta || {};
+  const d = vnDay();
+  const m = d.slice(0, 7);
+  const st = db.meta.aiBudget || {};
+  if (st.day !== d) Object.assign(st, { day: d, daySpentNano: 0, alerts: {} });
+  if (st.month !== m) Object.assign(st, { month: m, monthSpentNano: 0, monthAlerts: {} });
+  st.reserved = st.reserved || {};
+  const t = Date.now();
+  for (const [id, r] of Object.entries(st.reserved)) {
+    // a reservation left behind by a crash is charged in full (conservative)
+    if (t - r.at > RESERVATION_TTL_MS) {
+      st.daySpentNano += r.nano;
+      st.monthSpentNano += r.nano;
+      delete st.reserved[id];
+    }
+  }
+  db.meta.aiBudget = st;
+  return st;
+}
+const heldNano = (st) => Object.values(st.reserved).reduce((s, r) => s + r.nano, 0);
+function reserveBudget(db, cfg, estInput) {
+  if (!priceKnown(cfg)) return { ok: false, reason: 'AI_PRICE_UNKNOWN' };
+  const dayLimit = usdToNano(cfg.dailyBudgetUsd);
+  const monthLimit = usdToNano(cfg.monthlyBudgetUsd);
+  if (dayLimit <= 0 || monthLimit <= 0) return { ok: false, reason: 'AI_BUDGET_ZERO' };
+  const st = budgetState(db);
+  const max = costNano(cfg, { input: estInput, output: MAX_OUTPUT_TOKENS, cached: 0 });
+  const held = heldNano(st);
+  if (st.daySpentNano + held + max > dayLimit) return { ok: false, reason: 'AI_BUDGET_DAY' };
+  if (st.monthSpentNano + held + max > monthLimit) return { ok: false, reason: 'AI_BUDGET_MONTH' };
+  const id = crypto.randomBytes(8).toString('hex');
+  st.reserved[id] = { nano: max, at: Date.now() };
+  return { ok: true, id, max };
+}
+function settleBudget(db, cfg, id, usage, { charge = 'max', status = 'OK', kind = 'chat' } = {}) {
+  const st = budgetState(db);
+  const r = st.reserved[id];
+  const max = r ? r.nano : 0;
+  delete st.reserved[id];
+  const cost = usage ? costNano(cfg, usage) : charge === 'max' ? max : 0;
+  st.daySpentNano += cost;
+  st.monthSpentNano += cost;
+  db.aiUsageLedger = Array.isArray(db.aiUsageLedger) ? db.aiUsageLedger : [];
+  db.aiUsageLedger.push({
+    id: `aiu_${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`,
+    at: new Date().toISOString(),
+    kind,
+    provider: cfg.provider,
+    model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel || '',
+    inputTokens: usage ? usage.input : null,
+    outputTokens: usage ? usage.output : null,
+    cachedTokens: usage ? usage.cached : null,
+    reservedNano: max,
+    costNano: cost,
+    status: String(status).slice(0, 30)
+  });
+  if (db.aiUsageLedger.length > 5000) db.aiUsageLedger.splice(0, db.aiUsageLedger.length - 5000);
+  const crossed = [];
+  const dayLimit = usdToNano(cfg.dailyBudgetUsd);
+  const monthLimit = usdToNano(cfg.monthlyBudgetUsd);
+  for (const pct of [50, 80, 100]) {
+    if (dayLimit > 0 && st.daySpentNano * 100 >= dayLimit * pct && !st.alerts[pct]) {
+      st.alerts[pct] = true;
+      crossed.push(`ngày ${pct}%`);
+    }
+    if (monthLimit > 0 && st.monthSpentNano * 100 >= monthLimit * pct && !st.monthAlerts[pct]) {
+      st.monthAlerts[pct] = true;
+      crossed.push(`tháng ${pct}%`);
+    }
+  }
+  return { cost, crossed };
+}
+function budgetSummary(db, cfg) {
+  const st = budgetState(db);
+  const c = cfg || {};
+  const pct = (spent, limitUsd) => (usdToNano(limitUsd) > 0 ? Math.round((spent * 1000) / usdToNano(limitUsd)) / 10 : null);
+  return {
+    daySpentUsd: st.daySpentNano / 1e9,
+    monthSpentUsd: st.monthSpentNano / 1e9,
+    heldUsd: heldNano(st) / 1e9,
+    dailyBudgetUsd: Number(c.dailyBudgetUsd) || 0,
+    monthlyBudgetUsd: Number(c.monthlyBudgetUsd) || 0,
+    dayPct: pct(st.daySpentNano, c.dailyBudgetUsd),
+    monthPct: pct(st.monthSpentNano, c.monthlyBudgetUsd),
+    recent: (db.aiUsageLedger || []).slice(-10).reverse()
+  };
 }
 
 // Per-day call counter (Vietnam date) stored in the database so restarts do not reset spend
@@ -334,5 +500,11 @@ module.exports = {
   callProvider,
   takeQuota,
   usageToday,
-  verifyReply
+  verifyReply,
+  priceKnown,
+  costNano,
+  estimateTokens,
+  reserveBudget,
+  settleBudget,
+  budgetSummary
 };

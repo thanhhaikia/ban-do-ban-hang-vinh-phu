@@ -23,6 +23,81 @@
     return (st && st.customerLoc) || null;
   }
 
+  // ------------------------------------------------------------------ phone OTP (V4.6)
+  const PS_KEY = 'siri_phone_session';
+  const normPhone = (p) => String(p || '').trim().replace(/[\s.\-()]/g, '').replace(/^\+84/, '0');
+  function phoneToken(phone) {
+    const s = loadLs(PS_KEY, null);
+    return s && s.phone === normPhone(phone) && Date.parse(s.expiresAt) > Date.now() ? s.token : null;
+  }
+  function verifyPhone(rawPhone) {
+    const phone = normPhone(rawPhone);
+    if (!/^0\d{9}$/.test(phone)) {
+      A().showToast(t('otp.badPhone'), 'error');
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      const box = document.createElement('div');
+      box.className = 'otp-backdrop';
+      box.innerHTML = `<div class="otp-box" role="dialog" aria-modal="true">
+        <h3>🔐 ${esc(t('otp.title'))}</h3>
+        <p>${esc(t('otp.desc'))} <b>${esc(phone)}</b></p>
+        <button type="button" class="btn btn-primary" data-otp="send">${esc(t('otp.send'))}</button>
+        <div class="otp-row"><input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" data-otp="code" />
+        <button type="button" class="btn btn-primary" data-otp="ok" disabled>${esc(t('otp.confirm'))}</button></div>
+        <small data-otp="msg"></small>
+        <button type="button" class="btn btn-link" data-otp="cancel">${esc(t('otp.cancel'))}</button></div>`;
+      document.body.appendChild(box);
+      const q = (n) => box.querySelector(`[data-otp="${n}"]`);
+      let challengeId = null;
+      let timer = null;
+      const close = (tok) => {
+        clearInterval(timer);
+        box.remove();
+        resolve(tok);
+      };
+      const countdown = (sec) => {
+        const b = q('send');
+        b.disabled = true;
+        clearInterval(timer);
+        timer = setInterval(() => {
+          sec -= 1;
+          b.textContent = sec > 0 ? `${t('otp.resend')} (${sec}s)` : t('otp.resend');
+          if (sec <= 0) {
+            clearInterval(timer);
+            b.disabled = false;
+          }
+        }, 1000);
+      };
+      q('cancel').onclick = () => close(null);
+      q('send').onclick = async () => {
+        q('msg').textContent = '';
+        try {
+          const r = await api('/api/otp/request', { method: 'POST', body: { phone } });
+          challengeId = r.challengeId;
+          q('ok').disabled = false;
+          q('msg').textContent = r.devCode ? `${t('otp.dev')} ${r.devCode}` : t('otp.sent');
+          if (r.devCode) q('code').value = r.devCode;
+          q('code').focus();
+          countdown(r.resendInSec || 60);
+        } catch (err) {
+          q('msg').textContent = err.message;
+        }
+      };
+      q('ok').onclick = async () => {
+        try {
+          const r = await api('/api/otp/verify', { method: 'POST', body: { phone, challengeId, code: q('code').value.trim() } });
+          saveLs(PS_KEY, { phone: r.phone, token: r.phoneToken, expiresAt: r.expiresAt });
+          A().showToast(t('otp.ok'), 'success');
+          close(r.phoneToken);
+        } catch (err) {
+          q('msg').textContent = err.message;
+        }
+      };
+    });
+  }
+  window.SiriOtp = { token: phoneToken, verify: verifyPhone };
+
   // ------------------------------------------------------------------ views
   const VIEW_KEY = 'siri_view';
   function setView(view) {
@@ -62,7 +137,7 @@
       [s.shops, t('home.stat.shops')],
       [s.products, t('home.stat.products')],
       [`${s.radiusKm} km`, t('home.stat.radius')],
-      ['0đ', t('home.stat.fee')]
+      [vnd(s.platformFeeVnd || 0), t('home.stat.fee')]
     ]
       .map(([v, l]) => `<div class="home-stat"><strong>${esc(v)}</strong><span>${esc(l)}</span></div>`)
       .join('');
@@ -289,7 +364,8 @@
       lng: l.lng
     };
     try {
-      const data = await api('/api/errands', { method: 'POST', body });
+      const ptok = phoneToken(body.customerPhone);
+      const data = await api('/api/errands', { method: 'POST', body, headers: ptok ? { 'x-phone-token': ptok } : undefined });
       const list = loadLs(ERR_KEY, []);
       list.unshift({ code: data.errand.code, token: data.trackingToken, shopName: data.errand.shopName, createdAt: data.errand.createdAt });
       saveLs(ERR_KEY, list.slice(0, 20));
@@ -674,4 +750,10 @@
     if (document.body.classList.contains('view-home')) renderHome();
   });
   document.addEventListener('DOMContentLoaded', init);
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('#btnErrVerifyPhone');
+    if (!b) return;
+    const tok = await verifyPhone($('errPhone').value);
+    if (tok) b.textContent = t('errand.phoneVerified');
+  });
 })();
