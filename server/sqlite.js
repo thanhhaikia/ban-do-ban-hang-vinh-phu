@@ -16,6 +16,7 @@ const COLLECTIONS = {
   voucherRedemptions: { table: 'voucher_redemptions', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.status, phone: (r) => r.customerPhone, code: (r) => r.voucherId },
   pointsLedger: { table: 'points_ledger', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.type, phone: (r) => r.customerPhone, code: (r) => r.eventKey },
   directoryEntries: { table: 'directory_entries', key: (r) => r.id, status: (r) => r.status, code: (r) => r.batchId },
+  errands: { table: 'errands', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.status, phone: (r) => r.customerPhone, code: (r) => r.code },
   prizeClaims: { table: 'prize_claims', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.status, phone: (r) => r.customerPhone, code: (r) => r.orderCode }
 };
 const COLLECTION_NAMES = Object.keys(COLLECTIONS);

@@ -23,6 +23,68 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <!-- ĐI CHỢ HỘ (PERSONAL SHOPPING) MODAL -->
+  <div class="modal-backdrop hidden" id="errandModalBackdrop">
+    <div class="modal-card modal-md" role="dialog" aria-modal="true" aria-labelledby="errandModalTitle">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="errandModalTitle" data-i18n="errand.title">Đi chợ hộ</h2>
+          <p class="modal-subtitle" data-i18n="errand.subtitle"></p>
+        </div>
+        <button type="button" class="btn-icon-close" data-close-modal="errandModalBackdrop" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="tab-bar errand-tabs">
+          <button type="button" class="tab-btn active" data-errand-tab="new" data-i18n="errand.tabNew">Gửi danh sách</button>
+          <button type="button" class="tab-btn" data-errand-tab="mine" data-i18n="errand.tabMine">Đơn mua hộ của tôi</button>
+        </div>
+        <form id="errandForm" class="errand-form">
+          <label class="form-label" data-i18n="errand.shop">Cửa hàng nhận mua hộ</label>
+          <div id="errandShopList" class="errand-shop-list"></div>
+          <label class="form-label" data-i18n="errand.items">Danh sách cần mua</label>
+          <div id="errandItems" class="errand-items"></div>
+          <button type="button" class="btn btn-outline btn-sm" id="btnErrandAddItem" data-i18n="errand.addItem">+ Thêm món</button>
+          <div class="form-row-2">
+            <div class="form-group"><label for="errBudget" data-i18n="errand.budget">Ngân sách tối đa (đ)</label><input type="number" id="errBudget" min="0" step="1000" /></div>
+            <div class="form-group"><label for="errDeliverAt" data-i18n="errand.deliverAt">Muốn nhận lúc</label><input type="datetime-local" id="errDeliverAt" /></div>
+            <div class="form-group"><label for="errName" data-i18n="errand.name">Họ tên</label><input type="text" id="errName" maxlength="80" required /></div>
+            <div class="form-group"><label for="errPhone" data-i18n="errand.phone">Số điện thoại</label><input type="tel" id="errPhone" maxlength="12" required /></div>
+          </div>
+          <div class="form-group"><label for="errAddress" data-i18n="errand.address">Địa chỉ nhận hàng</label><input type="text" id="errAddress" maxlength="250" required /></div>
+          <div class="form-group"><label for="errReceiveNote" data-i18n="errand.receiveNote">Hướng dẫn nhận hàng</label><input type="text" id="errReceiveNote" maxlength="300" /></div>
+          <div class="errand-loc" id="errandLocText"></div>
+          <div class="form-group">
+            <label data-i18n="errand.payment">Thanh toán khi nhận</label>
+            <div class="errand-pay">
+              <label><input type="radio" name="errPay" value="CASH_COD" checked /> <span data-i18n="errand.cod">Tiền mặt</span></label>
+              <label><input type="radio" name="errPay" value="TRANSFER_ON_DELIVERY" /> <span data-i18n="errand.transfer">Chuyển khoản</span></label>
+            </div>
+          </div>
+          <p class="errand-rules" data-i18n="errand.rules"></p>
+          <div id="errandFormError" class="alert alert-error hidden"></div>
+          <button type="submit" class="btn btn-accent btn-block" data-i18n="errand.submit">Gửi yêu cầu mua hộ</button>
+        </form>
+        <div id="errandMine" class="hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI CHAT WIDGET -->
+  <button type="button" class="chat-fab hidden" id="chatFab" data-i18n="chat.fab">💬 Hỏi Siri Nono</button>
+  <section class="chat-panel hidden" id="chatPanel" aria-label="Chat tư vấn">
+    <header class="chat-head">
+      <img src="/assets/siri-nono-emblem.png" alt="" width="30" height="30" />
+      <div><strong data-i18n="chat.title">Trợ lý mua hàng Siri Nono</strong><div class="chat-mode" id="chatMode"></div></div>
+      <button type="button" class="btn-icon-close" id="chatClose" aria-label="Đóng">×</button>
+    </header>
+    <div class="chat-messages" id="chatMessages" aria-live="polite"></div>
+    <div class="chat-quick" id="chatQuick"></div>
+    <form class="chat-form" id="chatForm" autocomplete="off">
+      <input type="text" id="chatInput" maxlength="300" data-i18n-placeholder="chat.placeholder" placeholder="Hỏi món cần mua, giá, shop gần nhất..." />
+      <button type="submit" class="btn btn-primary btn-sm" data-i18n="chat.send">Gửi</button>
+    </form>
+  </section>
+
   <!-- TOP NAVIGATION HEADER -->
   <header class="topbar">
     <div class="topbar-brand" id="brandHomeBtn" role="button" tabindex="0" title="Về tâm Xã Thăng Điền, TP. Đà Nẵng (Vĩnh Phú)">
@@ -65,9 +127,18 @@
 
     <!-- ACTION BUTTONS -->
     <nav class="topbar-actions" aria-label="Điều hướng chính">
+      <div class="view-switch" role="tablist">
+        <button type="button" class="view-btn" id="btnViewHome" data-view="home" data-i18n="nav.home">Trang chủ</button>
+        <button type="button" class="view-btn" id="btnViewMap" data-view="map" data-i18n="nav.map">Bản đồ</button>
+      </div>
+      <button type="button" class="btn btn-sm btn-secondary" id="btnOpenErrand">
+        <span aria-hidden="true">🛒</span>
+        <span class="hide-sm" data-i18n="nav.errand">Đi chợ hộ</span>
+      </button>
+      <select id="langSelect" class="lang-select" aria-label="Ngôn ngữ / Language / 语言"></select>
       <button type="button" class="btn btn-sm btn-secondary" id="btnOpenTracking">
         <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z"/><path fill-rule="evenodd" d="M4 5a2 2 0 012-2 3 3 0 003 3h2a3 3 0 003-3 2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm3 4a1 1 0 000 2h.01a1 1 0 100-2H7zm3 0a1 1 0 000 2h3a1 1 0 100-2h-3zm-3 4a1 1 0 100 2h.01a1 1 0 100-2H7zm3 0a1 1 0 100 2h3a1 1 0 100-2h-3z" clip-rule="evenodd"/></svg>
-        <span class="hide-sm">Tra cứu đơn</span>
+        <span class="hide-sm" data-i18n="nav.track">Tra cứu đơn</span>
         <span class="badge-pill hidden" id="trackedOrdersBadge">0</span>
       </button>
 
@@ -88,6 +159,93 @@
       </a>
     </nav>
   </header>
+
+  <!-- HOME VIEW (first visit); the map workspace stays one tap away -->
+  <section class="home-view hidden" id="homeView" aria-label="Trang chủ">
+    <div class="home-hero">
+      <div class="home-hero-inner">
+        <span class="home-badge" data-i18n="home.badge">Siri Nono · Bán kính 50 km quanh Xã Thăng Điền</span>
+        <h1 data-i18n="home.title">Mua bán quanh Xã Thăng Điền — Gần nhà, rõ giá, giao tận nơi</h1>
+        <p data-i18n="home.subtitle">Tìm đúng món cần mua, xem đơn giá, phí ship và đặt thẳng với cửa hàng thành viên đã được xác thực.</p>
+        <form class="home-search" id="homeSearchForm" autocomplete="off">
+          <input type="search" id="homeSearchInput" data-i18n-placeholder="home.searchPlaceholder" placeholder="Bạn cần mua gì? VD: bia Tiger, dừa xiêm, ống nước 21..." />
+          <button type="submit" class="btn btn-accent" data-i18n="home.searchBtn">Tìm quanh đây</button>
+        </form>
+        <div class="home-cta-row">
+          <button type="button" class="btn btn-primary btn-lg" id="homeOpenMap" data-i18n="home.openMap">🗺️ Mở bản đồ tìm hàng</button>
+          <button type="button" class="btn btn-light btn-lg" id="homeOpenErrand" data-i18n="home.openErrand">🛒 Đi chợ hộ</button>
+          <button type="button" class="btn btn-outline-light btn-lg" id="homeRegisterShop" data-i18n="home.registerShop">🏪 Đăng ký mở Shop miễn phí</button>
+        </div>
+      </div>
+    </div>
+    <div class="home-container">
+      <div class="home-stats" id="homeStats"></div>
+
+      <div class="home-section">
+        <div class="home-section-head"><h2 data-i18n="home.categories">Ngành hàng</h2></div>
+        <div class="home-cat-grid" id="homeCategories"></div>
+      </div>
+
+      <div class="home-section hidden" id="homeVoucherSection">
+        <div class="home-section-head"><h2 data-i18n="home.vouchers">Mã giảm giá đang chạy</h2></div>
+        <div class="home-voucher-row" id="homeVouchers"></div>
+      </div>
+
+      <div class="home-section">
+        <div class="home-section-head">
+          <h2 data-i18n="home.nearby">Cửa hàng gần bạn</h2>
+          <button type="button" class="link-inline" id="homeSeeAllShops" data-i18n="home.seeAll">Xem trên bản đồ →</button>
+        </div>
+        <div class="home-shop-grid" id="homeShops"></div>
+      </div>
+
+      <div class="home-section hidden" id="homeBestSection">
+        <div class="home-section-head"><h2 data-i18n="home.bestsellers">Bán chạy (theo đơn đã giao)</h2></div>
+        <div class="home-shop-grid" id="homeBestSellers"></div>
+      </div>
+
+      <div class="home-section home-steps">
+        <h2 data-i18n="home.steps">Mua hàng 3 bước</h2>
+        <div class="home-steps-grid">
+          <div class="home-step"><span>1</span><p data-i18n="home.step1">Tìm món quanh nhà, so sánh giá và khoảng cách</p></div>
+          <div class="home-step"><span>2</span><p data-i18n="home.step2">Đặt hàng, không cần tạo tài khoản</p></div>
+          <div class="home-step"><span>3</span><p data-i18n="home.step3">Nhận hàng, trả tiền mặt hoặc chuyển khoản, theo dõi đơn 4 bước</p></div>
+        </div>
+      </div>
+
+      <div class="home-two-col">
+        <div class="home-card home-errand-card">
+          <h2 data-i18n="home.errandTitle">Đi chợ hộ</h2>
+          <p data-i18n="home.errandText">Bạn gửi danh sách — Cửa hàng báo giá, bạn đồng ý mới mua — Giao tận nhà kèm hóa đơn.</p>
+          <button type="button" class="btn btn-accent" id="homeErrandBtn" data-i18n="home.errandBtn">Gửi danh sách mua hộ</button>
+        </div>
+        <div class="home-card home-shop-card">
+          <h2 data-i18n="home.shopTitle">Dành cho chủ cửa hàng</h2>
+          <ul>
+            <li data-i18n="home.shop1">Ghim cửa hàng trên bản đồ 2D / Vệ tinh / 3D</li>
+            <li data-i18n="home.shop2">Tiền VietQR về thẳng tài khoản của bạn</li>
+            <li data-i18n="home.shop3">Chuông báo đơn mới, tự đặt phí ship, voucher, tích điểm</li>
+          </ul>
+          <button type="button" class="btn btn-primary" id="homeRegisterShop2" data-i18n="home.registerShop">🏪 Đăng ký mở Shop miễn phí</button>
+        </div>
+      </div>
+
+      <div class="home-section">
+        <h2 data-i18n="home.faq">Hỏi đáp nhanh</h2>
+        <div class="home-faq">
+          <details><summary data-i18n="home.q1">Có mất phí khi đặt hàng không?</summary><p data-i18n="home.a1"></p></details>
+          <details><summary data-i18n="home.q2">Cửa hàng trên bản đồ có đáng tin không?</summary><p data-i18n="home.a2"></p></details>
+          <details><summary data-i18n="home.q3">Thanh toán thế nào?</summary><p data-i18n="home.a3"></p></details>
+          <details><summary data-i18n="home.q4">Đổi trả, bảo hành ra sao?</summary><p data-i18n="home.a4"></p></details>
+          <details><summary data-i18n="home.q5">Làm sao để mở shop?</summary><p data-i18n="home.a5"></p></details>
+        </div>
+      </div>
+      <footer class="home-footer">
+        <img src="/assets/siri-nono-emblem.png" alt="Siri Nono" width="28" height="28" />
+        <span data-i18n="home.footer">Bản Đồ Bán Hàng Xã Thăng Điền · TP. Đà Nẵng · vận hành bởi Siri Nono</span>
+      </footer>
+    </div>
+  </section>
 
   <!-- MAIN SPLIT-PANE WORKSPACE -->
   <main class="workspace" id="mainWorkspace">
@@ -128,11 +286,12 @@
             id="searchInput"
             class="search-input"
             placeholder="Tìm mặt hàng (VD: bia tiger, dừa bình định, trà sữa, cá viên chiên...)"
+            data-i18n-placeholder="search.placeholder"
             aria-label="Tìm mặt hàng hoặc cửa hàng"
           />
           <button type="button" id="btnVoiceSearch" class="btn btn-xs btn-ghost" title="Tìm bằng giọng nói tiếng Việt" aria-label="Tìm bằng giọng nói" style="padding:4px 8px;font-size:15px;">🎤</button>
           <button type="button" id="btnClearSearch" class="search-clear hidden" title="Xóa từ khóa" aria-label="Xóa từ khóa">×</button>
-          <button type="submit" class="btn btn-primary search-submit">Tìm ngay</button>
+          <button type="submit" class="btn btn-primary search-submit" data-i18n="search.submit">Tìm ngay</button>
         </form>
 
         <!-- Quick Keyword Chips -->
@@ -195,13 +354,13 @@
       <!-- Floating Top-Left Layer & Quick View Controls -->
       <div class="map-overlay-top">
         <div class="layer-switcher" role="group" aria-label="Chế độ nền bản đồ 2D, Vệ tinh, 3D">
-          <button type="button" class="layer-btn active" id="btnLayerStreet" data-layer="street">
+          <button type="button" class="layer-btn active" id="btnLayerStreet" data-layer="street" data-i18n="layer.street">
             🗺️ 2D Đường phố
           </button>
-          <button type="button" class="layer-btn" id="btnLayerSatellite" data-layer="satellite">
+          <button type="button" class="layer-btn" id="btnLayerSatellite" data-layer="satellite" data-i18n="layer.satellite">
             🛰️ Vệ tinh
           </button>
-          <button type="button" class="layer-btn" id="btnLayer3D" data-layer="3d">
+          <button type="button" class="layer-btn" id="btnLayer3D" data-layer="3d" data-i18n="layer.3d">
             🏔️ 3D Thực tế
           </button>
         </div>
@@ -828,6 +987,9 @@
             <button type="button" class="tab-btn" data-dash-tab="promo">
               🎟️ Voucher & Tích điểm
             </button>
+            <button type="button" class="tab-btn" data-dash-tab="errands">
+              🛒 Đi chợ hộ
+            </button>
             <button type="button" class="tab-btn" data-dash-tab="profile">
               🏪 Hồ sơ & Ghim Bản đồ
             </button>
@@ -1162,6 +1324,27 @@
             </div>
           </div>
 
+          <!-- DASH TAB: ĐI CHỢ HỘ (PERSONAL SHOPPING REQUESTS) -->
+          <div id="dashTabErrands" class="dash-tab-pane hidden">
+            <form id="errandSettingsForm" class="section-box voucher-form">
+              <div class="section-box-header"><h3>🛒 Dịch vụ Đi chợ hộ</h3></div>
+              <label class="checkbox-label"><input type="checkbox" id="errEnabled" /> <span>Nhận đơn Đi chợ hộ (khách gửi danh sách, shop báo giá, khách đồng ý rồi shop mới đi mua)</span></label>
+              <div class="form-row-3">
+                <div class="form-group"><label for="errServiceFee">Phí mua hộ (đ/đơn)</label><input type="number" id="errServiceFee" min="0" max="500000" step="1000" /></div>
+                <div class="form-group"><label for="errLead">Đặt trước tối thiểu (phút)</label><input type="number" id="errLead" min="30" max="1440" step="15" /></div>
+                <div class="form-group"><label for="errNewMax">Tiền hàng tối đa cho khách mới (đ)</label><input type="number" id="errNewMax" min="0" step="10000" /></div>
+                <div class="form-group"><label for="errMaxGoods">Tiền hàng tối đa mỗi đơn (đ)</label><input type="number" id="errMaxGoods" min="0" step="10000" /></div>
+                <div class="form-group"><label for="errMarkets">Chợ / nơi thường mua</label><input type="text" id="errMarkets" maxlength="200" placeholder="VD: Chợ Hà Lam, Chợ Bình Triều" /></div>
+                <div class="form-group"><label for="errNote">Ghi chú cho khách</label><input type="text" id="errNote" maxlength="300" placeholder="VD: Nhận đơn trước 9h sáng" /></div>
+              </div>
+              <div class="form-actions-end"><button type="submit" class="btn btn-primary">💾 Lưu cài đặt</button></div>
+            </form>
+            <div class="section-box">
+              <div class="section-box-header"><h3>Yêu cầu mua hộ</h3><button type="button" class="btn btn-outline btn-sm" id="btnRefreshErrands">🔄 Làm mới</button></div>
+              <div id="dashErrandList"></div>
+            </div>
+          </div>
+
           <!-- DASH TAB 3: SHOP PROFILE, MAP PIN & VIETQR CONFIG -->
           <div id="dashTabProfile" class="dash-tab-pane hidden">
             <form id="merchantProfileForm" class="section-box">
@@ -1321,6 +1504,8 @@
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
     crossorigin=""
   ></script>
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
+  <script src="/v45.js"></script>
 </body>
 </html>

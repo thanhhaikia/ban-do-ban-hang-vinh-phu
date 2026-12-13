@@ -258,6 +258,27 @@
         <div id="dirBatches"></div>
       </div>
 
+      <div class="panel">
+        <div class="panel-header">
+          <h2>🤖 Trợ lý AI tư vấn khách hàng (chatbox)</h2>
+        </div>
+        <p style="font-size:13px;color:#475569;margin:0 0 10px;">API key chỉ lưu (đã mã hóa) trên máy chủ, không bao giờ gửi ra trình duyệt. AI chỉ được trả lời theo giá/cửa hàng có trong cơ sở dữ liệu; khi tắt hoặc lỗi, chatbox tự trả lời bằng tìm kiếm cơ bản.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:end;">
+          <label style="font-size:13px;">Nhà cung cấp<br><select id="aiProvider" style="width:100%;padding:8px;"></select></label>
+          <label style="font-size:13px;">Model<br><input id="aiModel" maxlength="64" style="width:100%;padding:8px;" placeholder="để trống = mặc định" /></label>
+          <label style="font-size:13px;">API key mới<br><input id="aiKey" type="password" autocomplete="new-password" style="width:100%;padding:8px;" placeholder="Dán key (để trống nếu giữ key cũ)" /></label>
+          <label style="font-size:13px;">Giới hạn câu hỏi AI / ngày<br><input id="aiDaily" type="number" min="1" max="10000" style="width:100%;padding:8px;" /></label>
+          <label style="font-size:13px;">Khi AI tắt<br><select id="aiFallback" style="width:100%;padding:8px;"><option value="BASIC">Vẫn hiện chatbox (tìm kiếm cơ bản)</option><option value="HIDE">Ẩn chatbox</option></select></label>
+          <label style="font-size:13px;"><input id="aiEnabled" type="checkbox" /> Bật trả lời bằng AI</label>
+        </div>
+        <div id="aiStatus" style="font-size:13px;margin:10px 0;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" id="btnAiSave">💾 Lưu cấu hình</button>
+          <button type="button" class="btn" id="btnAiTest">🔌 Kiểm tra kết nối</button>
+          <button type="button" class="btn" id="btnAiClear">🗑️ Xóa API key</button>
+        </div>
+      </div>
+
       <div class="two-col">
         <div class="panel">
           <div class="panel-header">
@@ -477,6 +498,7 @@
       document.getElementById('adminDashboardView').classList.remove('hidden');
       document.getElementById('btnAdminLogout').classList.remove('hidden');
       loadDirectoryAdmin();
+      loadAiConfig();
       loadAdminData().catch((err) => {
         adminToken = '';
         localStorage.removeItem(TOKEN_KEY);
@@ -524,6 +546,48 @@
     });
     document.getElementById('btnCloseDetailModal').addEventListener('click', () => {
       document.getElementById('shopDetailModal').classList.add('hidden');
+    });
+
+    async function loadAiConfig() {
+      try {
+        const { config: c, usageToday } = await adminFetch('/api/admin/ai-config');
+        const sel = document.getElementById('aiProvider');
+        sel.innerHTML = '<option value="">— Chọn —</option>' + c.providers.map((p) => `<option value="${p.id}">${p.label} (mặc định ${p.defaultModel})</option>`).join('');
+        sel.value = c.provider;
+        document.getElementById('aiModel').value = c.model;
+        document.getElementById('aiDaily').value = c.dailyLimit;
+        document.getElementById('aiFallback').value = c.fallbackMode;
+        document.getElementById('aiEnabled').checked = c.enabled;
+        document.getElementById('aiKey').value = '';
+        document.getElementById('aiStatus').innerHTML = (c.hasKey ? `🔑 Đã có key <b>${c.keyHint}</b>` : '⚠️ Chưa có API key') + ` · Trạng thái: <b>${c.enabled ? 'ĐANG BẬT AI' : 'Tắt (tìm kiếm cơ bản)'}</b> · Đã dùng hôm nay: ${usageToday}/${c.dailyLimit}`;
+      } catch (err) {
+        document.getElementById('aiStatus').textContent = err.message;
+      }
+    }
+    async function saveAiConfig(extra) {
+      const body = {
+        provider: document.getElementById('aiProvider').value,
+        model: document.getElementById('aiModel').value.trim(),
+        dailyLimit: document.getElementById('aiDaily').value,
+        fallbackMode: document.getElementById('aiFallback').value,
+        enabled: document.getElementById('aiEnabled').checked,
+        ...extra
+      };
+      const key = document.getElementById('aiKey').value.trim();
+      if (key) body.apiKey = key;
+      try {
+        await adminFetch('/api/admin/ai-config', { method: 'PUT', body: JSON.stringify(body) });
+        alert('Đã lưu cấu hình AI.');
+      } catch (err) { alert(err.message); }
+      loadAiConfig();
+    }
+    document.getElementById('btnAiSave').addEventListener('click', () => saveAiConfig({}));
+    document.getElementById('btnAiClear').addEventListener('click', () => { if (confirm('Xóa API key và tắt AI?')) saveAiConfig({ clearKey: true, enabled: false }); });
+    document.getElementById('btnAiTest').addEventListener('click', async () => {
+      document.getElementById('aiStatus').textContent = 'Đang kiểm tra...';
+      try { const r = await adminFetch('/api/admin/ai-config/test', { method: 'POST', body: '{}' }); alert('Kết nối OK: ' + r.sample); }
+      catch (err) { alert(err.message); }
+      loadAiConfig();
     });
 
     async function loadDirectoryAdmin() {

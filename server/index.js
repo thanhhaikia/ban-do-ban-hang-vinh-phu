@@ -1343,7 +1343,7 @@ app.get('/api/shops/:id', (req, res) => {
 // ============================================================================
 // 4. Keyword Search & Nearest-Shop Ranking
 // ============================================================================
-app.get('/api/search', (req, res) => {
+function handleSearch(req, res) {
   const db = loadDb();
   const rawQuery = String(req.query.q || '').trim();
   const custLat =
@@ -1492,7 +1492,8 @@ app.get('/api/search', (req, res) => {
     totalMatchedProducts,
     results
   });
-});
+}
+app.get('/api/search', handleSearch);
 
 // ============================================================================
 // 5. Orders & 3 Payment Methods (CASH_COD, TRANSFER_ON_DELIVERY, VIETQR_NOW)
@@ -2506,6 +2507,16 @@ require('./routes-v44')(app, {
   promo,
   routing,
   directory
+});
+
+require('./routes-v45')(app, {
+  requireMemberShop,
+  requireAdmin,
+  createRateLimiter,
+  recordAuditLog,
+  createNotification,
+  broadcastNotification,
+  handleSearch
 });
 
 app.use('/api', (req, res) => {

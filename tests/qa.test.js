@@ -16,6 +16,7 @@ process.env.ADMIN_USER = 'admin';
 process.env.ADMIN_PASS = 'admin123';
 
 const { startServer } = require('../server/index');
+const ai = require('../server/ai');
 
 let passedCount = 0;
 function assert(cond, msg) {
@@ -1156,6 +1157,76 @@ function assert(cond, msg) {
     const delBatch = await req('/api/admin/directory/batches/' + s.batchId, { method: 'DELETE', headers: admH });
     const dirAfter = await req('/api/directory?radiusKm=50');
     assert(delBatch.status === 200 && delBatch.data.removed === 2 && dirAfter.data.entries.length === 0, '76. Admin removes a whole import batch in one action');
+
+    // ===================== V4.5: AI chat + Đi chợ hộ =====================
+    const chatBasic = await req('/api/chat', { method: 'POST', body: JSON.stringify({ message: 'Có bán bia Tiger không shop?', lang: 'vi', lat: 15.6567, lng: 108.4104 }) });
+    const tigerCard = (chatBasic.data.cards || []).find((c) => /tiger/i.test(c.productName));
+    assert(chatBasic.status === 200 && chatBasic.data.mode === 'basic' && tigerCard && tigerCard.price > 0 && chatBasic.data.reply.includes(tigerCard.shopName), '84. Chat without an AI key answers from the database (basic mode) with real shop/price cards');
+    const chatLong = await req('/api/chat', { method: 'POST', body: JSON.stringify({ message: 'a'.repeat(301) }) });
+    const chatEmpty = await req('/api/chat', { method: 'POST', body: JSON.stringify({ message: '   ' }) });
+    const chatStatus = await req('/api/chat/status');
+    assert(chatLong.status === 400 && chatEmpty.status === 400 && chatStatus.data.mode === 'basic', '85. Chat rejects empty / >300-char questions; status reports basic mode when AI is off');
+
+    const fakeKey = 'sk-test-' + 'x'.repeat(24) + 'WXYZ';
+    const aiGuest = await req('/api/admin/ai-config', { method: 'PUT', body: JSON.stringify({ provider: 'openai', apiKey: fakeKey }) });
+    const aiNoKey = await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'openai', enabled: true }) });
+    const aiBadProv = await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'evil.example.com' }) });
+    const aiSet = await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ provider: 'openai', model: 'gpt-4o-mini', apiKey: fakeKey, enabled: true, dailyLimit: 50 }) });
+    const aiGet = await req('/api/admin/ai-config', { headers: admH });
+    const cfgPublic = await req('/api/config');
+    const aiRaw = JSON.stringify([aiSet.data, aiGet.data, cfgPublic.data]);
+    assert(aiGuest.status === 401 && aiNoKey.status === 400 && aiBadProv.status === 400 && aiSet.status === 200 && aiGet.data.config.hasKey === true && aiGet.data.config.keyHint === '••••WXYZ' && !aiRaw.includes(fakeKey) && !aiRaw.includes('encKey'), '86. Admin-only AI config: provider allowlist, key required to enable, key never returned (masked hint only)');
+
+    let aiCall = null;
+    ai.setAiFetcher(async (url, opts) => {
+      aiCall = { url, headers: opts.headers, body: JSON.parse(opts.body) };
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'Shop gần nhất có bia Tiger.' } }] }) };
+    });
+    const chatAi = await req('/api/chat', { method: 'POST', body: JSON.stringify({ message: 'bia tiger giá bao nhiêu', lang: 'en', history: [{ role: 'user', content: '<b>hi</b>' }] }) });
+    const sys = aiCall && aiCall.body.messages[0].content;
+    assert(chatAi.data.mode === 'ai' && chatAi.data.reply === 'Shop gần nhất có bia Tiger.' && aiCall.url === 'https://api.openai.com/v1/chat/completions' && aiCall.headers.Authorization === 'Bearer ' + fakeKey && sys.includes('English') && /Tiger/i.test(sys) && aiCall.body.max_tokens <= 450 && !JSON.stringify(aiCall.body.messages).includes('<b>'), '87. AI mode calls only the allowlisted provider server-side; prompt carries database prices, language and token cap');
+    ai.setAiFetcher(async () => ({ ok: false, status: 500, json: async () => ({}) }));
+    const chatAiFail = await req('/api/chat', { method: 'POST', body: JSON.stringify({ message: 'bia tiger' }) });
+    ai.setAiFetcher(null);
+    await req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify({ enabled: false }) });
+    assert(chatAiFail.status === 200 && chatAiFail.data.mode === 'basic' && chatAiFail.data.cards.length > 0, '88. Provider failure falls back to the database answer instead of an error');
+
+    // Đi chợ hộ
+    const errOff = await req('/api/errands', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerName: 'C', customerPhone: '0911000040', address: 'Thôn 1', lat: 15.661, lng: 108.411, items: [{ name: 'Rau muống', quantity: 2 }] }) });
+    const errSet = await req('/api/shops/me/errand-settings', { method: 'PUT', headers: v44H, body: JSON.stringify({ enabled: true, serviceFee: 20000, newCustomerMaxValue: 500000, leadMinutes: 60 }) });
+    const errShops = await req('/api/errand-shops?lat=15.661&lng=108.411');
+    const errBase = { shopId: v44Shop, customerName: 'Chị Lan', customerPhone: '0911000041', address: 'Thôn Vĩnh Phú', lat: 15.661, lng: 108.411, receiveNote: 'Gọi trước 10 phút' };
+    const errRx = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, items: [{ name: 'Thuốc kháng sinh', quantity: 1 }] }) });
+    const errNoLoc = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, lat: '', lng: '', items: [{ name: 'Cá thu', quantity: 1 }] }) });
+    const errBudget = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, budget: 900000, items: [{ name: 'Cá thu', quantity: 1 }] }) });
+    const errSoon = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, deliverAt: new Date(Date.now() + 10 * 60000).toISOString(), items: [{ name: 'Cá thu', quantity: 1 }] }) });
+    assert(errOff.status === 404 && errSet.status === 200 && errShops.data.shops.some((x) => x.id === v44Shop && x.serviceFee === 20000) && errRx.data.code === 'ERRAND_RESTRICTED_ITEM' && errNoLoc.data.code === 'CUSTOMER_LOCATION_REQUIRED' && errBudget.data.code === 'ERRAND_BUDGET_LIMIT' && errSoon.data.code === 'ERRAND_TIME_TOO_SOON', '89. Đi chợ hộ: only opted-in shops; restricted goods, missing pin, new-customer budget cap and too-short lead time rejected');
+    const errNew = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, budget: 300000, paymentMethod: 'TRANSFER_ON_DELIVERY', items: [{ name: 'Rau muống', quantity: 2, unit: 'bó', note: 'non', maxPrice: 8000 }, { name: 'Cá thu', quantity: 1, unit: 'kg', note: 'tươi, làm sạch' }] }) });
+    const eCode = errNew.data.errand.code;
+    const eTok = { 'x-tracking-token': errNew.data.trackingToken };
+    const eId = errNew.data.errand.id;
+    const eNoTok = await req('/api/errands/' + eCode);
+    const eView = await req('/api/errands/' + eCode, { headers: eTok });
+    const shopList = await req('/api/shops/me/errands', { headers: v44H });
+    assert(errNew.status === 201 && /^CH[0-9A-F]{6}$/.test(eCode) && eNoTok.status === 403 && eView.status === 200 && eView.data.errand.customerPhone === undefined && eView.data.errand.trackingToken === undefined && shopList.data.errands.some((x) => x.code === eCode && x.customerPhone === '0911000041'), '90. Customer list saved with item notes / max price; tracking needs the token; shop sees the request');
+    const acceptEarly = await req('/api/errands/' + eCode + '/accept', { method: 'POST', headers: eTok, body: '{}' });
+    const q1 = await req('/api/shops/me/errands/' + eId + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 10000 }, { unitPrice: 180000 }], shippingFee: 15000 }) });
+    const acceptStale = await req('/api/errands/' + eCode + '/accept', { method: 'POST', headers: eTok, body: JSON.stringify({ quoteVersion: 0 }) });
+    const accept = await req('/api/errands/' + eCode + '/accept', { method: 'POST', headers: eTok, body: JSON.stringify({ quoteVersion: q1.data.errand.quoteVersion }) });
+    assert(acceptEarly.data.code === 'ERRAND_NOT_QUOTED' && q1.status === 200 && q1.data.errand.quotedGoods === 200000 && q1.data.errand.quotedTotal === 235000 && q1.data.errand.items[0].overMaxPrice === true && acceptStale.status === 409 && accept.status === 200 && accept.data.errand.status === 'ACCEPTED', '91. Shop quote (goods + service fee + ship), over-max-price flagged; customer must accept the current quote version');
+    const delivNoReceipt = await (async () => { await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) }); return req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) }); })();
+    const overReceipt = await req('/api/shops/me/errands/' + eId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [20000, 190000] }) });
+    const badImg = await req('/api/shops/me/errands/' + eId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [18000, 175000], receiptImage: 'data:text/html;base64,PHNjcmlwdD4=' }) });
+    const receipt = await req('/api/shops/me/errands/' + eId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [18000, 175000], note: 'Chợ Hà Lam', receiptImage: 'data:image/png;base64,iVBORw0KGgo=' }) });
+    const deliv = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'DELIVERING' }) });
+    const done = await req('/api/shops/me/errands/' + eId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'COMPLETED' }) });
+    const custImg = await req('/api/errands/' + eCode + '/receipt-image', { headers: eTok });
+    assert(delivNoReceipt.data.code === 'ERRAND_RECEIPT_REQUIRED' && overReceipt.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && badImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && receipt.status === 200 && deliv.status === 200 && done.data.errand.status === 'COMPLETED' && done.data.errand.actualTotal === 18000 + 175000 + 20000 + 15000 && custImg.data.receiptImage.startsWith('data:image/png'), '92. Real receipt required before delivery, cannot exceed the accepted quote; final total = actual goods + fees; customer can see the receipt photo');
+    const o1 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
+    const o2 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
+    const o3 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
+    const cancelO1 = await req('/api/errands/' + o1.data.errand.code + '/cancel', { method: 'POST', headers: { 'x-tracking-token': o1.data.trackingToken }, body: '{}' });
+    assert(o1.status === 201 && o2.status === 201 && o3.status === 429 && cancelO1.data.errand.status === 'CANCELLED', '93. At most 2 open errands per phone (anti-bombing); customer can cancel before buying starts');
 
     console.log(`=== ALL ${passedCount}/${passedCount} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

@@ -2948,6 +2948,8 @@
     document.getElementById('dashTabOrders').classList.toggle('hidden', tabName !== 'orders');
     document.getElementById('dashTabProfile').classList.toggle('hidden', tabName !== 'profile');
     document.getElementById('dashTabPromo').classList.toggle('hidden', tabName !== 'promo');
+    document.getElementById('dashTabErrands').classList.toggle('hidden', tabName !== 'errands');
+    if (tabName === 'errands' && window.SiriV45) window.SiriV45.loadShopErrands();
 
     if (tabName === 'orders') {
       loadMerchantOrders();
@@ -4753,6 +4755,32 @@
   // Bootstrap Application
   // --------------------------------------------------------------------------
   async function bootstrap() {
+    window.SiriApp = {
+      state,
+      apiRequest,
+      esc,
+      formatVnd,
+      showToast,
+      openModal,
+      closeModal,
+      getCategoryMeta,
+      openShopDetailDrawer,
+      openMerchantPortal,
+      executeSearch,
+      searchFor(q) {
+        document.getElementById('searchInput').value = q;
+        state.filters.q = q;
+        return executeSearch({ fitMap: true });
+      },
+      filterCategory(id) {
+        state.filters.category = id;
+        renderCategoryPills();
+        return executeSearch({ fitMap: true });
+      },
+      invalidateMap() {
+        if (state.map) setTimeout(() => state.map.invalidateSize(), 60);
+      }
+    };
     try {
       const cfg = await apiRequest('/api/config');
       if (cfg && cfg.center) state.config.center = cfg.center;
@@ -4787,6 +4815,7 @@
     bindEvents();
 
     await Promise.all([executeSearch({ fitMap: false }), restoreMerchantSession()]);
+    document.dispatchEvent(new CustomEvent('siri:ready'));
   }
 
   if (document.readyState === 'loading') {

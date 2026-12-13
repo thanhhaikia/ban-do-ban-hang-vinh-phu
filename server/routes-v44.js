@@ -23,6 +23,23 @@ module.exports = function registerV44Routes(app, deps) {
     directory
   } = deps;
 
+  // One-time migration: prize codes saved in plaintext by 4.4.0 become keyed hashes
+  try {
+    const mdb = loadDb();
+    let migrated = 0;
+    for (const c of mdb.prizeClaims || []) {
+      if (c.prizeCode) {
+        c.prizeCodeHash = promo.hashPrizeCode(c.shopId, c.prizeCode);
+        c.prizeCodeHint = `…${String(c.prizeCode).slice(-4)}`;
+        delete c.prizeCode;
+        migrated++;
+      }
+    }
+    if (migrated) saveDb(mdb);
+  } catch (_) {
+    /* database not ready yet */
+  }
+
   const routeLimiter = createRateLimiter(90, 15 * 60 * 1000);
   const loyaltyLimiter = createRateLimiter(40, 15 * 60 * 1000);
   const prizeLimiter = createRateLimiter(30, 15 * 60 * 1000);
