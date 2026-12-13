@@ -213,6 +213,9 @@
           <button type="button" class="map-tool-btn" id="btnMapPickCustomer" title="Chấm chọn vị trí giao hàng trên bản đồ">
             📍 Chọn điểm nhận hàng
           </button>
+          <label class="map-tool-btn directory-toggle" title="Hiện các hộ kinh doanh Admin nhập từ danh bạ (chưa xác thực, chưa nhận đặt online)">
+            <input type="checkbox" id="chkShowDirectory" /> 🏠 Hộ KD tham khảo <span id="directoryCount"></span>
+          </label>
         </div>
       </div>
 
@@ -350,6 +353,7 @@
               </div>
               <div class="checkout-shop-banner" id="checkoutShopBanner"></div>
               <div class="cart-items-list" id="checkoutItemsList"></div>
+              <div class="checkout-promo-box hidden" id="checkoutPromoBox"></div>
             </div>
 
             <div class="section-box cost-summary-box">
@@ -367,6 +371,14 @@
                 <strong id="checkoutShipFee">0đ</strong>
               </div>
               <div class="cost-note" id="checkoutShipRuleNote"></div>
+              <div class="cost-row cost-discount hidden" id="checkoutVoucherRow">
+                <span>Voucher giảm giá:</span>
+                <strong id="checkoutVoucherDiscount">−0đ</strong>
+              </div>
+              <div class="cost-row cost-discount hidden" id="checkoutPointsRow">
+                <span>Dùng điểm thành viên:</span>
+                <strong id="checkoutPointsDiscount">−0đ</strong>
+              </div>
               <div class="cost-divider"></div>
               <div class="cost-row cost-total">
                 <span>Tổng thanh toán:</span>
@@ -813,6 +825,9 @@
             <button type="button" class="tab-btn" data-dash-tab="orders">
               🧾 Đơn hàng & Giao hàng (<span id="dashOrderCount">0</span>)
             </button>
+            <button type="button" class="tab-btn" data-dash-tab="promo">
+              🎟️ Voucher & Tích điểm
+            </button>
             <button type="button" class="tab-btn" data-dash-tab="profile">
               🏪 Hồ sơ & Ghim Bản đồ
             </button>
@@ -971,6 +986,30 @@
                   <input type="text" id="prodReturnPolicyText" placeholder="VD: Đổi mới 7 ngày nếu lỗi NSX, nguyên tem" />
                 </div>
               </div>
+              <div class="prize-policy-box">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="prodHasPrize" />
+                  <span>🎁 Mặt hàng có chương trình trúng thưởng / đổi thưởng (bật nắp, cào thẻ, tích nắp...)</span>
+                </label>
+                <div class="form-row-2 hidden" id="prodPrizeFields">
+                  <div class="form-group">
+                    <label for="prodPrizeProgram">Tên chương trình</label>
+                    <input type="text" id="prodPrizeProgram" maxlength="100" placeholder="VD: Bật nắp trúng thưởng Tiger" />
+                  </div>
+                  <div class="form-group">
+                    <label for="prodPrizeDesc">Giải thưởng / cách đổi</label>
+                    <input type="text" id="prodPrizeDesc" maxlength="300" placeholder="VD: Nắp trúng đổi 1 lon tại shop" />
+                  </div>
+                  <div class="form-group">
+                    <label for="prodPrizeCondition">Điều kiện</label>
+                    <input type="text" id="prodPrizeCondition" maxlength="300" placeholder="VD: Nắp còn nguyên, không rách" />
+                  </div>
+                  <div class="form-group">
+                    <label for="prodPrizeValidUntil">Hạn đổi thưởng</label>
+                    <input type="date" id="prodPrizeValidUntil" />
+                  </div>
+                </div>
+              </div>
               <div class="form-row-2">
                 <div class="form-group">
                   <label for="prodDeliveryNote">Ghi chú giao hàng mặt hàng này</label>
@@ -1015,6 +1054,112 @@
             </div>
 
             <div id="dashOrdersList" class="merchant-orders-list"></div>
+          </div>
+
+          <!-- DASH TAB: VOUCHERS, EVENT CAMPAIGNS, LOYALTY POINTS & PRIZE CLAIMS -->
+          <div id="dashTabPromo" class="dash-tab-pane hidden">
+            <div class="section-box">
+              <div class="section-box-header">
+                <h3>🎟️ Tạo voucher khuyến mãi</h3>
+              </div>
+              <p class="text-muted">Chọn sự kiện để điền sẵn ngày (Tết, Giáng sinh, 8/3, 14/2, 20/10, 12/12...). Shop tự chịu phần giảm giá, máy chủ tự kiểm tra hạn dùng và số lượt.</p>
+              <div class="event-template-chips" id="eventTemplateChips"></div>
+              <form id="voucherForm" class="voucher-form">
+                <input type="hidden" id="vchEventType" value="NONE" />
+                <div class="form-row-3">
+                  <div class="form-group">
+                    <label for="vchCode">Mã voucher *</label>
+                    <input type="text" id="vchCode" maxlength="20" required placeholder="VD: TET2027" style="text-transform:uppercase;" />
+                  </div>
+                  <div class="form-group">
+                    <label for="vchType">Loại giảm *</label>
+                    <select id="vchType">
+                      <option value="FIXED_AMOUNT">Giảm số tiền (đ)</option>
+                      <option value="PERCENT">Giảm theo %</option>
+                      <option value="FREE_SHIPPING">Miễn phí giao hàng</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="vchValue">Mức giảm</label>
+                    <input type="number" id="vchValue" min="0" step="1" placeholder="VD: 20000 hoặc 10 (%)" />
+                  </div>
+                  <div class="form-group">
+                    <label for="vchMaxDiscount">Giảm tối đa (đ, cho loại %)</label>
+                    <input type="number" id="vchMaxDiscount" min="0" step="1000" placeholder="VD: 30000" />
+                  </div>
+                  <div class="form-group">
+                    <label for="vchMinOrder">Đơn tối thiểu (đ)</label>
+                    <input type="number" id="vchMinOrder" min="0" step="1000" value="0" />
+                  </div>
+                  <div class="form-group">
+                    <label for="vchTitle">Tiêu đề hiển thị</label>
+                    <input type="text" id="vchTitle" maxlength="80" placeholder="VD: Lì xì đầu năm" />
+                  </div>
+                  <div class="form-group">
+                    <label for="vchStartAt">Bắt đầu</label>
+                    <input type="datetime-local" id="vchStartAt" />
+                  </div>
+                  <div class="form-group">
+                    <label for="vchEndAt">Kết thúc *</label>
+                    <input type="datetime-local" id="vchEndAt" required />
+                  </div>
+                  <div class="form-group">
+                    <label for="vchTotalLimit">Tổng số lượt (0 = không giới hạn)</label>
+                    <input type="number" id="vchTotalLimit" min="0" step="1" value="100" />
+                  </div>
+                  <div class="form-group">
+                    <label for="vchPerCustomer">Lượt / mỗi SĐT khách</label>
+                    <input type="number" id="vchPerCustomer" min="1" step="1" value="1" />
+                  </div>
+                </div>
+                <div id="voucherFormError" class="alert alert-error hidden"></div>
+                <div class="form-actions-end">
+                  <button type="submit" class="btn btn-primary">➕ Tạo voucher</button>
+                </div>
+              </form>
+              <div id="dashVoucherList" class="dash-voucher-list"></div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-box-header">
+                <h3>⭐ Tích điểm thành viên</h3>
+              </div>
+              <form id="loyaltyForm" class="voucher-form">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="loyEnabled" />
+                  <span>Bật tích điểm cho khách mua tại shop (điểm cộng khi đơn hoàn tất, hủy đơn hoàn điểm đã dùng)</span>
+                </label>
+                <div class="form-row-3">
+                  <div class="form-group">
+                    <label for="loyEarnPerVnd">Mua bao nhiêu đ được 1 điểm</label>
+                    <input type="number" id="loyEarnPerVnd" min="1000" step="1000" value="10000" />
+                  </div>
+                  <div class="form-group">
+                    <label for="loyPointValue">1 điểm đổi được (đ)</label>
+                    <input type="number" id="loyPointValue" min="1" step="1" value="100" />
+                  </div>
+                  <div class="form-group">
+                    <label for="loyMinRedeem">Đổi tối thiểu (điểm)</label>
+                    <input type="number" id="loyMinRedeem" min="1" step="1" value="10" />
+                  </div>
+                  <div class="form-group">
+                    <label for="loyMaxPercent">Điểm trừ tối đa (% tiền hàng)</label>
+                    <input type="number" id="loyMaxPercent" min="1" max="100" step="1" value="30" />
+                  </div>
+                </div>
+                <div class="form-actions-end">
+                  <button type="submit" class="btn btn-primary">💾 Lưu cấu hình tích điểm</button>
+                </div>
+              </form>
+              <div id="dashLoyaltyStats"></div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-box-header">
+                <h3>🎁 Yêu cầu đổi thưởng của khách</h3>
+              </div>
+              <div id="dashPrizeClaims"></div>
+            </div>
           </div>
 
           <!-- DASH TAB 3: SHOP PROFILE, MAP PIN & VIETQR CONFIG -->

@@ -2776,3 +2776,61 @@ textarea {
   font-size: 13px;
   margin: 10px 0;
 }
+
+
+/* ===================== V4.4: notes, vouchers, points, prizes, route, directory ===================== */
+.cart-item-note {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border: 1px dashed #94a3b8;
+  border-radius: 8px;
+  font-size: 12.5px;
+  background: #f8fafc;
+}
+.cart-item-note:focus { outline: none; border-color: #0d9488; background: #fff; }
+.cart-item-row { flex-wrap: wrap; }
+.cart-item-info { flex: 1 1 220px; min-width: 0; }
+.stock-tag.prize-tag { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+
+.checkout-promo-box { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.promo-title { font-weight: 700; font-size: 13.5px; color: #0f766e; }
+.voucher-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.voucher-chip {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left;
+  padding: 9px 11px; border-radius: 10px; cursor: pointer;
+  border: 1.5px dashed #14b8a6; background: linear-gradient(135deg, #f0fdfa, #fff);
+}
+.voucher-chip.selected { border-style: solid; border-color: #0d9488; background: #ccfbf1; box-shadow: 0 0 0 2px rgba(13,148,136,.15); }
+.voucher-chip.disabled { opacity: .55; cursor: not-allowed; border-color: #cbd5e1; }
+.voucher-chip-main { font-weight: 700; font-size: 13.5px; color: #134e4a; }
+.voucher-chip-sub { font-size: 11.5px; color: #475569; }
+.voucher-chip-state { font-size: 11.5px; font-weight: 600; color: #ea580c; }
+.points-line, .points-earn { font-size: 13px; }
+.points-earn { color: #0f766e; }
+.points-toggle { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.cost-row.cost-discount strong { color: #16a34a; }
+
+.order-item-note { margin: 2px 0 0 12px; font-size: 12px; color: #b45309; background: #fffbeb; border-radius: 6px; padding: 2px 6px; display: inline-block; }
+.order-item-prize { margin: 2px 0 0 12px; font-size: 12px; color: #7c2d12; }
+.order-promo-summary { margin-top: 6px; padding: 6px 9px; border-radius: 8px; background: #f0fdfa; font-size: 12.5px; color: #134e4a; }
+.prize-claim-box { margin-top: 10px; padding: 10px; border-radius: 10px; background: #fffbeb; border: 1px solid #fde68a; font-size: 13px; }
+.prize-claim-form { display: grid; gap: 6px; margin-top: 8px; }
+.prize-claim-form input, .prize-claim-form select { padding: 7px 9px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 13px; }
+.prize-policy-box { margin: 6px 0 12px; padding: 10px; border-radius: 10px; background: #fffbeb; border: 1px dashed #fcd34d; }
+
+.event-template-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+.voucher-form .form-row-3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.dash-voucher-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.dash-voucher-row { display: flex; justify-content: space-between; gap: 10px; padding: 10px; border-radius: 10px; border: 1px solid #e2e8f0; font-size: 13px; flex-wrap: wrap; }
+.dash-voucher-row.state-EXPIRED, .dash-voucher-row.state-PAUSED { opacity: .65; }
+.dash-voucher-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.voucher-state { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: #ccfbf1; color: #0f766e; }
+.loyalty-stats { margin-top: 10px; font-size: 13px; }
+.loyalty-members { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+.map-route-banner.route-estimate .route-badge { background: #64748b; }
+.directory-toggle { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.directory-pin { width: 22px; height: 22px; border-radius: 50%; background: #f1f5f9; border: 2px dashed #64748b; display: flex; align-items: center; justify-content: center; font-size: 12px; opacity: .9; }
+.directory-popup { font-size: 13px; max-width: 240px; }
+.directory-badge { margin: 6px 0; padding: 3px 7px; border-radius: 6px; background: #f1f5f9; color: #475569; font-size: 11.5px; font-weight: 600; }

@@ -244,6 +244,20 @@
         </div>
       </div>
 
+      <div class="panel">
+        <div class="panel-header">
+          <h2>🏠 Danh bạ hộ kinh doanh tham khảo (nhập từ hkd.danang.gov.vn / file CSV)</h2>
+        </div>
+        <p style="font-size:13px;color:#475569;margin:0 0 10px;">Dữ liệu nhập vào chỉ hiển thị trên bản đồ dạng <strong>"Chưa xác thực · Chưa nhận đặt online"</strong>: không nhận đơn, không hiện SĐT, không lưu đủ mã số thuế. Cột nhận diện: <code>Tên hộ kinh doanh</code>, <code>Địa chỉ</code>, <code>Ngành nghề</code>, <code>Xã/Phường</code>, <code>Mã số</code>, <code>lat</code>, <code>lng</code> (dấu phẩy, chấm phẩy hoặc tab). Dòng thiếu tọa độ được giữ ở trạng thái "Cần ghim vị trí"; dòng ngoài 50km bị bỏ qua.</p>
+        <div class="filters" style="margin-bottom:10px;">
+          <input type="file" id="dirFileInput" accept=".csv,.txt,.tsv" />
+          <input type="text" id="dirSourceName" value="hkd.danang.gov.vn" placeholder="Nguồn dữ liệu" />
+          <button type="button" class="btn btn-primary" id="btnDirImport">⬆️ Nhập file</button>
+        </div>
+        <div id="dirImportResult" style="font-size:13px;margin-bottom:10px;"></div>
+        <div id="dirBatches"></div>
+      </div>
+
       <div class="two-col">
         <div class="panel">
           <div class="panel-header">
@@ -462,6 +476,7 @@
       document.getElementById('adminLoginView').classList.add('hidden');
       document.getElementById('adminDashboardView').classList.remove('hidden');
       document.getElementById('btnAdminLogout').classList.remove('hidden');
+      loadDirectoryAdmin();
       loadAdminData().catch((err) => {
         adminToken = '';
         localStorage.removeItem(TOKEN_KEY);
@@ -509,6 +524,40 @@
     });
     document.getElementById('btnCloseDetailModal').addEventListener('click', () => {
       document.getElementById('shopDetailModal').classList.add('hidden');
+    });
+
+    async function loadDirectoryAdmin() {
+      try {
+        const data = await adminFetch('/api/admin/directory');
+        const el = document.getElementById('dirBatches');
+        if (!data.batches.length) { el.innerHTML = '<p style="color:#64748b;font-size:13px;">Chưa nhập đợt nào.</p>'; return; }
+        el.innerHTML = '<table><thead><tr><th>Đợt nhập</th><th>Nguồn</th><th>Tổng</th><th>Đang hiện</th><th>Cần ghim vị trí</th><th>Ẩn</th><th></th></tr></thead><tbody>' +
+          data.batches.map((b) => `<tr><td>${esc(new Date(b.importedAt).toLocaleString('vi-VN'))}<br><code>${esc(b.batchId)}</code></td><td>${esc(b.sourceName)}</td><td>${b.total}</td><td>${b.visible}</td><td>${b.needsLocation}</td><td>${b.hidden}</td>
+            <td><button type="button" class="btn btn-outline btn-xs" onclick="deleteDirBatch('${esc(b.batchId)}')">🗑️ Xóa đợt</button></td></tr>`).join('') + '</tbody></table>';
+      } catch (err) {
+        document.getElementById('dirBatches').textContent = err.message;
+      }
+    }
+    window.deleteDirBatch = async function (batchId) {
+      if (!confirm('Xóa toàn bộ hộ kinh doanh của đợt nhập này?')) return;
+      try { await adminFetch('/api/admin/directory/batches/' + encodeURIComponent(batchId), { method: 'DELETE' }); loadDirectoryAdmin(); }
+      catch (err) { alert(err.message); }
+    };
+    document.getElementById('btnDirImport').addEventListener('click', async () => {
+      const file = document.getElementById('dirFileInput').files[0];
+      const out = document.getElementById('dirImportResult');
+      if (!file) { out.textContent = 'Chọn file CSV trước.'; return; }
+      if (file.size > 3 * 1024 * 1024) { out.textContent = 'File tối đa 3MB.'; return; }
+      try {
+        const csvText = await file.text();
+        const res = await adminFetch('/api/admin/directory/import', {
+          method: 'POST',
+          body: JSON.stringify({ csvText, sourceName: document.getElementById('dirSourceName').value.trim() })
+        });
+        const s = res.summary;
+        out.innerHTML = `✅ Đã nhập <strong>${s.imported}</strong>/${s.total} dòng · có tọa độ ${s.withLocation} · cần ghim vị trí ${s.needsLocation} · trùng ${s.duplicates} · ngoài 50km ${s.outOfArea} · lỗi ${s.invalid}`;
+        loadDirectoryAdmin();
+      } catch (err) { out.textContent = '❌ ' + err.message; }
     });
 
     if (adminToken) showDashboard();

@@ -71,6 +71,10 @@ const {
   formatShopPublic
 } = require('./store');
 
+const promo = require('./promo');
+const routing = require('./routing');
+const directory = require('./directory');
+
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -531,6 +535,8 @@ app.get('/api/config', (req, res) => {
     orderStatuses: ORDER_STATUSES,
     paymentStatuses: PAYMENT_STATUSES,
     quickSuggestions: QUICK_SUGGESTIONS,
+    voucherTypes: promo.VOUCHER_TYPES,
+    eventTemplates: promo.buildEventTemplates(),
     memberPolicy:
       'Chỉ cửa hàng đăng ký tài khoản thành viên mới được ghim vị trí và cập nhật bảng giá mặt hàng lên bản đồ.',
     demoShops
@@ -1564,7 +1570,7 @@ app.post('/api/orders', (req, res) => {
     customerLandmark,
     customerLat: custLat,
     customerLng: custLng,
-    note,
+    note: `${note}|v:${String(body.voucherCode || '').trim().toUpperCase()}|p:${Math.round(Number(body.redeemPoints) || 0)}|n:${(Array.isArray(body.items) ? body.items : []).map((it) => promo.cleanText(it && it.note, 200)).join('~')}`,
     paymentMethod,
     items: body.items
   });
@@ -1679,7 +1685,9 @@ app.post('/api/orders', (req, res) => {
       warrantyTerms: String(product.warrantyTerms || ''),
       returnPolicyType: String(product.returnPolicyType || 'NONE'),
       returnDays: Number(product.returnDays) || 0,
-      returnPolicyText: String(product.returnPolicyText || '')
+      returnPolicyText: String(product.returnPolicyText || ''),
+      customerNote: promo.cleanText(rawItem.note, 200),
+      prizePolicy: product.prizePolicy && product.prizePolicy.hasPrize ? { ...product.prizePolicy } : null
     });
   }
 
@@ -1693,8 +1701,35 @@ app.post('/api/orders', (req, res) => {
       deliveryRadiusKm: shipping.deliveryRadiusKm
     });
   }
-  const shippingFee = shipping.shippingFee;
-  const totalAmount = subtotal + shippingFee;
+  const promoResult = promo.applyPromotions(db, shop, {
+    subtotal,
+    baseShippingFee: shipping.shippingFee,
+    customerPhone,
+    voucherCode: body.voucherCode,
+    redeemPoints: body.redeemPoints,
+    loyaltyProof: body.loyaltyProof
+  });
+  if (promoResult.fail) {
+    return res.status(promoResult.fail.status).json(promoResult.fail.body);
+  }
+  if (body.quoteOnly === true) {
+    return res.json({
+      quote: {
+        subtotal,
+        baseShippingFee: shipping.shippingFee,
+        shippingFee: promoResult.shippingFee,
+        voucher: promoResult.voucherSnapshot,
+        voucherDiscount: promoResult.voucherDiscount,
+        shippingDiscount: promoResult.shippingDiscount,
+        pointsRedeemed: promoResult.pointsRedeemed,
+        pointsDiscount: promoResult.pointsDiscount,
+        pointsToEarn: promoResult.pointsToEarn,
+        totalAmount: promoResult.totalAmount
+      }
+    });
+  }
+  const shippingFee = promoResult.shippingFee;
+  const totalAmount = promoResult.totalAmount;
   const orderCode = generateOrderCode(db.orders);
   const now = new Date().toISOString();
 
@@ -1757,9 +1792,18 @@ app.post('/api/orders', (req, res) => {
     subtotal,
     distanceKm: shipping.distanceKm,
     canDeliverToCustomer: shipping.canDeliverToCustomer,
-    isFreeShip: shipping.isFreeShip,
+    isFreeShip: shipping.isFreeShip || shippingFee === 0,
     shippingMode: shipping.shippingMode,
+    baseShippingFee: shipping.shippingFee,
     shippingFee,
+    voucher: promoResult.voucherSnapshot,
+    voucherDiscount: promoResult.voucherDiscount,
+    shippingDiscount: promoResult.shippingDiscount,
+    pointsRedeemed: promoResult.pointsRedeemed,
+    pointsDiscount: promoResult.pointsDiscount,
+    pointsToEarn: promoResult.pointsToEarn,
+    pointsEarned: 0,
+    loyaltySnapshot: promoResult.loyaltySnapshot,
     totalAmount,
     paymentMethod,
     paymentMethodLabel: paymentMeta ? paymentMeta.name : paymentMethod,
@@ -1795,6 +1839,7 @@ app.post('/api/orders', (req, res) => {
   }
 
   db.orders.push(order);
+  promo.commitPromotions(db, order, promoResult);
   const shopNotif = createNotification(db, {
     recipientType: 'SHOP',
     recipientId: shop.id,
@@ -2018,6 +2063,13 @@ function handleUpdateOrderStatus(req, res) {
       }
       order.stockRestored = true;
     }
+    if (nextStatusToApply === 'CANCELLED' && !order.promotionsReleased) {
+      promo.releasePromotions(db, order);
+      order.promotionsReleased = true;
+    }
+    if (nextStatusToApply === 'COMPLETED') {
+      promo.earnPointsForOrder(db, order);
+    }
     changed = true;
   }
 
@@ -2052,7 +2104,7 @@ function handleUpdateOrderStatus(req, res) {
       COMPLETED: {
         type: 'ORDER_COMPLETED',
         title: `Đơn #${order.orderCode} đã hoàn tất`,
-        message: `Cảm ơn bạn đã mua hàng tại ${shop.shopName}!`
+        message: `Cảm ơn bạn đã mua hàng tại ${shop.shopName}!${order.pointsEarned ? ` Bạn được cộng ${order.pointsEarned} điểm thưởng.` : ''}`
       },
       CANCELLED: {
         type: 'ORDER_CANCELLED',
@@ -2423,6 +2475,20 @@ app.get('/api/admin/stats', requireAdmin, (req, res) => {
 });
 
 // Catch-all for unknown /api routes
+require('./routes-v44')(app, {
+  requireMemberShop,
+  requireAdmin,
+  createRateLimiter,
+  recordAuditLog,
+  createNotification,
+  broadcastNotification,
+  findOrderByCodeOrId,
+  hasStrictTrackingToken,
+  promo,
+  routing,
+  directory
+});
+
 app.use('/api', (req, res) => {
   res.status(404).json({
     error: `Không tìm thấy API endpoint: ${req.method} ${req.originalUrl}`

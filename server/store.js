@@ -13,7 +13,13 @@ const {
 const { formatKeywordsString, parseKeywordList, toUpperAsciiName } = require('./utils/text');
 
 const DATA_DIR = path.join(__dirname, 'data');
-const DB_PATH = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : path.join(DATA_DIR, 'db.json');
+const sqlite = require('./sqlite');
+
+// DB_PATH points at the SQLite file. A legacy "*.json" path is still accepted:
+// the SQLite file is created next to it and the JSON is imported once.
+const RAW_DB_PATH = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : path.join(DATA_DIR, 'db.sqlite');
+const DB_PATH = /\.json$/i.test(RAW_DB_PATH) ? RAW_DB_PATH.replace(/\.json$/i, '.sqlite') : RAW_DB_PATH;
+const LEGACY_JSON_PATH = /\.json$/i.test(RAW_DB_PATH) ? RAW_DB_PATH : path.join(path.dirname(DB_PATH), 'db.json');
 
 let dbCache = null;
 
@@ -47,55 +53,56 @@ function maskBankAccountPublic(accountNo) {
   return `${'*'.repeat(s.length - 4)}${s.slice(-4)}`;
 }
 
+function metaForDisk(db) {
+  // Never persist env-provided AUTH_SECRET plaintext into the database
+  if (process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim() && db.meta.authSecret) {
+    const { authSecret, ...restMeta } = db.meta;
+    return restMeta;
+  }
+  return db.meta;
+}
+
 function saveDb(db = dbCache) {
   if (!db) return;
-  ensureDataDir();
   db.meta = db.meta || {};
   db.meta.updatedAt = new Date().toISOString();
-  // Never persist env-provided AUTH_SECRET plaintext into db.json
-  const dbToWrite =
-    process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim() && db.meta.authSecret
-      ? {
-          ...db,
-          meta: (() => {
-            const { authSecret, ...restMeta } = db.meta;
-            return restMeta;
-          })()
-        }
-      : db;
-  const payloadBuf = Buffer.from(JSON.stringify(dbToWrite, null, 2), 'utf8');
-  const dbDir = path.dirname(DB_PATH);
-  if (!fs.existsSync(dbDir)) {
-    fs.mkdirSync(dbDir, { recursive: true });
-  }
-  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
-  let fd = null;
   try {
-    fd = fs.openSync(tmpPath, 'w', 0o600);
-    let offset = 0;
-    while (offset < payloadBuf.length) {
-      const written = fs.writeSync(fd, payloadBuf, offset, payloadBuf.length - offset);
-      if (written <= 0) {
-        throw new Error('Short write while persisting database');
-      }
-      offset += written;
-    }
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    fd = null;
-    fs.renameSync(tmpPath, DB_PATH);
-    try {
-      const dirFd = fs.openSync(dbDir, 'r');
-      fs.fsyncSync(dirFd);
-      fs.closeSync(dirFd);
-    } catch (_) {}
+    sqlite.writeAll(DB_PATH, db, metaForDisk(db));
   } catch (err) {
-    try {
-      if (fd !== null) fs.closeSync(fd);
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch (__) {}
+    // Transaction rolled back: drop the in-memory state so it is re-read from disk
     dbCache = null;
     throw new Error(`Không thể lưu database an toàn: ${err.message}`);
+  }
+}
+
+function emptyDatabase() {
+  const now = new Date().toISOString();
+  const db = { meta: { version: '4.4.0', createdAt: now, updatedAt: now } };
+  for (const name of sqlite.COLLECTION_NAMES) db[name] = [];
+  return db;
+}
+
+function readLegacyJson() {
+  if (!LEGACY_JSON_PATH || !fs.existsSync(LEGACY_JSON_PATH)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(LEGACY_JSON_PATH, 'utf8'));
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !Array.isArray(parsed.shops) ||
+      !Array.isArray(parsed.products) ||
+      !Array.isArray(parsed.orders)
+    ) {
+      throw new Error('Cấu trúc schema db.json không hợp lệ (thiếu shops/products/orders).');
+    }
+    return parsed;
+  } catch (err) {
+    const backupPath = `${LEGACY_JSON_PATH}.corrupt.${Date.now()}.bak`;
+    try {
+      fs.copyFileSync(LEGACY_JSON_PATH, backupPath);
+    } catch (_) {}
+    console.error(`[store] CRITICAL: Corrupted db.json backed up to ${backupPath}:`, err.message);
+    throw new Error(`Database JSON bị hỏng (đã sao lưu tại ${path.basename(backupPath)}): ${err.message}`);
   }
 }
 
@@ -103,51 +110,26 @@ function loadDb() {
   if (dbCache) return dbCache;
   ensureDataDir();
 
-  if (fs.existsSync(DB_PATH)) {
-    try {
-      const raw = fs.readFileSync(DB_PATH, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (
-        !parsed ||
-        typeof parsed !== 'object' ||
-        !Array.isArray(parsed.shops) ||
-        !Array.isArray(parsed.products) ||
-        !Array.isArray(parsed.orders)
-      ) {
-        throw new Error('Cấu trúc schema db.json không hợp lệ (thiếu shops/products/orders).');
-      }
-      dbCache = parsed;
-    } catch (err) {
-      const backupPath = `${DB_PATH}.corrupt.${Date.now()}.bak`;
-      try {
-        fs.copyFileSync(DB_PATH, backupPath);
-      } catch (_) {}
-      console.error(`[store] CRITICAL: Corrupted db.json backed up to ${backupPath}:`, err.message);
-      throw new Error(`Database JSON bị hỏng (đã sao lưu tại ${path.basename(backupPath)}): ${err.message}`);
-    }
-  }
-
-  if (!dbCache) {
-    if (!isDevMode()) {
-      dbCache = {
-        meta: {
-          version: '4.2.0',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        },
-        shops: [],
-        products: [],
-        orders: [],
-        notifications: [],
-        searchMisses: [],
-        auditLogs: []
-      };
-      saveDb(dbCache);
+  if (sqlite.hasData(DB_PATH)) {
+    dbCache = sqlite.readAll(DB_PATH);
+  } else {
+    // First run on SQLite: migrate the legacy db.json (kept untouched as a backup), else start fresh
+    const legacy = readLegacyJson();
+    if (legacy) {
+      dbCache = legacy;
+      dbCache.meta = dbCache.meta || {};
+      dbCache.meta.migratedFromJsonAt = new Date().toISOString();
+      console.log(`[store] Migrated legacy JSON database -> ${DB_PATH}`);
+    } else if (!isDevMode()) {
+      dbCache = emptyDatabase();
     } else {
       const { buildInitialDatabase } = require('./data/seed');
       dbCache = buildInitialDatabase();
-      saveDb(dbCache);
     }
+    for (const name of sqlite.COLLECTION_NAMES) {
+      dbCache[name] = Array.isArray(dbCache[name]) ? dbCache[name] : [];
+    }
+    saveDb(dbCache);
   }
 
   dbCache.meta = dbCache.meta || {};
@@ -155,18 +137,14 @@ function loadDb() {
     dbCache.meta.authSecret = crypto.randomBytes(32).toString('hex');
     saveDb(dbCache);
   }
-  dbCache.shops = Array.isArray(dbCache.shops)
-    ? dbCache.shops.map((s) => ({
-        ...s,
-        showPhone: parseBool(s.showPhone, true),
-        showZalo: parseBool(s.showZalo, true)
-      }))
-    : [];
-  dbCache.products = Array.isArray(dbCache.products) ? dbCache.products : [];
-  dbCache.orders = Array.isArray(dbCache.orders) ? dbCache.orders : [];
-  dbCache.notifications = Array.isArray(dbCache.notifications) ? dbCache.notifications : [];
-  dbCache.searchMisses = Array.isArray(dbCache.searchMisses) ? dbCache.searchMisses : [];
-  dbCache.auditLogs = Array.isArray(dbCache.auditLogs) ? dbCache.auditLogs : [];
+  for (const name of sqlite.COLLECTION_NAMES) {
+    dbCache[name] = Array.isArray(dbCache[name]) ? dbCache[name] : [];
+  }
+  dbCache.shops = dbCache.shops.map((s) => ({
+    ...s,
+    showPhone: parseBool(s.showPhone, true),
+    showZalo: parseBool(s.showZalo, true)
+  }));
 
   return dbCache;
 }
@@ -174,6 +152,9 @@ function loadDb() {
 function resetDbFromSeed() {
   const { buildInitialDatabase } = require('./data/seed');
   dbCache = buildInitialDatabase();
+  for (const name of sqlite.COLLECTION_NAMES) {
+    dbCache[name] = Array.isArray(dbCache[name]) ? dbCache[name] : [];
+  }
   saveDb(dbCache);
   return dbCache;
 }
@@ -459,6 +440,7 @@ function normalizeProductInput(input, shopId, shopCategory, existingProduct = nu
       input.returnPolicyText !== undefined
         ? String(input.returnPolicyText || '').trim()
         : String(base.returnPolicyText || ''),
+    prizePolicy: require('./promo').normalizePrizePolicy(input.prizePolicy, base.prizePolicy || null),
     priceUpdatedAt,
     createdAt: base.createdAt || now,
     updatedAt: now
@@ -600,6 +582,10 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
     sampleTags,
     googleMapsUrl: buildGoogleMapsUrl(safeShop.lat, safeShop.lng)
   };
+
+  const promo = require('./promo');
+  result.loyalty = promo.publicLoyalty(shop);
+  result.vouchers = dbCache ? promo.listPublicVouchers(dbCache, shop.id) : [];
 
   if (includeProducts) {
     result.products = visibleProducts;

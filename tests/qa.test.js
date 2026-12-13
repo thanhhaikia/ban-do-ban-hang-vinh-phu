@@ -9,6 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const tempDbPath = path.join(os.tmpdir(), `vinhphu-qa-${process.pid}-${Date.now()}.json`);
+const tempSqlitePath = tempDbPath.replace(/\.json$/, '.sqlite');
 process.env.DB_PATH = tempDbPath;
 process.env.AUTH_SECRET = 'qa-ephemeral-secret-' + Date.now();
 process.env.ADMIN_USER = 'admin';
@@ -958,11 +959,166 @@ function assert(cond, msg) {
       '52. Mistyped NODE_ENV="prod" fails closed (hides demo shops & disables default admin creds)'
     );
 
+
+    // ======================================================================
+    // V4.4: SQLite, road route, item notes, vouchers, loyalty, prizes, directory
+    // ======================================================================
+    const sqliteDb = require('better-sqlite3')(tempSqlitePath, { readonly: true });
+    const sqlShops = sqliteDb.prepare('SELECT COUNT(*) AS n FROM shops').get().n;
+    const sqlOrder = sqliteDb.prepare('SELECT status, phone FROM orders LIMIT 1').get();
+    sqliteDb.close();
+    assert(sqlShops > 20 && sqlOrder && sqlOrder.status && !fs.existsSync(tempDbPath), '53. Data persisted in SQLite tables with indexed control columns (no db.json written)');
+
+    const admH = { Authorization: 'Bearer ' + adm.data.token };
+    const v44Reg = await req('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ shopName: 'QA V44 Shop', phone: '0905777044', password: '123456', lat: 15.66, lng: 108.41, shippingMode: 'PAID', shippingFee: 15000 })
+    });
+    await req('/api/admin/shops/' + v44Reg.data.shop.id + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'approved' }) });
+    const v44H = { Authorization: 'Bearer ' + v44Reg.data.token };
+    const v44Shop = v44Reg.data.shop.id;
+    const v44Prod = await req('/api/shops/me/products', {
+      method: 'POST',
+      headers: v44H,
+      body: JSON.stringify({
+        name: 'Bia QA trúng thưởng', price: 100000, unit: 'thùng', stockQty: 100,
+        prizePolicy: { hasPrize: true, programName: 'Bật nắp trúng thưởng', prizeDescription: 'Đổi lon hoặc tiền mặt', validUntil: '2099-12-31' }
+      })
+    });
+    assert(v44Prod.status === 201 && v44Prod.data.product.prizePolicy && v44Prod.data.product.prizePolicy.hasPrize === true, '54. Product stores prize policy');
+    const pid = v44Prod.data.product.id;
+    const mkOrder = (extra = {}, phone = '0911000001', qty = 2) => req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: v44Shop, customerName: 'Khách V44', customerPhone: phone, customerLat: 15.661, customerLng: 108.411,
+        paymentMethod: 'CASH_COD', items: [{ productId: pid, quantity: qty, note: 'Ướp lạnh <script>alert(1)</script> giúp em' }], ...extra
+      })
+    });
+    const setStatus = (code, status) => req('/api/orders/' + code + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status }) });
+    const complete = async (code) => { await setStatus(code, 'CONFIRMED'); await setStatus(code, 'SHIPPING'); return setStatus(code, 'COMPLETED'); };
+
+    // Item note
+    const noteOrd = await mkOrder();
+    const noteItem = noteOrd.data.order.items[0];
+    assert(noteOrd.status === 201 && noteItem.customerNote.includes('Ướp lạnh') && !/[<>]/.test(noteItem.customerNote) && noteItem.customerNote.length <= 200, '55. Per-item customer note saved on order line, HTML brackets stripped, <=200 chars');
+
+    // Vouchers
+    const badV = await req('/api/shops/me/vouchers', { method: 'POST', headers: v44H, body: JSON.stringify({ code: 'x', type: 'PERCENT', value: 10, endAt: '2099-01-01' }) });
+    const pctV = await req('/api/shops/me/vouchers', { method: 'POST', headers: v44H, body: JSON.stringify({ code: 'TET2099', type: 'PERCENT', value: 10, maxDiscount: 15000, minOrder: 150000, totalLimit: 1, perCustomerLimit: 1, endAt: '2099-01-01', eventType: 'TET' }) });
+    const dupV = await req('/api/shops/me/vouchers', { method: 'POST', headers: v44H, body: JSON.stringify({ code: 'tet2099', type: 'FIXED_AMOUNT', value: 5000, endAt: '2099-01-01' }) });
+    assert(badV.status === 400 && pctV.status === 201 && pctV.data.voucher.eventType === 'TET' && dupV.status === 409, '56. Shop creates event voucher (TET); invalid code 400; duplicate code 409');
+    const otherShopV = await req('/api/shops/me/vouchers/' + pctV.data.voucher.id, { method: 'PUT', headers: { Authorization: 'Bearer ' + reg.data.token }, body: JSON.stringify({ status: 'PAUSED' }) });
+    assert(otherShopV.status === 404 || otherShopV.status === 403, '57. A shop cannot edit another shop\'s voucher');
+    const pubV = await req('/api/shops/' + v44Shop + '/vouchers');
+    assert(pubV.status === 200 && pubV.data.vouchers.some((v) => v.code === 'TET2099' && v.remaining === 1), '58. Running voucher listed publicly with remaining uses');
+
+    const minFail = await mkOrder({ voucherCode: 'TET2099' }, '0911000002', 1);
+    const wrongV = await mkOrder({ voucherCode: 'NOPE9999' }, '0911000002');
+    assert(minFail.status === 400 && minFail.data.code === 'VOUCHER_MIN_ORDER' && wrongV.status === 400 && wrongV.data.code === 'VOUCHER_NOT_FOUND', '59. Voucher below min order / unknown code rejected');
+    const quote = await mkOrder({ voucherCode: 'TET2099', quoteOnly: true, totalAmount: 1, voucherDiscount: 199999 }, '0911000002');
+    assert(quote.status === 200 && quote.data.quote.voucherDiscount === 15000 && quote.data.quote.totalAmount === 200000 - 15000 + 15000, '60. Server computes discount (10% capped 15.000đ), ignores client-sent amounts; quote does not create order');
+    const [raceA, raceB] = await Promise.all([mkOrder({ voucherCode: 'TET2099' }, '0911000002'), mkOrder({ voucherCode: 'TET2099' }, '0911000003')]);
+    const raceWins = [raceA, raceB].filter((r) => r.status === 201);
+    const raceLose = [raceA, raceB].filter((r) => r.status === 400 && r.data.code === 'VOUCHER_SOLD_OUT');
+    assert(raceWins.length === 1 && raceLose.length === 1 && raceWins[0].data.order.totalAmount === 200000, '61. Two orders racing for the last voucher slot: exactly one wins');
+    const winner = raceWins[0].data.order;
+    await setStatus(winner.orderCode, 'CANCELLED');
+    const afterCancel = await req('/api/shops/' + v44Shop + '/vouchers');
+    const reuse = await mkOrder({ voucherCode: 'TET2099' }, '0911000004');
+    const reuseAgain = await mkOrder({ voucherCode: 'TET2099' }, '0911000004');
+    assert(afterCancel.data.vouchers.find((v) => v.code === 'TET2099').remaining === 1 && reuse.status === 201 && reuseAgain.status === 400, '62. Cancelled order releases the voucher slot once; slot is then consumed again');
+
+    const expV = await req('/api/shops/me/vouchers', { method: 'POST', headers: v44H, body: JSON.stringify({ code: 'OLD2020', type: 'FIXED_AMOUNT', value: 5000, startAt: '2020-01-01', endAt: '2020-01-02' }) });
+    const futV = await req('/api/shops/me/vouchers', { method: 'POST', headers: v44H, body: JSON.stringify({ code: 'FUT2098', type: 'FIXED_AMOUNT', value: 5000, startAt: '2098-01-01', endAt: '2099-01-02' }) });
+    const expUse = await mkOrder({ voucherCode: 'OLD2020' }, '0911000005');
+    const futUse = await mkOrder({ voucherCode: 'FUT2098' }, '0911000005');
+    assert(expV.status === 201 && futV.status === 201 && expUse.data.code === 'VOUCHER_EXPIRED' && futUse.data.code === 'VOUCHER_NOT_STARTED', '63. Expired / not-yet-started voucher rejected using server time');
+    await req('/api/shops/me/vouchers', { method: 'POST', headers: v44H, body: JSON.stringify({ code: 'FREESHIP', type: 'FREE_SHIPPING', perCustomerLimit: 1, endAt: '2099-01-01' }) });
+    const fsOrd = await mkOrder({ voucherCode: 'FREESHIP' }, '0911000005');
+    const fsAgain = await mkOrder({ voucherCode: 'FREESHIP' }, '0911000005');
+    assert(fsOrd.status === 201 && fsOrd.data.order.shippingFee === 0 && fsOrd.data.order.totalAmount === 200000 && fsAgain.data.code === 'VOUCHER_CUSTOMER_LIMIT', '64. FREE_SHIPPING voucher zeroes ship fee; per-customer limit enforced');
+
+    // Loyalty points
+    const loyOff = await mkOrder({ redeemPoints: 10 }, '0911000010');
+    await req('/api/shops/me/loyalty', { method: 'PUT', headers: v44H, body: JSON.stringify({ enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRedeemPoints: 5, maxRedeemPercent: 20 }) });
+    const earnOrd = await mkOrder({}, '0911000010', 3);
+    const proof = { orderCode: earnOrd.data.order.orderCode, trackingToken: earnOrd.data.trackingToken };
+    const balBefore = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
+    await complete(earnOrd.data.order.orderCode);
+    await setStatus(earnOrd.data.order.orderCode, 'COMPLETED');
+    const balAfter = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
+    assert(loyOff.data.code === 'LOYALTY_DISABLED' && balBefore.data.balance === 0 && balAfter.data.balance === 30, '65. Points credited only when order COMPLETED, exactly once (300.000đ -> 30 điểm)');
+    const noProofBal = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010' }) });
+    const wrongProofBal = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: { orderCode: noteOrd.data.order.orderCode, trackingToken: noteOrd.data.trackingToken } }) });
+    const noProofRedeem = await mkOrder({ redeemPoints: 10 }, '0911000010');
+    assert(noProofBal.data.balance === null && wrongProofBal.data.balance === null && noProofRedeem.status === 403 && noProofRedeem.data.code === 'LOYALTY_PROOF_REQUIRED', '66. Knowing a phone number alone neither reveals nor spends its points (proof token required)');
+    const overRedeem = await mkOrder({ redeemPoints: 31, loyaltyProof: proof }, '0911000010');
+    const negRedeem = await mkOrder({ redeemPoints: -5, loyaltyProof: proof }, '0911000010');
+    const capRedeem = await mkOrder({ redeemPoints: 30, loyaltyProof: proof }, '0911000010', 1);
+    assert(overRedeem.data.code === 'LOYALTY_INSUFFICIENT_POINTS' && negRedeem.data.code === 'INVALID_REDEEM_POINTS' && capRedeem.data.code === 'LOYALTY_MAX_REDEEM', '67. Redeem above balance, negative points and above max-% cap rejected');
+    const redeemOrd = await mkOrder({ redeemPoints: 20, loyaltyProof: proof, idempotencyKey: 'v44-redeem-1' }, '0911000010');
+    const redeemReplay = await mkOrder({ redeemPoints: 20, loyaltyProof: proof, idempotencyKey: 'v44-redeem-1' }, '0911000010');
+    const balHeld = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
+    assert(redeemOrd.status === 201 && redeemOrd.data.order.pointsDiscount === 20000 && redeemOrd.data.order.totalAmount === 200000 - 20000 + 15000 && redeemReplay.data.idempotentReplay === true && balHeld.data.balance === 10, '68. Redeeming 20 điểm discounts 20.000đ and holds points once (idempotent replay does not double-spend)');
+    await setStatus(redeemOrd.data.order.orderCode, 'CANCELLED');
+    const balRefund = await req('/api/loyalty/balance', { method: 'POST', body: JSON.stringify({ shopId: v44Shop, customerPhone: '0911000010', loyaltyProof: proof }) });
+    assert(balRefund.data.balance === 30, '69. Cancelling the order refunds redeemed points exactly once');
+
+    // Prize claims
+    const prizeTok = { 'x-tracking-token': earnOrd.data.trackingToken };
+    const earlyClaim = await req('/api/orders/' + reuse.data.order.orderCode + '/prize-claims', { method: 'POST', headers: { 'x-tracking-token': reuse.data.trackingToken }, body: JSON.stringify({ productId: pid, prizeCode: 'ABC1' }) });
+    const noTokClaim = await req('/api/orders/' + earnOrd.data.order.orderCode + '/prize-claims', { method: 'POST', body: JSON.stringify({ productId: pid, prizeCode: 'ABC1' }) });
+    const claim1 = await req('/api/orders/' + earnOrd.data.order.orderCode + '/prize-claims', { method: 'POST', headers: prizeTok, body: JSON.stringify({ productId: pid, prizeCode: 'abc1' }) });
+    const claimDup = await req('/api/orders/' + earnOrd.data.order.orderCode + '/prize-claims', { method: 'POST', headers: prizeTok, body: JSON.stringify({ productId: pid, prizeCode: 'ABC1' }) });
+    assert(earlyClaim.data.code === 'ORDER_NOT_COMPLETED' && noTokClaim.status === 403 && claim1.status === 201 && claimDup.status === 409, '70. Prize claim needs completed order + tracking token; same prize code cannot be claimed twice');
+    const skipClaim = await req('/api/shops/me/prize-claims/' + claim1.data.claim.id, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'REDEEMED' }) });
+    const apprClaim = await req('/api/shops/me/prize-claims/' + claim1.data.claim.id, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'APPROVED' }) });
+    const doneClaim = await req('/api/shops/me/prize-claims/' + claim1.data.claim.id, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'REDEEMED' }) });
+    const reopenClaim = await req('/api/shops/me/prize-claims/' + claim1.data.claim.id, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'APPROVED' }) });
+    assert(skipClaim.status === 400 && apprClaim.status === 200 && doneClaim.data.claim.status === 'REDEEMED' && reopenClaim.status === 400, '71. Prize claim flow PENDING -> APPROVED -> REDEEMED is sequential and final');
+
+    // Road routing proxy
+    const routing = require('../server/routing');
+    let osrmCalls = 0;
+    let lastOsrmUrl = '';
+    routing.setRouteFetcher(async (url) => {
+      osrmCalls++;
+      lastOsrmUrl = url;
+      return { ok: true, json: async () => ({ code: 'Ok', routes: [{ distance: 5230, duration: 600, geometry: { coordinates: [[108.41, 15.66], [108.415, 15.662], [108.42, 15.67]] } }] }) };
+    });
+    const rt1 = await req('/api/route?fromLat=15.66&fromLng=108.41&toLat=15.67&toLng=108.42');
+    const rt2 = await req('/api/route?fromLat=15.66&fromLng=108.41&toLat=15.67&toLng=108.42');
+    assert(rt1.data.route.routeType === 'road' && rt1.data.route.distanceKm === 5.23 && rt1.data.route.coordinates.length === 3 && rt1.data.route.coordinates[0][0] === 15.66 && rt2.data.route.cached === true && osrmCalls === 1 && lastOsrmUrl.includes('/driving/108.41,15.66;108.42,15.67'), '72. /api/route returns road geometry (lat,lng), road distance, and caches repeat lookups');
+    routing.setRouteFetcher(async () => { throw new Error('OSRM down'); });
+    const rtFail = await req('/api/route?fromLat=15.65&fromLng=108.40&toLat=15.70&toLng=108.45');
+    const rtFar = await req('/api/route?fromLat=21.03&fromLng=105.85&toLat=15.67&toLng=108.42');
+    const rtInject = await req('/api/route?fromLat=15.66&fromLng=108.41&toLat=15.67&toLng=' + encodeURIComponent('108.42?url=http://169.254.169.254'));
+    assert(rtFail.status === 200 && rtFail.data.route.routeType === 'straight_fallback' && rtFar.status === 400 && rtFar.data.code === 'ROUTE_OUT_OF_AREA' && rtInject.status === 400, '73. OSRM failure falls back to flagged straight line; out-of-area and non-numeric coordinates rejected');
+    routing.setRouteFetcher(null);
+
+    // Reference directory import
+    const csv = 'Tên hộ kinh doanh;Địa chỉ;Ngành nghề;Mã số;lat;lng\nTạp hóa Cô Ba;Thôn 1, Thăng Điền;Bán lẻ tạp hóa, bia;4001234567;15.657;108.412\nTạp hóa Cô Ba;Thôn 1, Thăng Điền;Bán lẻ tạp hóa, bia;4001234567;15.657;108.412\nVLXD Chú Tư;Thôn 2;Vật liệu xây dựng;4007654321;;\nXa Lắc;Hà Nội;Tạp hóa;0100000001;21.03;105.85\n';
+    const guestImp = await req('/api/admin/directory/import', { method: 'POST', body: JSON.stringify({ csvText: csv }) });
+    const imp = await req('/api/admin/directory/import', { method: 'POST', headers: admH, body: JSON.stringify({ csvText: csv, sourceName: 'hkd.danang.gov.vn' }) });
+    const s = imp.data.summary || {};
+    assert(guestImp.status === 401 && imp.status === 201 && s.imported === 2 && s.duplicates === 1 && s.outOfArea === 1 && s.needsLocation === 1, '74. Admin-only directory import: dedupes, drops out-of-area rows, flags rows without coordinates');
+    const dirPub = await req('/api/directory?radiusKm=50');
+    const dirRaw = JSON.stringify(dirPub.data);
+    const dirEntry = dirPub.data.entries[0];
+    const orderDir = await req('/api/orders', { method: 'POST', body: JSON.stringify({ shopId: dirEntry.id, customerName: 'A', customerPhone: '0911000020', paymentMethod: 'CASH_COD', items: [{ productId: 'x', quantity: 1 }] }) });
+    const shopsAfterImp = await req('/api/shops?radiusKm=50');
+    assert(dirPub.data.entries.length === 1 && dirEntry.canOrderOnline === false && !dirRaw.includes('4001234567') && !dirRaw.includes('dedupeKey') && orderDir.status === 404 && !shopsAfterImp.data.shops.some((x) => x.id === dirEntry.id), '75. Unverified directory entries are view-only: no tax code leak, not orderable, never listed as member shops');
+    const delBatch = await req('/api/admin/directory/batches/' + s.batchId, { method: 'DELETE', headers: admH });
+    const dirAfter = await req('/api/directory?radiusKm=50');
+    assert(delBatch.status === 200 && delBatch.data.removed === 2 && dirAfter.data.entries.length === 0, '76. Admin removes a whole import batch in one action');
+
     console.log(`=== ALL ${passedCount}/${passedCount} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
     await new Promise((resolve) => srv.close(resolve));
     try {
-      if (fs.existsSync(tempDbPath)) fs.unlinkSync(tempDbPath);
+      for (const f of [tempDbPath, tempSqlitePath, tempSqlitePath + '-wal', tempSqlitePath + '-shm']) {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      }
     } catch (_) {}
   }
 })().catch((e) => {

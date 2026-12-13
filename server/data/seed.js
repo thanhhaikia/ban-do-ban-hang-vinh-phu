@@ -2256,11 +2256,10 @@ function buildInitialDatabase() {
 }
 
 if (require.main === module) {
-  const dbPath = path.join(__dirname, 'db.json');
-  const db = buildInitialDatabase();
-  fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
+  const { resetDbFromSeed, DB_PATH } = require('../store');
+  const db = resetDbFromSeed();
   console.log(
-    `[seed] Seeded ${db.shops.length} member shops, ${db.products.length} products, ${db.orders.length} demo orders -> ${dbPath}`
+    `[seed] Seeded ${db.shops.length} member shops, ${db.products.length} products, ${db.orders.length} demo orders -> ${DB_PATH}`
   );
   console.log(`[seed] Primary demo login: 0905111222 / ${DEMO_PASSWORD}`);
 }

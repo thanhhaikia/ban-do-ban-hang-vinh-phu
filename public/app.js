@@ -69,6 +69,8 @@
   // Application State
   // --------------------------------------------------------------------------
   const state = {
+    checkoutPromo: { voucherCode: '', usePoints: false, balance: null },
+    routeRequestId: 0,
     config: {
       center: { ...DEFAULT_CENTER },
       maxRadiusKm: 50,
@@ -1315,6 +1317,7 @@
       renderResultsSummary(data);
       renderResultsCards();
       renderMapShopMarkers({ fitMap: Boolean(opts.fitMap) });
+      loadDirectoryLayer();
     } catch (err) {
       document.getElementById('resultsSummaryText').textContent = 'Không tải được kết quả';
       document.getElementById('resultsList').innerHTML = `
@@ -1677,53 +1680,81 @@
   // --------------------------------------------------------------------------
   // Route Drawing (Shop -> Customer Delivery Location)
   // --------------------------------------------------------------------------
+  // Draws the delivery line. A dashed straight line is shown instantly as an estimate,
+  // then replaced by the real road geometry from /api/route (OSRM) when it arrives.
   function drawRouteOnMap(fromLat, fromLng, fromLabel, toLat, toLng, toLabel) {
     if (!state.map || !state.layers.routeGroup) return;
 
-    state.layers.routeGroup.clearLayers();
-
     const a = [Number(fromLat), Number(fromLng)];
     const b = [Number(toLat), Number(toLng)];
-    const distKm = haversineKm(a[0], a[1], b[0], b[1]);
-
-    // Outer bold line
-    L.polyline([a, b], {
-      color: '#1d4ed8',
-      weight: 6,
-      opacity: 0.85
-    }).addTo(state.layers.routeGroup);
-
-    // Inner animated-look white dashed line
-    L.polyline([a, b], {
-      color: '#ffffff',
-      weight: 2.5,
-      dashArray: '8, 8',
-      opacity: 0.95
-    }).addTo(state.layers.routeGroup);
-
-    // Midpoint distance badge
-    const midLat = (a[0] + b[0]) / 2;
-    const midLng = (a[1] + b[1]) / 2;
-    const midIcon = L.divIcon({
-      className: 'custom-map-marker',
-      html: `<div class="pin-callout" style="background:#1d4ed8;">🚚 ${formatKm(distKm)}</div>`,
-      iconSize: [90, 24],
-      iconAnchor: [45, 12]
-    });
-    L.marker([midLat, midLng], { icon: midIcon, interactive: false }).addTo(state.layers.routeGroup);
-
-    state.map.fitBounds(L.latLngBounds([a, b]), { padding: [70, 70], maxZoom: 15 });
+    if (![...a, ...b].every(Number.isFinite)) return;
+    const requestId = (state.routeRequestId = (state.routeRequestId || 0) + 1);
 
     const banner = document.getElementById('mapRouteBanner');
     const textEl = document.getElementById('routeBannerText');
     const gmapsEl = document.getElementById('routeGoogleMapsLink');
-
-    textEl.textContent = `${fromLabel} → ${toLabel} (${formatKm(distKm)})`;
     gmapsEl.href = buildGoogleDirectionsUrl(a[0], a[1], b[0], b[1]);
     banner.classList.remove('hidden');
+
+    const render = (route, loading) => {
+      state.layers.routeGroup.clearLayers();
+      const isRoad = route.routeType === 'road';
+      const coords = route.coordinates;
+      if (isRoad) {
+        L.polyline(coords, { color: '#ffffff', weight: 9, opacity: 0.9, lineJoin: 'round' }).addTo(state.layers.routeGroup);
+        L.polyline(coords, { color: '#1d4ed8', weight: 5, opacity: 0.95, lineJoin: 'round' }).addTo(state.layers.routeGroup);
+      } else {
+        L.polyline(coords, { color: '#64748b', weight: 4, opacity: 0.9, dashArray: '10, 10' }).addTo(state.layers.routeGroup);
+      }
+      const mid = coords[Math.floor(coords.length / 2)];
+      const midPoint = coords.length > 2 ? mid : [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const badgeText = isRoad
+        ? `🚚 ${formatKm(route.distanceKm)}${route.durationMin ? ` · ~${route.durationMin} phút` : ''}`
+        : `📏 ~${formatKm(route.distanceKm)}`;
+      const midIcon = L.divIcon({
+        className: 'custom-map-marker',
+        html: `<div class="pin-callout" style="background:${isRoad ? '#1d4ed8' : '#64748b'};">${badgeText}</div>`,
+        iconSize: [130, 24],
+        iconAnchor: [65, 12]
+      });
+      L.marker(midPoint, { icon: midIcon, interactive: false }).addTo(state.layers.routeGroup);
+      state.map.fitBounds(L.latLngBounds(coords), { padding: [70, 70], maxZoom: 16 });
+
+      const kind = isRoad
+        ? `đường bộ ${formatKm(route.distanceKm)}${route.durationMin ? `, khoảng ${route.durationMin} phút` : ''}`
+        : loading
+          ? 'đang tìm đường đi…'
+          : `ước tính đường thẳng ${formatKm(route.distanceKm)} — chưa lấy được đường đi thực tế`;
+      textEl.textContent = `${fromLabel} → ${toLabel} (${kind})`;
+      banner.classList.toggle('route-estimate', !isRoad);
+    };
+
+    const straight = {
+      routeType: 'straight_fallback',
+      distanceKm: haversineKm(a[0], a[1], b[0], b[1]),
+      coordinates: [a, b]
+    };
+    render(straight, true);
+
+    apiRequest(`/api/route?fromLat=${a[0]}&fromLng=${a[1]}&toLat=${b[0]}&toLng=${b[1]}`)
+      .then((data) => {
+        if (requestId !== state.routeRequestId) return;
+        const route = data && data.route;
+        if (route && Array.isArray(route.coordinates) && route.coordinates.length >= 2) {
+          // Start/end exactly at the pins even when the road snaps a few metres away
+          if (route.routeType === 'road') route.coordinates = [a, ...route.coordinates, b];
+          render(route, false);
+        } else {
+          render(straight, false);
+        }
+      })
+      .catch(() => {
+        if (requestId === state.routeRequestId) render(straight, false);
+      });
   }
 
   function clearRouteOnMap() {
+    state.routeRequestId = (state.routeRequestId || 0) + 1;
     if (state.layers.routeGroup) state.layers.routeGroup.clearLayers();
     document.getElementById('mapRouteBanner').classList.add('hidden');
   }
@@ -1974,6 +2005,8 @@
         basePrice: Number(product.price) || 0,
         wholesalePrice: product.wholesalePrice ? Number(product.wholesalePrice) : null,
         wholesaleMinQty: product.wholesaleMinQty ? Number(product.wholesaleMinQty) : null,
+        prizePolicy: product.prizePolicy || null,
+        note: '',
         unitOptions:
           Array.isArray(product.unitOptions) && product.unitOptions.length
             ? product.unitOptions
@@ -2065,6 +2098,7 @@
     updateCustomerLocationUI();
     renderCheckoutCart();
     openModal('checkoutModalBackdrop');
+    refreshCheckoutPromoData();
   }
 
   function renderCheckoutCart() {
@@ -2084,7 +2118,9 @@
     const distKm = haversineKm(state.customerLoc.lat, state.customerLoc.lng, shop.lat, shop.lng);
     const subtotal = computeCartSubtotal();
     const ship = computeShippingClient(shop, distKm, subtotal);
-    const totalAmount = subtotal + ship.shippingFee;
+    const promoCalc = computeCheckoutPromo(shop, subtotal, ship.shippingFee);
+    const totalAmount = promoCalc.totalAmount;
+    renderCheckoutPromoBox(shop, subtotal, promoCalc);
 
     document.getElementById('checkoutShopBanner').innerHTML = `
       <div><strong>🏪 Đặt mua tại:</strong> ${esc(shop.shopName)} · 📞 ${esc(shop.phone || '')}</div>
@@ -2108,7 +2144,10 @@
               <div class="cart-item-sub">
                 ${formatVnd(unitPrice)} / ${esc(item.selectedUnit)}
                 ${isWholesale ? '<span class="stock-tag in-stock">Đã áp dụng giá sỉ</span>' : ''}
+                ${item.prizePolicy && item.prizePolicy.hasPrize ? `<span class="stock-tag prize-tag" title="${esc(item.prizePolicy.prizeDescription || '')}">🎁 ${esc(item.prizePolicy.programName)}</span>` : ''}
               </div>
+              <input type="text" class="cart-item-note" maxlength="200" data-cart-note="${index}" value="${esc(item.note || '')}"
+                placeholder="Ghi chú cho món này (VD: ướp lạnh, ít đá, chọn trái to...)" aria-label="Ghi chú cho ${esc(item.name)}" />
             </div>
             <div class="qty-stepper">
               <button type="button" data-cart-idx="${index}" data-cart-delta="-1">−</button>
@@ -2126,7 +2165,11 @@
 
     document.getElementById('checkoutSubtotal').textContent = formatVnd(subtotal);
     document.getElementById('checkoutDistance').textContent = formatKm(ship.distanceKm);
-    document.getElementById('checkoutShipFee').textContent = ship.isFreeShip ? '0đ (Miễn phí)' : formatVnd(ship.shippingFee);
+    document.getElementById('checkoutShipFee').textContent = ship.isFreeShip
+      ? '0đ (Miễn phí)'
+      : promoCalc.shippingDiscount > 0
+        ? '0đ (Voucher miễn phí ship)'
+        : formatVnd(ship.shippingFee);
     document.getElementById('checkoutTotalAmount').textContent = formatVnd(totalAmount);
 
     const ruleNoteEl = document.getElementById('checkoutShipRuleNote');
@@ -2153,6 +2196,155 @@
       selectedMethod === 'VIETQR_NOW'
         ? `Đặt hàng & Tạo mã VietQR (${formatVnd(totalAmount)})`
         : `Xác nhận Đặt giao hàng (${formatVnd(totalAmount)})`;
+  }
+
+  // --------------------------------------------------------------------------
+  // Checkout promotions: voucher + loyalty points (display only; server recomputes)
+  // --------------------------------------------------------------------------
+  function findLoyaltyProof(shopId, phone) {
+    const norm = String(phone || '').replace(/[\s.\-()]/g, '').replace(/^\+84/, '0');
+    const hit = (state.recentOrders || []).find(
+      (o) => o.shopId === shopId && o.trackingToken && (!norm || !o.customerPhone || o.customerPhone === norm)
+    );
+    return hit ? { orderCode: hit.orderCode, trackingToken: hit.trackingToken } : null;
+  }
+
+  function voucherBlockReason(v, subtotal) {
+    if (v.state !== 'RUNNING') return `Bắt đầu ${new Date(v.startAt).toLocaleDateString('vi-VN')}`;
+    if (subtotal < v.minOrder) return `Mua thêm ${formatVnd(v.minOrder - subtotal)}`;
+    return '';
+  }
+
+  function computeCheckoutPromo(shop, subtotal, baseShipFee) {
+    const promo = state.checkoutPromo;
+    const vouchers = Array.isArray(shop.vouchers) ? shop.vouchers : [];
+    let voucher = vouchers.find((v) => v.code === promo.voucherCode) || null;
+    if (voucher && voucherBlockReason(voucher, subtotal)) voucher = null;
+    let voucherDiscount = 0;
+    let shippingDiscount = 0;
+    if (voucher) {
+      if (voucher.type === 'PERCENT') {
+        voucherDiscount = Math.floor((subtotal * voucher.value) / 100);
+        if (voucher.maxDiscount > 0) voucherDiscount = Math.min(voucherDiscount, voucher.maxDiscount);
+      } else if (voucher.type === 'FIXED_AMOUNT') voucherDiscount = voucher.value;
+      else shippingDiscount = baseShipFee;
+      voucherDiscount = Math.min(voucherDiscount, subtotal);
+    }
+    const loyalty = shop.loyalty && shop.loyalty.enabled ? shop.loyalty : null;
+    const afterVoucher = subtotal - voucherDiscount;
+    let maxPoints = 0;
+    let points = 0;
+    if (loyalty && Number.isFinite(promo.balance)) {
+      maxPoints = Math.min(
+        promo.balance,
+        Math.floor(Math.floor((afterVoucher * loyalty.maxRedeemPercent) / 100) / loyalty.pointValueVnd)
+      );
+      if (maxPoints < loyalty.minRedeemPoints) maxPoints = 0;
+      points = promo.usePoints ? maxPoints : 0;
+    }
+    const pointsDiscount = loyalty ? points * loyalty.pointValueVnd : 0;
+    const payableGoods = Math.max(0, afterVoucher - pointsDiscount);
+    return {
+      voucher,
+      voucherDiscount,
+      shippingDiscount,
+      loyalty,
+      maxPoints,
+      points,
+      pointsDiscount,
+      pointsToEarn: loyalty ? Math.floor(payableGoods / loyalty.earnPerVnd) : 0,
+      totalAmount: payableGoods + Math.max(0, baseShipFee - shippingDiscount)
+    };
+  }
+
+  function renderCheckoutPromoBox(shop, subtotal, calc) {
+    const box = document.getElementById('checkoutPromoBox');
+    if (!box) return;
+    const vouchers = Array.isArray(shop.vouchers) ? shop.vouchers : [];
+    const promo = state.checkoutPromo;
+    const parts = [];
+
+    if (vouchers.length) {
+      parts.push(`<div class="promo-title">🎟️ Voucher của shop <span class="text-muted">(chọn 1 mã)</span></div>
+        <div class="voucher-list">${vouchers
+          .map((v) => {
+            const reason = voucherBlockReason(v, subtotal);
+            const selected = calc.voucher && calc.voucher.code === v.code;
+            return `<button type="button" class="voucher-chip${selected ? ' selected' : ''}${reason ? ' disabled' : ''}" data-voucher-code="${esc(v.code)}" ${reason ? 'disabled' : ''}>
+              <span class="voucher-chip-main">${esc(v.eventIcon || '🏷️')} ${esc(v.summary)}</span>
+              <span class="voucher-chip-sub">${esc(v.code)}${v.minOrder ? ` · đơn từ ${formatVnd(v.minOrder)}` : ''} · HSD ${new Date(v.endAt).toLocaleDateString('vi-VN')}${v.remaining !== null ? ` · còn ${v.remaining} lượt` : ''}</span>
+              <span class="voucher-chip-state">${reason ? esc(reason) : selected ? '✓ Đang áp dụng' : 'Bấm để áp dụng'}</span>
+            </button>`;
+          })
+          .join('')}</div>`);
+    }
+
+    if (calc.loyalty) {
+      const L = calc.loyalty;
+      let line;
+      if (!Number.isFinite(promo.balance)) {
+        line = `Mua ${formatVnd(L.earnPerVnd)} được 1 điểm · 1 điểm = ${formatVnd(L.pointValueVnd)}. Điểm được cộng sau khi đơn hoàn tất và dùng được từ đơn sau trên thiết bị này.`;
+      } else if (calc.maxPoints > 0) {
+        line = `<label class="points-toggle"><input type="checkbox" id="chkUsePoints" ${promo.usePoints ? 'checked' : ''}/> Dùng <strong>${calc.maxPoints} điểm</strong> giảm <strong>${formatVnd(calc.maxPoints * L.pointValueVnd)}</strong> <span class="text-muted">(bạn có ${promo.balance} điểm)</span></label>`;
+      } else {
+        line = `Bạn có <strong>${promo.balance} điểm</strong> tại shop này (cần tối thiểu ${L.minRedeemPoints} điểm, dùng tối đa ${L.maxRedeemPercent}% tiền hàng).`;
+      }
+      parts.push(`<div class="promo-title">⭐ Tích điểm thành viên</div><div class="points-line">${line}</div>
+        ${calc.pointsToEarn > 0 ? `<div class="points-earn">Đơn này được cộng <strong>+${calc.pointsToEarn} điểm</strong> khi hoàn tất.</div>` : ''}`);
+    }
+
+    box.innerHTML = parts.join('');
+    box.classList.toggle('hidden', !parts.length);
+
+    const setRow = (rowId, valId, amount) => {
+      document.getElementById(rowId).classList.toggle('hidden', !(amount > 0));
+      document.getElementById(valId).textContent = `−${formatVnd(amount)}`;
+    };
+    setRow('checkoutVoucherRow', 'checkoutVoucherDiscount', calc.voucherDiscount);
+    setRow('checkoutPointsRow', 'checkoutPointsDiscount', calc.pointsDiscount);
+  }
+
+  async function refreshCheckoutPromoData() {
+    const shopId = state.cart.shopId;
+    if (!shopId) return;
+    state.checkoutPromo.balance = null;
+    try {
+      const data = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}/vouchers`);
+      if (state.cart.shopId !== shopId || !state.cart.shopSnapshot) return;
+      state.cart.shopSnapshot.vouchers = data.vouchers || [];
+      state.cart.shopSnapshot.loyalty = data.loyalty || { enabled: false };
+      const phone = document.getElementById('custPhone').value.trim();
+      const proof = findLoyaltyProof(shopId, phone);
+      if (data.loyalty && data.loyalty.enabled && proof && phone) {
+        const bal = await apiRequest('/api/loyalty/balance', {
+          method: 'POST',
+          body: { shopId, customerPhone: phone, loyaltyProof: proof }
+        });
+        if (bal.verified) state.checkoutPromo.balance = bal.balance;
+      }
+    } catch (_) {
+      /* promotions are optional: checkout still works without them */
+    }
+    if (state.cart.shopId === shopId) renderCheckoutCart();
+  }
+
+  function promoSummaryHtml(order) {
+    const rows = [];
+    if (order.voucher && (order.voucherDiscount > 0 || order.shippingDiscount > 0)) {
+      rows.push(`🎟️ Voucher <strong>${esc(order.voucher.code)}</strong> (${esc(order.voucher.summary || '')}): −${formatVnd((order.voucherDiscount || 0) + (order.shippingDiscount || 0))}`);
+    }
+    if (order.pointsRedeemed > 0) rows.push(`⭐ Dùng ${order.pointsRedeemed} điểm: −${formatVnd(order.pointsDiscount)}`);
+    if (order.pointsEarned > 0) rows.push(`⭐ Đã cộng <strong>+${order.pointsEarned} điểm</strong> thành viên`);
+    else if (order.pointsToEarn > 0 && order.status !== 'CANCELLED') rows.push(`⭐ Sẽ cộng +${order.pointsToEarn} điểm khi đơn hoàn tất`);
+    return rows.length ? `<div class="order-promo-summary">${rows.map((r) => `<div>${r}</div>`).join('')}</div>` : '';
+  }
+
+  function itemExtrasHtml(it) {
+    return `${it.customerNote ? `<div class="order-item-note">📝 Ghi chú: ${esc(it.customerNote)}</div>` : ''}${
+      it.prizePolicy && it.prizePolicy.hasPrize
+        ? `<div class="order-item-prize">🎁 ${esc(it.prizePolicy.programName)}${it.prizePolicy.prizeDescription ? `: ${esc(it.prizePolicy.prizeDescription)}` : ''}</div>`
+        : ''
+    }`;
   }
 
   function getSelectedPaymentMethod() {
@@ -2197,9 +2389,25 @@
         items: state.cart.items.map((it) => ({
           productId: it.productId,
           quantity: it.quantity,
-          selectedUnit: it.selectedUnit
+          selectedUnit: it.selectedUnit,
+          note: String(it.note || '').trim().slice(0, 200)
         }))
       };
+      const shopSnap = state.cart.shopSnapshot || {};
+      const promoCalc = computeCheckoutPromo(
+        shopSnap,
+        computeCartSubtotal(),
+        computeShippingClient(
+          shopSnap,
+          haversineKm(state.customerLoc.lat, state.customerLoc.lng, shopSnap.lat, shopSnap.lng),
+          computeCartSubtotal()
+        ).shippingFee
+      );
+      if (promoCalc.voucher) payload.voucherCode = promoCalc.voucher.code;
+      if (promoCalc.points > 0) {
+        payload.redeemPoints = promoCalc.points;
+        payload.loyaltyProof = findLoyaltyProof(state.cart.shopId, customerPhone);
+      }
 
       const res = await apiRequest('/api/orders', {
         method: 'POST',
@@ -2222,6 +2430,7 @@
 
       // Clear cart
       state.cart = { shopId: null, shopSnapshot: null, items: [] };
+      state.checkoutPromo = { voucherCode: '', usePoints: false, balance: null };
       persistAndRefreshCartBadges();
 
       // Draw delivery route on map & refresh inventory counts
@@ -2361,9 +2570,12 @@
             ${(order.items || [])
               .map(
                 (it) => `
-                  <div style="display:flex;justify-content:space-between;font-size:13px;padding:4px 0;border-bottom:1px dashed #e2e8f0;">
-                    <span>${esc(it.name)} × ${it.quantity} ${esc(it.unit)}</span>
-                    <strong>${formatVnd(it.lineTotal)}</strong>
+                  <div style="font-size:13px;padding:4px 0;border-bottom:1px dashed #e2e8f0;">
+                    <div style="display:flex;justify-content:space-between;">
+                      <span>${esc(it.name)} × ${it.quantity} ${esc(it.unit)}</span>
+                      <strong>${formatVnd(it.lineTotal)}</strong>
+                    </div>
+                    ${itemExtrasHtml(it)}
                   </div>
                 `
               )
@@ -2372,6 +2584,7 @@
               <span>Phí giao hàng (${formatKm(order.distanceKm)}):</span>
               <strong>${formatVnd(order.shippingFee)}</strong>
             </div>
+            ${promoSummaryHtml(order)}
             <div style="display:flex;justify-content:space-between;font-size:16px;color:#ea580c;padding-top:4px;">
               <strong>Tổng thanh toán:</strong>
               <strong>${formatVnd(order.totalAmount)}</strong>
@@ -2473,6 +2686,8 @@
       orderCode: order.orderCode,
       trackingToken: order.trackingToken || (prev && prev.trackingToken) || '',
       shopName: order.shop?.shopName || '',
+      shopId: order.shopId || (prev && prev.shopId) || '',
+      customerPhone: order.customerPhone || (prev && prev.customerPhone) || '',
       totalAmount: order.totalAmount,
       paymentMethod: order.paymentMethod,
       status: order.status,
@@ -2639,13 +2854,18 @@
           ${(order.items || [])
             .map(
               (it) => `
-                <div style="display:flex;justify-content:space-between;font-size:12.5px;padding:3px 0;">
-                  <span>• ${esc(it.name)} × ${it.quantity} ${esc(it.unit)}</span>
-                  <strong>${formatVnd(it.lineTotal)}</strong>
+                <div style="font-size:12.5px;padding:3px 0;">
+                  <div style="display:flex;justify-content:space-between;">
+                    <span>• ${esc(it.name)} × ${it.quantity} ${esc(it.unit)}</span>
+                    <strong>${formatVnd(it.lineTotal)}</strong>
+                  </div>
+                  ${itemExtrasHtml(it)}
                 </div>
               `
             )
             .join('')}
+          ${promoSummaryHtml(order)}
+          <div id="trackPrizeClaimBox"></div>
         </div>
 
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:${showQrSection ? '14px' : '0'};">
@@ -2674,6 +2894,7 @@
     document.getElementById('btnTrackRefresh').addEventListener('click', () => {
       lookupOrderByCode(order.orderCode);
     });
+    renderTrackPrizeClaims(order);
   }
 
   // --------------------------------------------------------------------------
@@ -2724,9 +2945,13 @@
     document.getElementById('dashTabProducts').classList.toggle('hidden', tabName !== 'products');
     document.getElementById('dashTabOrders').classList.toggle('hidden', tabName !== 'orders');
     document.getElementById('dashTabProfile').classList.toggle('hidden', tabName !== 'profile');
+    document.getElementById('dashTabPromo').classList.toggle('hidden', tabName !== 'promo');
 
     if (tabName === 'orders') {
       loadMerchantOrders();
+    }
+    if (tabName === 'promo') {
+      loadMerchantPromo();
     }
   }
 
@@ -3058,6 +3283,13 @@
       document.getElementById('prodInStock').checked = true;
     }
     document.getElementById('prodName').focus();
+    const pp = product && product.prizePolicy && product.prizePolicy.hasPrize ? product.prizePolicy : null;
+    document.getElementById('prodHasPrize').checked = Boolean(pp);
+    document.getElementById('prodPrizeFields').classList.toggle('hidden', !pp);
+    document.getElementById('prodPrizeProgram').value = pp ? pp.programName || '' : '';
+    document.getElementById('prodPrizeDesc').value = pp ? pp.prizeDescription || '' : '';
+    document.getElementById('prodPrizeCondition').value = pp ? pp.conditionNote || '' : '';
+    document.getElementById('prodPrizeValidUntil').value = pp && pp.validUntil ? toVnDateInput(pp.validUntil).slice(0, 10) : '';
   }
 
   async function handleSaveProduct(ev) {
@@ -3089,6 +3321,15 @@
       returnPolicyType: document.getElementById('prodReturnPolicyType')?.value || 'NONE',
       returnDays: Number(document.getElementById('prodReturnDays')?.value) || 0,
       returnPolicyText: document.getElementById('prodReturnPolicyText')?.value.trim() || '',
+      prizePolicy: document.getElementById('prodHasPrize').checked
+        ? {
+            hasPrize: true,
+            programName: document.getElementById('prodPrizeProgram').value.trim(),
+            prizeDescription: document.getElementById('prodPrizeDesc').value.trim(),
+            conditionNote: document.getElementById('prodPrizeCondition').value.trim(),
+            validUntil: document.getElementById('prodPrizeValidUntil').value
+          }
+        : { hasPrize: false },
       inStock: document.getElementById('prodInStock').checked
     };
 
@@ -3224,7 +3465,7 @@
               <div><strong>👤 Khách hàng:</strong> ${esc(order.customerName)} · <a href="tel:${esc(order.customerPhone)}"><strong>${esc(order.customerPhone)}</strong></a></div>
               <div><strong>💳 Thanh toán:</strong> ${esc(PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod)}</div>
               <div><strong>📍 Địa chỉ nhận:</strong> ${esc(order.customerAddress)} (Cách shop <strong>${formatKm(order.distanceKm)}</strong>)</div>
-              <div><strong>💵 Tổng thu:</strong> <strong style="color:#c2410c;font-size:15px;">${formatVnd(order.totalAmount)}</strong> (Hàng: ${formatVnd(order.subtotal)} + Ship: ${formatVnd(order.shippingFee)})</div>
+              <div><strong>💵 Tổng thu:</strong> <strong style="color:#c2410c;font-size:15px;">${formatVnd(order.totalAmount)}</strong> (Hàng: ${formatVnd(order.subtotal)} + Ship: ${formatVnd(order.shippingFee)}${order.voucherDiscount || order.pointsDiscount ? ` − Giảm: ${formatVnd((order.voucherDiscount || 0) + (order.pointsDiscount || 0))}` : ''})</div>
             </div>
 
             ${order.note ? `<div class="text-muted mb-3">📝 Ghi chú khách: <em>${esc(order.note)}</em></div>` : ''}
@@ -3233,12 +3474,16 @@
               ${(order.items || [])
                 .map(
                   (it) =>
-                    `<div style="display:flex;justify-content:space-between;padding:2px 0;">
-                      <span>• ${esc(it.name)} × <strong>${it.quantity} ${esc(it.unit)}</strong></span>
-                      <strong>${formatVnd(it.lineTotal)}</strong>
+                    `<div style="padding:2px 0;">
+                      <div style="display:flex;justify-content:space-between;">
+                        <span>• ${esc(it.name)} × <strong>${it.quantity} ${esc(it.unit)}</strong></span>
+                        <strong>${formatVnd(it.lineTotal)}</strong>
+                      </div>
+                      ${itemExtrasHtml(it)}
                     </div>`
                 )
                 .join('')}
+              ${promoSummaryHtml(order)}
             </div>
 
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -3431,7 +3676,301 @@
   // --------------------------------------------------------------------------
   // Event Listeners Binding
   // --------------------------------------------------------------------------
+  // --------------------------------------------------------------------------
+  // Merchant: vouchers, event campaigns, loyalty and prize claims
+  // --------------------------------------------------------------------------
+  function toVnDateInput(iso) {
+    // ISO instant -> "YYYY-MM-DDTHH:mm" in Vietnam time for <input type="datetime-local">
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Date(d.getTime() + 7 * 3600 * 1000).toISOString().slice(0, 16);
+  }
+
+  const VOUCHER_STATE_LABELS = { RUNNING: 'Đang chạy', UPCOMING: 'Sắp diễn ra', EXPIRED: 'Hết hạn', PAUSED: 'Tạm ngưng' };
+  const PRIZE_STATUS_LABELS = { PENDING: 'Chờ shop xem', APPROVED: 'Đã chấp nhận', REJECTED: 'Từ chối', REDEEMED: 'Đã trao thưởng' };
+
+  async function loadMerchantPromo() {
+    try {
+      const [vch, loy, prz] = await Promise.all([
+        apiRequest('/api/shops/me/vouchers', { auth: true }),
+        apiRequest('/api/shops/me/loyalty', { auth: true }),
+        apiRequest('/api/shops/me/prize-claims', { auth: true })
+      ]);
+      renderEventTemplateChips(vch.eventTemplates || []);
+      renderMerchantVouchers(vch.vouchers || []);
+      renderMerchantLoyalty(loy);
+      renderMerchantPrizeClaims(prz.claims || []);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function renderEventTemplateChips(templates) {
+    state.eventTemplates = templates;
+    document.getElementById('eventTemplateChips').innerHTML = templates
+      .map(
+        (t) => `<button type="button" class="chip" data-event-template="${esc(t.id)}">${esc(t.icon)} ${esc(t.name)}${
+          t.eventDay ? ` <span class="text-muted">(${new Date(`${t.eventDay}T00:00:00+07:00`).toLocaleDateString('vi-VN')})</span>` : ''
+        }</button>`
+      )
+      .join('');
+  }
+
+  function applyEventTemplate(id) {
+    const t = (state.eventTemplates || []).find((x) => x.id === id);
+    if (!t) return;
+    document.getElementById('vchEventType').value = t.id;
+    document.querySelectorAll('[data-event-template]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-event-template') === id));
+    if (t.suggestedStartAt) document.getElementById('vchStartAt').value = toVnDateInput(t.suggestedStartAt);
+    if (t.suggestedEndAt) document.getElementById('vchEndAt').value = toVnDateInput(t.suggestedEndAt);
+    if (t.codePrefix && t.id !== 'NONE') {
+      const year = (t.eventDay || toVnDateInput(new Date().toISOString())).slice(0, 4);
+      document.getElementById('vchCode').value = `${t.codePrefix}${t.eventDay ? year : ''}`.slice(0, 20);
+      document.getElementById('vchTitle').value = `Ưu đãi ${t.name}`;
+    }
+  }
+
+  function renderMerchantVouchers(list) {
+    const el = document.getElementById('dashVoucherList');
+    if (!list.length) {
+      el.innerHTML = '<p class="text-muted">Chưa có voucher nào.</p>';
+      return;
+    }
+    el.innerHTML = list
+      .map(
+        (v) => `<div class="dash-voucher-row state-${esc(v.state)}">
+          <div>
+            <div><strong>${esc(v.eventIcon)} ${esc(v.code)}</strong> · ${esc(v.summary)} <span class="voucher-state">${esc(VOUCHER_STATE_LABELS[v.state] || v.state)}</span></div>
+            <div class="text-muted">${esc(v.title)} · ${v.minOrder ? `Đơn từ ${formatVnd(v.minOrder)} · ` : ''}${new Date(v.startAt).toLocaleString('vi-VN')} → ${new Date(v.endAt).toLocaleString('vi-VN')}</div>
+            <div class="text-muted">Đã dùng ${v.usedCount}${v.totalLimit ? `/${v.totalLimit}` : ''} lượt · ${v.perCustomerLimit} lượt/khách</div>
+          </div>
+          <div class="dash-voucher-actions">
+            <button type="button" class="btn btn-xs btn-outline" data-voucher-toggle="${esc(v.id)}" data-voucher-status="${v.status === 'PAUSED' ? 'ACTIVE' : 'PAUSED'}">${v.status === 'PAUSED' ? '▶️ Chạy lại' : '⏸️ Tạm ngưng'}</button>
+            ${v.usedCount ? '' : `<button type="button" class="btn btn-xs btn-ghost text-danger" data-voucher-delete="${esc(v.id)}">Xóa</button>`}
+          </div>
+        </div>`
+      )
+      .join('');
+  }
+
+  function renderMerchantLoyalty(data) {
+    const L = data.loyalty || {};
+    document.getElementById('loyEnabled').checked = Boolean(L.enabled);
+    document.getElementById('loyEarnPerVnd').value = L.earnPerVnd || 10000;
+    document.getElementById('loyPointValue').value = L.pointValueVnd || 100;
+    document.getElementById('loyMinRedeem').value = L.minRedeemPoints || 10;
+    document.getElementById('loyMaxPercent').value = L.maxRedeemPercent || 30;
+    const t = data.totals || {};
+    const members = data.members || [];
+    document.getElementById('dashLoyaltyStats').innerHTML = `
+      <div class="loyalty-stats">Đã cộng <strong>${t.earned || 0}</strong> điểm · Khách đã dùng <strong>${t.redeemed || 0}</strong> điểm · Hoàn lại <strong>${t.refunded || 0}</strong> điểm</div>
+      ${members.length ? `<div class="loyalty-members">${members.slice(0, 20).map((m) => `<span class="chip">${esc(m.phoneMasked)}: ${m.balance} điểm</span>`).join('')}</div>` : ''}`;
+  }
+
+  function renderMerchantPrizeClaims(claims) {
+    const el = document.getElementById('dashPrizeClaims');
+    if (!claims.length) {
+      el.innerHTML = '<p class="text-muted">Chưa có yêu cầu đổi thưởng nào. Bật "Mặt hàng có chương trình trúng thưởng" trong form mặt hàng để khách gửi yêu cầu sau khi nhận hàng.</p>';
+      return;
+    }
+    const next = { PENDING: [['APPROVED', '✅ Chấp nhận'], ['REJECTED', '❌ Từ chối']], APPROVED: [['REDEEMED', '🎁 Đã trao thưởng'], ['REJECTED', '❌ Từ chối']] };
+    el.innerHTML = claims
+      .map(
+        (c) => `<div class="dash-voucher-row">
+          <div>
+            <div><strong>#${esc(c.orderCode)}</strong> · ${esc(c.productName)} · <span class="voucher-state">${esc(PRIZE_STATUS_LABELS[c.status] || c.status)}</span></div>
+            <div class="text-muted">${esc(c.programName)} · Khách ${esc(c.customerName)}${c.prizeCode ? ` · Mã: <strong>${esc(c.prizeCode)}</strong>` : ''}</div>
+            ${c.prizeNote ? `<div class="text-muted">📝 ${esc(c.prizeNote)}</div>` : ''}
+          </div>
+          <div class="dash-voucher-actions">${(next[c.status] || [])
+            .map(([st, label]) => `<button type="button" class="btn btn-xs btn-outline" data-prize-claim="${esc(c.id)}" data-prize-status="${st}">${label}</button>`)
+            .join('')}</div>
+        </div>`
+      )
+      .join('');
+  }
+
+  async function submitVoucherForm(ev) {
+    ev.preventDefault();
+    const errBox = document.getElementById('voucherFormError');
+    errBox.classList.add('hidden');
+    const startVal = document.getElementById('vchStartAt').value;
+    const body = {
+      code: document.getElementById('vchCode').value.trim().toUpperCase(),
+      type: document.getElementById('vchType').value,
+      value: Number(document.getElementById('vchValue').value) || 0,
+      maxDiscount: Number(document.getElementById('vchMaxDiscount').value) || 0,
+      minOrder: Number(document.getElementById('vchMinOrder').value) || 0,
+      title: document.getElementById('vchTitle').value.trim(),
+      startAt: startVal || undefined,
+      endAt: document.getElementById('vchEndAt').value,
+      totalLimit: Number(document.getElementById('vchTotalLimit').value) || 0,
+      perCustomerLimit: Number(document.getElementById('vchPerCustomer').value) || 1,
+      eventType: document.getElementById('vchEventType').value || 'NONE'
+    };
+    try {
+      await apiRequest('/api/shops/me/vouchers', { method: 'POST', auth: true, body });
+      document.getElementById('voucherForm').reset();
+      document.getElementById('vchEventType').value = 'NONE';
+      showToast(`Đã tạo voucher ${body.code}`);
+      loadMerchantPromo();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Customer: prize claim on a completed order (needs the order's tracking token)
+  // --------------------------------------------------------------------------
+  async function renderTrackPrizeClaims(order) {
+    const box = document.getElementById('trackPrizeClaimBox');
+    if (!box) return;
+    const prizeItems = (order.items || []).filter((it) => it.prizePolicy && it.prizePolicy.hasPrize);
+    if (!prizeItems.length) return;
+    const recent = (state.recentOrders || []).find((o) => o.orderCode === order.orderCode);
+    const token = recent && recent.trackingToken;
+    if (order.status !== 'COMPLETED' || !token) {
+      box.innerHTML = `<div class="prize-claim-box text-muted">🎁 Đơn có mặt hàng trúng thưởng. Bạn gửi yêu cầu đổi thưởng sau khi đơn hoàn tất, trên thiết bị đã đặt đơn.</div>`;
+      return;
+    }
+    let claims = [];
+    try {
+      const res = await apiRequest(`/api/orders/${encodeURIComponent(order.orderCode)}/prize-claims`, { headers: { 'x-tracking-token': token } });
+      claims = res.claims || [];
+    } catch (_) {
+      /* ignore */
+    }
+    box.innerHTML = `<div class="prize-claim-box">
+      <strong>🎁 Đổi thưởng</strong>
+      ${claims.map((c) => `<div class="text-muted">${esc(c.productName)}${c.prizeCode ? ` · ${esc(c.prizeCode)}` : ''}: <strong>${esc(PRIZE_STATUS_LABELS[c.status] || c.status)}</strong>${c.shopNote ? ` · ${esc(c.shopNote)}` : ''}</div>`).join('')}
+      <form id="prizeClaimForm" class="prize-claim-form">
+        <select id="prizeClaimProduct">${prizeItems.map((it) => `<option value="${esc(it.productId)}">${esc(it.name)} — ${esc(it.prizePolicy.programName)}</option>`).join('')}</select>
+        <input type="text" id="prizeClaimCode" maxlength="60" placeholder="Mã trúng thưởng (in trên nắp / thẻ)" />
+        <input type="text" id="prizeClaimNote" maxlength="300" placeholder="Mô tả giải (VD: nắp trúng 1 lon)" />
+        <button type="submit" class="btn btn-sm btn-accent">Gửi yêu cầu đổi thưởng</button>
+      </form>
+    </div>`;
+    document.getElementById('prizeClaimForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try {
+        await apiRequest(`/api/orders/${encodeURIComponent(order.orderCode)}/prize-claims`, {
+          method: 'POST',
+          headers: { 'x-tracking-token': token },
+          body: {
+            productId: document.getElementById('prizeClaimProduct').value,
+            prizeCode: document.getElementById('prizeClaimCode').value.trim(),
+            prizeNote: document.getElementById('prizeClaimNote').value.trim()
+          }
+        });
+        showToast('Đã gửi yêu cầu đổi thưởng tới cửa hàng!');
+        renderTrackPrizeClaims(order);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Reference directory (imported business households, not member shops)
+  // --------------------------------------------------------------------------
+  async function loadDirectoryLayer() {
+    if (!state.map) return;
+    if (!state.layers.directoryGroup) state.layers.directoryGroup = L.layerGroup();
+    const group = state.layers.directoryGroup;
+    const show = document.getElementById('chkShowDirectory');
+    if (!show || !show.checked) {
+      if (state.map.hasLayer(group)) state.map.removeLayer(group);
+      return;
+    }
+    const { lat, lng } = state.customerLoc;
+    const params = new URLSearchParams({ lat, lng, radiusKm: state.filters.radiusKm, q: state.filters.q.trim() });
+    if (state.filters.category) params.set('category', state.filters.category);
+    try {
+      const data = await apiRequest(`/api/directory?${params.toString()}`);
+      group.clearLayers();
+      (data.entries || []).forEach((e) => {
+        const icon = L.divIcon({ className: 'custom-map-marker', html: '<div class="directory-pin" title="Chưa xác thực">🏠</div>', iconSize: [22, 22], iconAnchor: [11, 11] });
+        L.marker([e.lat, e.lng], { icon })
+          .bindPopup(
+            `<div class="directory-popup"><strong>${esc(e.name)}</strong><div>${esc(e.businessLine || '')}</div><div class="text-muted">${esc(e.address || '')}</div>
+             <div class="directory-badge">Điểm kinh doanh tham khảo · Chưa xác thực · Chưa nhận đặt online</div>
+             <div class="text-muted" style="font-size:11px;">Nguồn: ${esc(e.sourceName)}. Chủ cơ sở muốn bán online? Bấm "Kênh Chủ Shop" để đăng ký.</div></div>`
+          )
+          .addTo(group);
+      });
+      if (!state.map.hasLayer(group)) group.addTo(state.map);
+      const countEl = document.getElementById('directoryCount');
+      if (countEl) countEl.textContent = `(${(data.entries || []).length})`;
+    } catch (_) {
+      /* directory is optional */
+    }
+  }
+
   function bindEvents() {
+    document.getElementById('prodHasPrize').addEventListener('change', (ev) => {
+      document.getElementById('prodPrizeFields').classList.toggle('hidden', !ev.target.checked);
+    });
+    document.getElementById('voucherForm').addEventListener('submit', submitVoucherForm);
+    document.getElementById('eventTemplateChips').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-event-template]');
+      if (b) applyEventTemplate(b.getAttribute('data-event-template'));
+    });
+    document.getElementById('dashVoucherList').addEventListener('click', async (ev) => {
+      const tg = ev.target.closest('[data-voucher-toggle]');
+      const del = ev.target.closest('[data-voucher-delete]');
+      try {
+        if (tg) {
+          await apiRequest(`/api/shops/me/vouchers/${encodeURIComponent(tg.getAttribute('data-voucher-toggle'))}`, {
+            method: 'PUT', auth: true, body: { status: tg.getAttribute('data-voucher-status') }
+          });
+        } else if (del) {
+          if (!confirm('Xóa voucher này?')) return;
+          await apiRequest(`/api/shops/me/vouchers/${encodeURIComponent(del.getAttribute('data-voucher-delete'))}`, { method: 'DELETE', auth: true });
+        } else return;
+        loadMerchantPromo();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    document.getElementById('loyaltyForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try {
+        await apiRequest('/api/shops/me/loyalty', {
+          method: 'PUT',
+          auth: true,
+          body: {
+            enabled: document.getElementById('loyEnabled').checked,
+            earnPerVnd: Number(document.getElementById('loyEarnPerVnd').value),
+            pointValueVnd: Number(document.getElementById('loyPointValue').value),
+            minRedeemPoints: Number(document.getElementById('loyMinRedeem').value),
+            maxRedeemPercent: Number(document.getElementById('loyMaxPercent').value)
+          }
+        });
+        showToast('Đã lưu cấu hình tích điểm');
+        loadMerchantPromo();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    document.getElementById('dashPrizeClaims').addEventListener('click', async (ev) => {
+      const b = ev.target.closest('[data-prize-claim]');
+      if (!b) return;
+      const status = b.getAttribute('data-prize-status');
+      const shopNote = status === 'REJECTED' ? prompt('Lý do từ chối (khách sẽ thấy):') : '';
+      if (shopNote === null) return;
+      try {
+        await apiRequest(`/api/shops/me/prize-claims/${encodeURIComponent(b.getAttribute('data-prize-claim'))}`, {
+          method: 'PATCH', auth: true, body: { status, shopNote }
+        });
+        loadMerchantPromo();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    const dirChk = document.getElementById('chkShowDirectory');
+    if (dirChk) dirChk.addEventListener('change', loadDirectoryLayer);
+
     // Global popup bridge functions for Leaflet popup buttons
     window.__vpOpenShop = (shopId) => openShopDetailDrawer(shopId);
     window.__vpBuyShop = (shopId, prodId) => quickShopProductAction(shopId, prodId || '', true);
@@ -3882,6 +4421,31 @@
       persistAndRefreshCartBadges();
       renderCheckoutCart();
     });
+
+    document.getElementById('checkoutItemsList').addEventListener('input', (ev) => {
+      const noteEl = ev.target.closest('[data-cart-note]');
+      if (!noteEl) return;
+      const item = state.cart.items[Number(noteEl.getAttribute('data-cart-note'))];
+      if (item) {
+        item.note = noteEl.value.slice(0, 200);
+        saveJson(STORAGE_KEYS.CART, state.cart);
+      }
+    });
+
+    document.getElementById('checkoutPromoBox').addEventListener('click', (ev) => {
+      const chip = ev.target.closest('[data-voucher-code]');
+      if (!chip) return;
+      const code = chip.getAttribute('data-voucher-code');
+      state.checkoutPromo.voucherCode = state.checkoutPromo.voucherCode === code ? '' : code;
+      renderCheckoutCart();
+    });
+    document.getElementById('checkoutPromoBox').addEventListener('change', (ev) => {
+      if (ev.target.id === 'chkUsePoints') {
+        state.checkoutPromo.usePoints = ev.target.checked;
+        renderCheckoutCart();
+      }
+    });
+    document.getElementById('custPhone').addEventListener('change', () => refreshCheckoutPromoData());
 
     document.getElementById('checkoutItemsList').addEventListener('click', (ev) => {
       const stepBtn = ev.target.closest('[data-cart-delta]');
