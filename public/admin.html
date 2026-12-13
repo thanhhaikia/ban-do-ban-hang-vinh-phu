@@ -323,6 +323,7 @@
         <p style="font-size:13px;color:#475569;margin:0 0 10px;">Shop nhập giao dịch trên sao kê khi xác nhận đã thu tiền đơn VietQR / chuyển khoản. Đối chiếu từng giao dịch: đúng thì xác nhận, không có thì từ chối (đơn không đủ tiền sẽ về "chưa thanh toán").</p>
         <div id="declaredPayments"></div>
         <h3 style="font-size:15px;margin:16px 0 6px;">Tiền còn phải hoàn (chuyển thừa, đơn đã hủy / đã hoàn)</h3>
+        <div id="dataProblems" style="margin-bottom:8px;"></div>
         <div id="refundablePayments"></div>
       </div>
 
@@ -371,19 +372,19 @@
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
     const fmtMoney = (n) => new Intl.NumberFormat('vi-VN').format(Number(n) || 0) + 'đ';
 
-    function refundIntentHash(str) {
-      let h1 = 0x811c9dc5, h2 = 0x01000193;
-      for (let i = 0; i < str.length; i++) {
-        h1 = Math.imul(h1 ^ str.charCodeAt(i), 16777619) >>> 0;
-        h2 = Math.imul(h2 + str.charCodeAt(i), 2246822519) >>> 0;
+    // refund intents now live on the server; drop anything older versions left in this browser
+    try { localStorage.removeItem('refundIntents'); sessionStorage.removeItem('refundIntents'); } catch (_) {}
+
+    async function loadDataProblems() {
+      const box = document.getElementById('dataProblems');
+      try {
+        const { problems, total } = await adminFetch('/api/admin/payments/data-problems');
+        box.innerHTML = total
+          ? `<div style="background:#fee2e2;color:#991b1b;padding:8px;border-radius:8px;font-size:13px;"><strong>${total} đơn có dữ liệu tiền không hợp lệ</strong> (đã khóa thanh toán / hoàn tiền, cần kiểm tra tay):<br>${problems.map((p) => `${p.kind === 'errand' ? 'Mua hộ' : 'Đơn'} #${escA(p.code)} · ${escA(p.problem)}`).join('<br>')}</div>`
+          : '';
+      } catch (err) {
+        box.textContent = err.message;
       }
-      return h1.toString(36) + h2.toString(36);
-    }
-    function loadRefundIntents() {
-      const all = JSON.parse(localStorage.getItem('refundIntents') || '{}');
-      const fresh = {};
-      for (const [k, v] of Object.entries(all)) if (v && v.key && Date.now() - v.at < 24 * 3600 * 1000) fresh[k] = v;
-      return fresh;
     }
 
     async function adminFetch(url, opts = {}) {
@@ -391,7 +392,7 @@
       if (adminToken) headers.Authorization = 'Bearer ' + adminToken;
       const res = await fetch(url, { ...opts, headers });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw Object.assign(new Error(data.error || 'Lỗi máy chủ (' + res.status + ')'), { status: res.status, code: data.code, twinId: data.twinId });
+      if (!res.ok) throw Object.assign(new Error(data.error || 'Lỗi máy chủ (' + res.status + ')'), { status: res.status, code: data.code, twinId: data.twinId, twinIds: data.twinIds });
       return data;
     }
 
@@ -609,7 +610,6 @@
     });
 
     document.getElementById('btnAdminLogout').addEventListener('click', () => {
-      localStorage.removeItem('refundIntents');
       adminToken = '';
       localStorage.removeItem(TOKEN_KEY);
       showLogin();
@@ -738,6 +738,7 @@
     }
 
     async function loadRefundable() {
+      loadDataProblems();
       const box = document.getElementById('refundablePayments');
       try {
         const { refundable } = await adminFetch('/api/admin/payments/refundable');
@@ -758,40 +759,32 @@
             if (!confirm(`Xác nhận hoàn ${vnd(Number(amount))}?`)) return;
             const note = prompt('Lý do hoàn tiền (khách và shop sẽ thấy):', refundType === 'OVERPAY' ? 'Hoàn tiền khách chuyển thừa' : '');
             if (!note) return;
-            // one key per refund intent, kept until the server gives a definite answer: a retry after a lost response cannot refund twice
             // same normalisation as the server: "030000" = "30000", spaces in the note collapsed
             const amt = String(Number(amount));
             const cleanNote = note.trim().replace(/\s+/g, ' ');
-            // stored as a hash (no note text in localStorage), expires after 24 h, cleared on logout
-            const intent = refundIntentHash(`${kind}|${id}|${refundType}|${amt}|${cleanNote}`);
-            const pending = loadRefundIntents();
-            const idempotencyKey = (pending[intent] && pending[intent].key) || `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-            pending[intent] = { key: idempotencyKey, at: Date.now() };
-            localStorage.setItem('refundIntents', JSON.stringify(pending));
-            const settle = () => {
-              const p = loadRefundIntents();
-              delete p[intent];
-              localStorage.setItem('refundIntents', JSON.stringify(p));
-            };
+            const refundRef = (prompt('Mã giao dịch chuyển khoản hoàn tiền trên sao kê (bỏ trống nếu chưa có):', '') || '').trim();
+            const base = `/api/admin/payments/${kind}/${encodeURIComponent(id)}`;
+            const when = (t) => `${vnd(t.amount)} lúc ${new Date(t.at).toLocaleString('vi-VN')}`;
             box.querySelectorAll('[data-rfx]').forEach((x) => (x.disabled = true));
-            const send = (confirmDuplicate) => adminFetch(`/api/admin/payments/${kind}/${encodeURIComponent(id)}/refund`, { method: 'POST', body: JSON.stringify({ amount: amt, refundType, note: cleanNote, idempotencyKey, confirmDuplicate }) });
             try {
+              // the server issues the intent: the same request from any tab / device gets the same one back,
+              // so retrying after a lost answer can never write a second refund
+              const it = await adminFetch(base + '/refund-intents', { method: 'POST', body: JSON.stringify({ amount: amt, refundType, note: cleanNote }) });
+              let twinIds = it.twins.map((t) => t.id);
+              if (it.twins.length && !confirm(`CẢNH BÁO NGHI TRÙNG. Đơn này đã có lần hoàn giống vậy:\n${it.twins.map(when).join('\n')}\n\nKiểm tra sao kê. Vẫn hoàn THÊM ${vnd(Number(amt))}?`)) return loadRefundable();
+              const send = () => adminFetch(base + '/refund', { method: 'POST', body: JSON.stringify({ amount: amt, refundType, note: cleanNote, intentId: it.intent.id, confirmDuplicate: twinIds, refundRef: refundRef || undefined }) });
               let out;
               try {
-                out = await send(false);
+                out = await send();
               } catch (err) {
                 if (err.code !== 'REFUND_DUPLICATE_SUSPECT' || !confirm(err.message + '\n\nVẫn hoàn thêm lần nữa?')) throw err;
-                out = await send(err.twinId);
+                twinIds = err.twinIds || [];
+                out = await send();
               }
-              settle();
               alert(out.idempotent ? 'Lần hoàn này đã được ghi trước đó (không ghi thêm).' : `Đã ghi hoàn ${vnd(out.refund.amount)}.`);
             } catch (err) {
-              // only a validation answer (nothing was written) ends the intent; session expiry, conflicts, rate limits,
-              // server errors and network failures keep the key so the retry is recognised as the same refund
-              // a key the server says belongs to another refund is dropped after a manual check message
-              const definite = [400, 404, 422].includes(err.status) || ['REFUND_DUPLICATE_SUSPECT', 'IDEMPOTENCY_KEY_MISMATCH'].includes(err.code);
-              if (definite) settle();
-              alert(definite ? err.message : 'Mất kết nối: chưa rõ đã ghi hay chưa. Tải lại danh sách rồi bấm lại đúng số tiền và lý do, hệ thống sẽ không ghi trùng.');
+              const definite = [400, 404, 422].includes(err.status) || !!err.code;
+              alert(definite ? err.message : 'Mất kết nối: chưa rõ đã ghi hay chưa. Bấm lại đúng số tiền và lý do (từ máy hay tab nào cũng được, trong 24 giờ): hệ thống nhận ra và không ghi trùng.');
             }
             loadRefundable();
           })

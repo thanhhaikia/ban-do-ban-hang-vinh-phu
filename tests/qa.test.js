@@ -2119,6 +2119,7 @@ function assert(cond, msg) {
       const fpOld = require('crypto').createHash('sha256').update(JSON.stringify(['7000', 'OVERPAY', 'Hoàn tiền cũ v1'])).digest('hex').slice(0, 32);
       const vdb = store.loadDb();
       vdb.orders.find((x) => x.id === id8).refunds.push({ id: 'rf_legacyv1', amount: 7000, goodsAmount: 0, overpayAmount: 7000, idempotencyKey: 'test171-v1v1', idempotencyFingerprint: fpOld, at: new Date(Date.now() - 3600e3).toISOString() });
+      vdb.orders.find((x) => x.id === id8).refundedAmount += 7000;
       store.saveDb(vdb);
       const v1Replay = await post(u8, { amount: '7000', note: 'Hoàn tiền cũ v1', refundType: 'OVERPAY', idempotencyKey: 'test171-v1v1' }, admH);
       assert(
@@ -2127,12 +2128,86 @@ function assert(cond, msg) {
           v1Replay.status === 200 && v1Replay.data.idempotent === true,
         '171. No QR from the server once the customer reported the transfer; tracking returns net paid / still due; QR and the PAID gate share one owed formula (refunded goods no longer owed); v4.6.14 fingerprints still replay'
       );
+      // 172: short transfer re-opens the QR, server-issued refund intents, fail-closed money data, known-BIN QR, encrypted backup
+      const o11 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000087', 1);
+      const c11 = o11.data.order.orderCode;
+      const tok11 = { 'x-tracking-token': o11.data.trackingToken };
+      const t11 = o11.data.order.totalAmount;
+      await post('/api/orders/' + c11 + '/confirm-transfer', {}, tok11);
+      const part11 = await post('/api/admin/payments/order/' + o11.data.order.id + '/bank-receipts', { amount: 10000, paymentRef: 'FT172SHORT' }, admH);
+      const v11 = (await req('/api/orders/' + c11, { headers: tok11 })).data;
+      const o11v = v11.order || v11;
+      const shortOk = part11.status === 201 && part11.data.reopened === true && part11.data.due === t11 - 10000 && o11v.paymentStatus === 'UNPAID' && pick(v11) && pick(v11).amount === t11 - 10000 && o11v.paymentDue.short === true;
+      // intents: same request → same pending intent from "another device"; recorded once; identical request later is flagged as twin
+      const o13 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000085', 1);
+      const id13 = o13.data.order.id;
+      const ib = '/api/admin/payments/order/' + id13;
+      await post(ib + '/bank-receipts', { amount: o13.data.order.totalAmount + 9000, paymentRef: 'FT172OVER' }, admH);
+      const body12 = { amount: '3000', refundType: 'OVERPAY', note: 'Hoàn theo intent 172' };
+      const i1 = await post(ib + '/refund-intents', body12, admH);
+      const i2 = await post(ib + '/refund-intents', { ...body12, amount: '03000', note: ' Hoàn theo  intent 172 ' }, admH);
+      const wrong = await post(ib + '/refund', { ...body12, amount: '3001', intentId: i1.data.intent.id }, admH);
+      const r1 = await post(ib + '/refund', { ...body12, intentId: i1.data.intent.id, confirmDuplicate: i1.data.twins.map((x) => x.id), refundRef: 'FT172OUT' }, admH);
+      const r1again = await post(ib + '/refund', { ...body12, intentId: i2.data.intent.id }, admH);
+      const vdb2 = store.loadDb();
+      // look-alike refund is older than 30 minutes: the identical request is still flagged
+      vdb2.orders.find((x) => x.id === id13).refunds.forEach((r) => (r.at = new Date(Date.now() - 2 * 3600e3).toISOString()));
+      store.saveDb(vdb2);
+      const i3 = await post(ib + '/refund-intents', body12, admH);
+      const r3 = await post(ib + '/refund', { ...body12, intentId: i3.data.intent.id }, admH);
+      const refUsed = await post(ib + '/refund', { amount: '1', refundType: 'OVERPAY', note: 'Trùng mã hoàn 172', idempotencyKey: 'test172-refused', refundRef: 'ft172out' }, admH);
+      const hist = await req(ib + '/refund-intents', { headers: admH });
+      if (process.env.DBG) console.log('DBG172', JSON.stringify([i1.status, i2.status, wrong.data, r1.status, r1.data, r1again.status, r1again.data, i3.status, i3.data, r3.status, r3.data, refUsed.data, hist.data]).slice(0, 3000));
+      const intentsOk =
+        i1.status === 201 && i2.status === 200 && i2.data.intent.id === i1.data.intent.id && wrong.data.code === 'IDEMPOTENCY_KEY_MISMATCH' &&
+        r1.status === 201 && r1again.status === 200 && r1again.data.idempotent === true &&
+        i3.status === 201 && i3.data.intent.id !== i1.data.intent.id && i3.data.twins.some((x) => x.id === r1.data.refund.id) &&
+        r3.status === 409 && r3.data.code === 'REFUND_DUPLICATE_SUSPECT' && r3.data.twinIds.includes(r1.data.refund.id) &&
+        refUsed.status === 409 && refUsed.data.code === 'REFUND_REF_USED' &&
+        hist.data.intents.find((x) => x.id === i1.data.intent.id).status === 'RECORDED' && !JSON.stringify(hist.data).includes('fingerprint');
+      // corrupted money data: locked, listed, no QR
+      const o12 = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000086', 1);
+      const vdb3 = store.loadDb();
+      vdb3.orders.find((x) => x.id === o12.data.order.id).refundedAmount = -50000;
+      store.saveDb(vdb3);
+      const badAdd = await post('/api/admin/payments/order/' + o12.data.order.id + '/bank-receipts', { amount: 1000, paymentRef: 'FT172BAD' }, admH);
+      const badRefund = await post('/api/admin/payments/order/' + o12.data.order.id + '/refund', { amount: '1', refundType: 'OVERPAY', note: 'Dữ liệu sai 172', idempotencyKey: 'test172-baddata' }, admH);
+      const badList = await req('/api/admin/payments/data-problems', { headers: admH });
+      const v12 = (await req('/api/orders/' + o12.data.order.orderCode, { headers: { 'x-tracking-token': o12.data.trackingToken } })).data;
+      const badGate = recon.payGate(store.loadDb(), { paymentMethod: 'VIETQR_NOW', bankReceipts: [{ ref: 'X172', amount: 1.5, status: 'VERIFIED', by: 'admin' }] }, 1000, {});
+      const badOk = badAdd.data.code === 'PAYMENT_DATA_INVALID' && badRefund.data.code === 'PAYMENT_DATA_INVALID' && badList.data.problems.some((x) => x.id === o12.data.order.id) && pick(v12) === null && badGate.error.code === 'PAYMENT_DATA_INVALID';
+      const vdb4 = store.loadDb();
+      vdb4.orders.find((x) => x.id === o12.data.order.id).refundedAmount = 0;
+      store.saveDb(vdb4);
+      const wa = require('../server/utils/vietqr').withAmount;
+      const binOk = wa({ bankBin: '999999', accountNo: '0123456789', accountName: 'A' }, 5, 'A').qrImageUrl === null && !!wa({ bankBin: '970436', accountNo: '0123456789', accountName: 'A' }, 5, 'A').qrImageUrl;
+      // encrypted backup: decrypts to a valid database; wrong key / tampered file refused
+      const fsx = require('fs');
+      const ops = require('../server/ops');
+      process.env.BACKUP_KEY = 'ab'.repeat(32);
+      const bdir = require('path').join(require('os').tmpdir(), 'qa-enc-' + Date.now());
+      const bk = await ops.backupDb(store.DB_PATH, bdir, 3);
+      delete process.env.BACKUP_KEY;
+      const raw = fsx.readFileSync(bk.encrypted);
+      const plainOut = bk.encrypted + '.out';
+      ops.decryptFile(bk.encrypted, plainOut, Buffer.from('ab'.repeat(32), 'hex'));
+      let wrongKey = false, tampered = false;
+      try { ops.decryptFile(bk.encrypted, plainOut + '2', Buffer.from('cd'.repeat(32), 'hex')); } catch (_) { wrongKey = true; }
+      raw[raw.length - 40] ^= 1;
+      fsx.writeFileSync(bk.encrypted + '.bad', raw);
+      try { ops.decryptFile(bk.encrypted + '.bad', plainOut + '3', Buffer.from('ab'.repeat(32), 'hex')); } catch (_) { tampered = true; }
+      const encOk = !raw.subarray(0, 64).includes('SQLite format') && ops.verifyBackup(plainOut).tables > 0 && wrongKey && tampered && !fsx.existsSync(plainOut + '2') && (fsx.statSync(bk.encrypted).mode & 0o077) === 0;
+      fsx.rmSync(bdir, { recursive: true, force: true });
+      assert(
+        shortOk && intentsOk && badOk && binOk && encOk,
+        '172. Short transfer after "I paid": order back to UNPAID, QR re-opened for the amount due; server-issued refund intents (same request = same intent, replay, identical request flagged at any age, refund bank ref unique); invalid money data locks money operations; QR only for known bank BINs; encrypted backup round-trip, wrong key / tampering refused' + JSON.stringify([shortOk, intentsOk, badOk, binOk, encOk])
+      );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 171;
+    const EXPECTED_ASSERTS = 172;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

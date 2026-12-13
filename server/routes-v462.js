@@ -183,6 +183,7 @@ module.exports = function registerV462Routes(app, deps) {
     const rec = list.find((r) => r.id === req.params.id);
     if (!rec || !rec.dispute) return res.status(404).json({ error: 'Không tìm thấy khiếu nại.' });
     if (rec.dispute.status !== 'OPEN') return res.status(409).json({ error: 'Khiếu nại đã được xử lý.', code: 'DISPUTE_CLOSED' });
+    if (badData(rec, res)) return;
     const b = req.body || {};
     // the Admin must be acting on the dispute they are looking at (not a newer one on the same order)
     if (b.disputeId !== rec.dispute.id) return res.status(409).json({ error: 'Khiếu nại đã thay đổi, vui lòng tải lại danh sách.', code: 'DISPUTE_CHANGED' });
@@ -249,6 +250,69 @@ module.exports = function registerV462Routes(app, deps) {
     return { kind, rec };
   };
 
+  // corrupted money data locks every money operation on the record (never treated as 0)
+  const badData = (rec, res) => (recon.dataProblem(rec) ? (res.status(409).json(recon.DATA_INVALID.error), true) : false);
+  // the customer reported a transfer but the statement shows less: once nothing is waiting for Admin,
+  // the order goes back to UNPAID so the QR re-opens for exactly the amount still due
+  function reopenIfShort(db, kind, rec, orderValue) {
+    if (isCash(rec) || rec.paymentStatus !== 'CUSTOMER_MARKED_PAID' || recon.declaredReceipts(rec).length) return null;
+    const { due, net } = recon.amountDue(rec, orderValue);
+    if (due <= 0 || net <= 0) return null;
+    rec.paymentStatus = 'UNPAID';
+    rec.paymentShort = { due, at: new Date().toISOString() };
+    const code = kinds[kind].code(rec);
+    return notify(db, kind, rec, 'CUSTOMER', 'PAYMENT_SHORT', `Đơn #${code}: còn thiếu ${due.toLocaleString('vi-VN')}đ`, `Shop đã nhận ${Math.max(0, net).toLocaleString('vi-VN')}đ, còn thiếu ${due.toLocaleString('vi-VN')}đ. Mở lại đơn để chuyển phần còn thiếu.`);
+  }
+  const fp = (v) => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 32);
+  const INTENT_TTL = 24 * 3600 * 1000;
+  // refunds that look like the one being asked: same amount in the last 30 minutes, or the very same request at any time
+  const twinsOf = (rec, amount, fingerprint) => refundRows(rec).filter((r) => (r.amount === amount && Date.now() - Date.parse(r.at) < 30 * 60 * 1000) || (fingerprint && r.idempotencyFingerprint === fingerprint));
+  const pubRefund = (r) => ({ id: r.id, amount: r.amount, goodsAmount: r.goodsAmount, overpayAmount: r.overpayAmount, at: r.at });
+  const pubIntent = (i) => ({ id: i.id, amount: i.amount, refundType: i.refundType, status: i.status === 'PENDING' && Date.parse(i.expiresAt) < Date.now() ? 'EXPIRED' : i.status, createdAt: i.createdAt, expiresAt: i.expiresAt, refundId: i.refundId || null });
+
+  // records whose money fields are invalid (locked until repaired by hand, with a backup at hand)
+  app.get('/api/admin/payments/data-problems', requireAdmin, (req, res) => {
+    const rows = [];
+    for (const [kind, list] of [['order', req.db.orders || []], ['errand', req.db.errands || []]]) {
+      for (const r of list) {
+        const problem = recon.dataProblem(r);
+        if (problem) rows.push({ kind, id: r.id, code: kinds[kind].code(r), status: r.status, paymentStatus: r.paymentStatus, problem });
+      }
+    }
+    res.json({ problems: rows.slice(0, 200), total: rows.length });
+  });
+
+  // the server issues the refund intent: the same request (order + amount + type + note) from any tab or device
+  // gets the same pending intent back, so a retry after a lost answer can never become a second refund
+  app.post('/api/admin/payments/:kind/:id/refund-intents', requireAdmin, (req, res) => {
+    const db = req.db;
+    const { rec } = findPayRec(db, req.params.kind, req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Không tìm thấy đơn.' });
+    if (badData(rec, res)) return;
+    const b = req.body || {};
+    const note = clean(b.note, 300).replace(/\s+/g, ' ');
+    const amount = recon.parseAmount(b.amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) return res.status(400).json({ error: 'Số tiền hoàn phải là số nguyên đồng lớn hơn 0.', code: 'REFUND_AMOUNT_INVALID' });
+    if (!['OVERPAY', 'GOODS'].includes(b.refundType)) return res.status(400).json({ error: 'Chọn loại hoàn: OVERPAY (tiền chuyển thừa) hoặc GOODS (tiền hàng).', code: 'REFUND_TYPE_REQUIRED' });
+    if (note.length < 5) return res.status(400).json({ error: 'Ghi lý do hoàn tiền (từ 5 ký tự).', code: 'REFUND_NOTE_REQUIRED' });
+    const fingerprint = fp([amount, b.refundType, note]);
+    const now = Date.now();
+    rec.refundIntents = (rec.refundIntents || []).filter((i) => i.status === 'RECORDED' || Date.parse(i.expiresAt) > now).slice(-50);
+    let intent = rec.refundIntents.find((i) => i.status === 'PENDING' && i.fingerprint === fingerprint);
+    const fresh = !intent;
+    if (fresh) {
+      intent = { id: `ri_${crypto.randomBytes(12).toString('hex')}`, fingerprint, amount, refundType: b.refundType, status: 'PENDING', createdAt: new Date(now).toISOString(), expiresAt: new Date(now + INTENT_TTL).toISOString() };
+      rec.refundIntents.push(intent);
+      saveDb(db);
+    }
+    res.status(fresh ? 201 : 200).json({ intent: pubIntent(intent), reused: !fresh, twins: twinsOf(rec, amount, fingerprint).map(pubRefund), recentRefunds: refundRows(rec).slice(-5).map(pubRefund) });
+  });
+  app.get('/api/admin/payments/:kind/:id/refund-intents', requireAdmin, (req, res) => {
+    const { rec } = findPayRec(req.db, req.params.kind, req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Không tìm thấy đơn.' });
+    res.json({ intents: (rec.refundIntents || []).map(pubIntent), refunds: refundRows(rec).map(pubRefund), refundedAmount: Number(rec.refundedAmount) || 0 });
+  });
+
   // shop-declared transfers waiting for Admin to check them against the statement
   app.get('/api/admin/payments/declared', requireAdmin, (req, res) => {
     const db = req.db;
@@ -276,13 +340,15 @@ module.exports = function registerV462Routes(app, deps) {
     if (!rec) return res.status(404).json({ error: 'Không tìm thấy đơn.' });
     const note = clean((req.body || {}).note, 200);
     if (note.length < 5) return res.status(400).json({ error: 'Ghi lý do từ chối (từ 5 ký tự) để shop nắm.', code: 'REJECT_NOTE_REQUIRED' });
+    if (badData(rec, res)) return;
     const orderValue = kinds[kind].paidTotal(rec);
     const out = recon.rejectReceipt(rec, orderValue, req.params.ref, note);
     if (out.error) return res.status(out.status).json(out.error);
     const code = kinds[kind].code(rec);
     let revoked = false;
     let reversed = 0;
-    if (rec.paymentStatus === 'PAID' && !isCash(rec) && recon.netReceived(rec, orderValue) < orderValue) {
+    // same formula as the PAID gate: goods already refunded are no longer owed
+    if (rec.paymentStatus === 'PAID' && !isCash(rec) && recon.amountDue(rec, orderValue, { all: true }).due > 0) {
       rec.paymentStatus = 'UNPAID';
       rec.paymentRevokedAt = new Date().toISOString();
       revoked = true;
@@ -291,9 +357,11 @@ module.exports = function registerV462Routes(app, deps) {
     const msg = `Admin không thấy giao dịch ${out.entry.ref} (${Number(out.entry.amount).toLocaleString('vi-VN')}đ) trên sao kê: ${note}${revoked ? '. Đơn chuyển về chưa thanh toán.' : ''}`;
     const cast = notify(db, kind, rec, 'SHOP', 'PAYMENT_RECEIPT_REJECTED', `Đơn #${code}: giao dịch bị từ chối`, msg);
     recordAuditLog(db, { actor: 'admin', action: 'BANK_RECEIPT_REJECTED', shopId: rec.shopId, detail: `${kind} #${code} · ${out.entry.amount}đ · mã GD ${out.entry.ref}${revoked ? ' · PAID→UNPAID' : ''}${reversed ? ` · thu hồi ${reversed} điểm` : ''} · ${note}` });
+    const short = reopenIfShort(db, kind, rec, orderValue);
     saveDb(db);
     broadcastNotification(...cast);
-    res.json({ paymentStatus: rec.paymentStatus, revoked, pointsReversed: reversed });
+    if (short) broadcastNotification(...short);
+    res.json({ paymentStatus: rec.paymentStatus, revoked, pointsReversed: reversed, reopened: !!short });
   });
 
   // record a bank transfer found on the statement (several transfers / overpayment are summed per order)
@@ -301,6 +369,7 @@ module.exports = function registerV462Routes(app, deps) {
     const db = req.db;
     const { kind, rec } = findPayRec(db, req.params.kind, req.params.id);
     if (!rec) return res.status(404).json({ error: 'Không tìm thấy đơn.' });
+    if (badData(rec, res)) return;
     if (isCash(rec)) return res.status(400).json({ error: 'Đơn tiền mặt không cần đối soát sao kê.', code: 'CASH_ORDER' });
     const b = req.body || {};
     const note = clean(b.note, 200);
@@ -313,8 +382,10 @@ module.exports = function registerV462Routes(app, deps) {
     if (kind === 'order') syncOrderPoints(db, rec, `RECEIPT:${rec.id}:${crypto.randomBytes(6).toString('hex')}`);
     const code = kinds[kind].code(rec);
     recordAuditLog(db, { actor: 'admin', action: chk.confirm ? 'BANK_RECEIPT_CONFIRMED' : allowOverCap ? 'BANK_RECEIPT_RECORDED_OVER_CAP' : 'BANK_RECEIPT_RECORDED', shopId: rec.shopId, detail: `${kind} #${code} · ${chk.receipt.amount}đ · mã GD ${chk.receipt.ref}${note ? ` · ${note}` : ''}` });
+    const short = reopenIfShort(db, kind, rec, orderValue);
     saveDb(db);
-    res.status(201).json({ receivedTotal: recon.receivedTotal(rec, orderValue), orderValue, receipts: rec.bankReceipts.length });
+    if (short) broadcastNotification(...short);
+    res.status(201).json({ receivedTotal: recon.receivedTotal(rec, orderValue), orderValue, receipts: rec.bankReceipts.length, due: recon.amountDue(rec, orderValue).due, reopened: !!short });
   });
 
   // records with money still to give back and no open dispute (overpayment, cancelled / refunded orders)
@@ -345,26 +416,32 @@ module.exports = function registerV462Routes(app, deps) {
     if (!rec) return res.status(404).json({ error: 'Không tìm thấy đơn.' });
     const b = req.body || {};
     const note = clean(b.note, 300).replace(/\s+/g, ' ');
-    const idem = String(b.idempotencyKey || '');
+    if (badData(rec, res)) return;
+    const intent = b.intentId ? (rec.refundIntents || []).find((i) => i.id === b.intentId) : null;
+    if (b.intentId && !intent) return res.status(404).json({ error: 'Không thấy yêu cầu hoàn tiền này (đã hết hạn?). Tạo lại yêu cầu.', code: 'REFUND_INTENT_NOT_FOUND' });
+    const idem = intent ? intent.id : String(b.idempotencyKey || '');
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(idem)) return res.status(400).json({ error: 'Thiếu mã chống gửi trùng (idempotencyKey).', code: 'IDEMPOTENCY_KEY_REQUIRED' });
     // normalised content: "030000" and "30000", or extra spaces in the note, are the same refund
-    const fp = (v) => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 32);
     const fingerprint = fp([recon.parseAmount(b.amount), b.refundType, note]);
     // v4.6.14 rows were fingerprinted from the raw amount string and un-collapsed note
     const fingerprintV1 = fp([String(b.amount).trim(), b.refundType, clean(b.note, 300)]);
     // a replay is answered before any new business check (dispute opened since, etc.), with the original result
+    if (intent && intent.fingerprint !== fingerprint) return res.status(409).json({ error: 'Yêu cầu hoàn tiền này được tạo cho số tiền / loại / lý do khác.', code: 'IDEMPOTENCY_KEY_MISMATCH' });
     const prev = refundRows(rec).find((r) => r.idempotencyKey === idem);
     if (prev && prev.idempotencyFingerprint !== fingerprint && prev.idempotencyFingerprint !== fingerprintV1) {
       return res.status(409).json({ error: 'Mã chống gửi trùng này đã dùng cho một lần hoàn khác (số tiền / loại / lý do khác). Tải lại danh sách rồi thử lại.', code: 'IDEMPOTENCY_KEY_MISMATCH' });
     }
     if (prev) return res.json({ refund: { id: prev.id, amount: prev.amount, goodsAmount: prev.goodsAmount, overpayAmount: prev.overpayAmount }, ...(prev.result || {}), idempotent: true });
+    if (intent && Date.parse(intent.expiresAt) < Date.now()) return res.status(409).json({ error: 'Yêu cầu hoàn tiền đã hết hạn (24 giờ). Kiểm tra sao kê rồi tạo lại.', code: 'REFUND_INTENT_EXPIRED' });
     if (rec.dispute && rec.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: hoàn tiền trong mục khiếu nại.', code: 'DISPUTE_OPEN' });
     if (note.length < 5) return res.status(400).json({ error: 'Ghi lý do hoàn tiền (từ 5 ký tự).', code: 'REFUND_NOTE_REQUIRED' });
     // the same amount refunded on this record a few minutes ago under another key (other tab / device / lost key): ask before paying twice
-    const twin = refundRows(rec).find((r) => r.amount === recon.parseAmount(b.amount) && Date.now() - Date.parse(r.at) < 30 * 60 * 1000);
-    // the confirmation must name the exact refund it was shown, not just say yes
-    if (twin && b.confirmDuplicate !== twin.id) {
-      return res.status(409).json({ twinId: twin.id, error: `Đơn này vừa được hoàn ${twin.amount.toLocaleString('vi-VN')}đ lúc ${new Date(twin.at).toLocaleTimeString('vi-VN')}. Kiểm tra sao kê; nếu đúng là cần hoàn thêm, xác nhận hoàn lần nữa.`, code: 'REFUND_DUPLICATE_SUSPECT', at: twin.at });
+    // the confirmation must name every look-alike refund that exists right now (a new one since the warning asks again)
+    const twins = twinsOf(rec, recon.parseAmount(b.amount), fingerprint);
+    const twin = twins[0];
+    const named = Array.isArray(b.confirmDuplicate) ? b.confirmDuplicate.map(String) : typeof b.confirmDuplicate === 'string' ? [b.confirmDuplicate] : [];
+    if (twin && (named.length !== twins.length || !twins.every((t) => named.includes(t.id)))) {
+      return res.status(409).json({ twinId: twin.id, twinIds: twins.map((t) => t.id), error: `Đơn này vừa được hoàn ${twin.amount.toLocaleString('vi-VN')}đ lúc ${new Date(twin.at).toLocaleTimeString('vi-VN')}. Kiểm tra sao kê; nếu đúng là cần hoàn thêm, xác nhận hoàn lần nữa.`, code: 'REFUND_DUPLICATE_SUSPECT', at: twin.at });
     }
     const type = b.refundType === 'GOODS' ? 'GOODS' : b.refundType === 'OVERPAY' ? 'OVERPAY' : null;
     if (!type) return res.status(400).json({ error: 'Chọn loại hoàn: OVERPAY (tiền chuyển thừa) hoặc GOODS (tiền hàng).', code: 'REFUND_TYPE_REQUIRED' });
@@ -378,7 +455,15 @@ module.exports = function registerV462Routes(app, deps) {
     const remaining = received - (Number(rec.refundedAmount) || 0);
     const split = Number.isSafeInteger(refund) && refund > 0 && refund <= remaining ? refundSplit(rec, orderValue, received, refund, type) : { error: remaining };
     if (split.error !== undefined) return res.status(400).json({ error: `Số tiền hoàn phải là số nguyên từ 1đ đến ${Math.max(0, split.error).toLocaleString('vi-VN')}đ.`, code: 'REFUND_AMOUNT_INVALID' });
+    // optional bank reference of the outgoing refund transfer: one transfer can only be recorded once, whenever it is retried
+    const refundRef = b.refundRef === undefined || b.refundRef === null || b.refundRef === '' ? '' : recon.canonRef(b.refundRef);
+    if (refundRef && !/^[A-Z0-9._/-]{4,80}$/.test(refundRef)) return res.status(400).json({ error: 'Mã giao dịch hoàn tiền không hợp lệ.', code: 'REFUND_REF_INVALID' });
+    if (refundRef && [...(db.orders || []), ...(db.errands || [])].some((r) => refundRows(r).some((x) => x.refundRef === refundRef))) {
+      return res.status(409).json({ error: 'Mã giao dịch hoàn tiền này đã được ghi cho một lần hoàn khác.', code: 'REFUND_REF_USED' });
+    }
     const { row, reversed } = writeRefund(db, kind, rec, orderValue, received, refund, split, { note });
+    if (refundRef) row.refundRef = refundRef;
+    if (intent) Object.assign(intent, { status: 'RECORDED', refundId: row.id, recordedAt: new Date().toISOString() });
     row.idempotencyKey = idem;
     row.idempotencyFingerprint = fingerprint;
     row.result = { refundedAmount: rec.refundedAmount, paymentStatus: rec.paymentStatus, pointsReversed: reversed };

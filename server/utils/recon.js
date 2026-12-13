@@ -19,6 +19,26 @@ const parseAmount = (v) => (typeof v === 'number' ? (Number.isSafeInteger(v) ? v
 const posAmount = (x) => (Number.isSafeInteger(x.amount) && x.amount > 0 ? x.amount : 0);
 const blank = (v) => v === undefined || v === null || v === '';
 
+// money fields that are not plain non-negative đồng (hand-edited / legacy / corrupted rows) are never
+// guessed or treated as 0: the record is locked for money operations until Admin repairs it
+const okMoney = (v) => v === undefined || v === null || (Number.isSafeInteger(v) && v >= 0);
+const RECEIPT_STATUS = [undefined, 'DECLARED', 'VERIFIED', 'REJECTED'];
+function dataProblem(rec) {
+  if (!okMoney(rec.refundedAmount)) return 'refundedAmount';
+  if (!okMoney(rec.verifiedReceivedAmount)) return 'verifiedReceivedAmount';
+  if (rec.refunds !== undefined && !Array.isArray(rec.refunds)) return 'refunds';
+  if (rec.bankReceipts !== undefined && !Array.isArray(rec.bankReceipts)) return 'bankReceipts';
+  for (const r of rec.refunds || []) {
+    if (!r || typeof r !== 'object' || !Number.isSafeInteger(r.amount) || r.amount <= 0 || !okMoney(r.goodsAmount) || !okMoney(r.overpayAmount)) return 'refunds[]';
+  }
+  if ((rec.refunds || []).reduce((s, r) => s + r.amount, 0) > (rec.refundedAmount || 0)) return 'refundedAmount < refunds[]';
+  for (const x of rec.bankReceipts || []) {
+    if (!x || typeof x !== 'object' || typeof x.ref !== 'string' || !Number.isSafeInteger(x.amount) || x.amount <= 0 || !RECEIPT_STATUS.includes(x.status)) return 'bankReceipts[]';
+  }
+  return null;
+}
+const DATA_INVALID = { status: 409, error: { error: 'Dữ liệu tiền của đơn này không hợp lệ: đã khóa thao tác thanh toán / hoàn tiền, chờ Admin kiểm tra.', code: 'PAYMENT_DATA_INVALID' } };
+
 function refOwners(db) {
   const owners = new Map();
   for (const r of [...(db.orders || []), ...(db.errands || [])]) {
@@ -94,6 +114,7 @@ function amountDue(rec, orderValue, { all = false, extra = 0 } = {}) {
 }
 
 function payGate(db, rec, orderValue, body) {
+  if (dataProblem(rec)) return DATA_INVALID;
   if (isCashMethod(rec)) return { receipts: [] };
   const b = body || {};
   const list = Array.isArray(b.receipts) ? b.receipts : blank(b.paymentRef) && blank(b.receivedAmount) ? [] : [{ amount: b.receivedAmount, paymentRef: b.paymentRef }];
@@ -143,7 +164,7 @@ const overpaid = (rec, orderValue) => Math.max(0, receivedTotal(rec, orderValue)
 
 // customers and shops never see bank references, statement amounts or receipt hashes
 // (recursively: dispute snapshots and history entries may carry copies)
-const RECON_KEYS = new Set(['verifiedReceivedAmount', 'paymentRefs', 'bankReceipts', 'receiptHashes', 'paymentRef', 'receipts']);
+const RECON_KEYS = new Set(['verifiedReceivedAmount', 'paymentRefs', 'bankReceipts', 'receiptHashes', 'paymentRef', 'receipts', 'refundIntents']);
 function stripDeep(v, depth) {
   if (Array.isArray(v)) return depth > 6 ? [] : v.map((x) => stripDeep(x, depth + 1));
   if (!v || typeof v !== 'object') return v;
@@ -157,4 +178,4 @@ function stripDeep(v, depth) {
 }
 const stripRecon = (rec) => stripDeep(rec, 0);
 
-module.exports = { parseAmount, amountDue, goodsRefunded, canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, rejectReceipt, declaredReceipts, netReceived, overpaid, stripRecon, isCashMethod };
+module.exports = { dataProblem, DATA_INVALID, parseAmount, amountDue, goodsRefunded, canonRef, refOwners, receivedTotal, checkReceipt, addReceipt, payGate, applyShopReceipts, rejectReceipt, declaredReceipts, netReceived, overpaid, stripRecon, isCashMethod };

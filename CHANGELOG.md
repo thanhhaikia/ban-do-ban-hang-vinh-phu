@@ -2,6 +2,23 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.17 — Thiết kế đã thống nhất với Swarm (C, D): dữ liệu tiền fail-closed, chuyển thiếu mở lại QR, intent hoàn tiền do máy chủ cấp, BIN đã biết, sao lưu mã hóa
+- **Dữ liệu tiền sai** (số âm, số lẻ, mảng sai kiểu, trạng thái lạ, tổng hoàn lệch): `recon.dataProblem()`.
+  - Không tự coi là 0: khóa ghi nhận thanh toán, đối soát, hoàn tiền và ẩn QR (`PAYMENT_DATA_INVALID`).
+  - `/admin` hiện danh sách đơn bị khóa (`GET /api/admin/payments/data-problems`). Sửa dữ liệu vẫn làm tay.
+- **Từ chối chứng từ**: chỉ thu hồi PAID khi `amountDue().due > 0` (tiền hàng đã hoàn không còn bị tính là nợ).
+- **Khách báo đã chuyển nhưng chuyển thiếu**: khi Admin đối soát xong và không còn chứng từ chờ, đơn về UNPAID, khách nhận thông báo "còn thiếu X đ", QR mở lại đúng số còn thiếu.
+- **Intent hoàn tiền do máy chủ cấp** (`POST/GET /api/admin/payments/:kind/:id/refund-intents`):
+  - Cùng yêu cầu (đơn + số tiền + loại + lý do) từ tab/máy nào cũng nhận lại cùng một intent trong 24 giờ, nên gửi lại không ghi trùng.
+  - Trình duyệt không còn lưu intent; dữ liệu intent cũ bị xóa khi mở `/admin`.
+  - Nghi trùng: phải xác nhận đúng toàn bộ danh sách khoản hoàn giống (cùng số tiền trong 30 phút, hoặc cùng yêu cầu ở bất kỳ thời điểm nào).
+  - Mã giao dịch chuyển khoản hoàn tiền (tùy chọn) chỉ ghi được một lần trên toàn hệ thống (`REFUND_REF_USED`).
+- **QR**: chỉ hiện khi mã BIN thuộc danh sách ngân hàng của hệ thống; tên ngân hàng lấy theo BIN.
+- **Sao lưu mã hóa**: đặt `BACKUP_KEY` (64 ký tự hex) thì mỗi bản sao lưu có thêm bản `.enc` (AES-256-GCM).
+  - Bản `.enc` được giải mã thử và kiểm tra ngay sau khi tạo; `BACKUP_OFFSITE_DIR` là thư mục ngoài máy chủ để chứa bản này.
+  - `npm run restore -- <file>.sqlite.enc` giải mã rồi khôi phục. Sai khóa hoặc file bị sửa thì từ chối.
+- QA: 172/172.
+
 ## v4.6.16 — Công nợ thống nhất, QR dựng lại an toàn, nhập tiền chặt, quyền file dữ liệu (P1 của C và D ở v4.6.15)
 - **Công nợ**: `recon.amountDue()` dùng chung cho QR và bước shop xác nhận PAID.
   - Tiền hàng đã hoàn thì khách không còn nợ; tiền đã hoàn trả lại khách thì tính lại thành nợ.

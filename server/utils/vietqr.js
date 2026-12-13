@@ -38,9 +38,11 @@ function buildVietQr(shop, totalAmount, orderCode) {
 // rebuilt from the validated bank fields of the order's snapshot, never by editing the stored URL
 function withAmount(qr, amount, orderCode) {
   if (!qr) return qr;
-  const ok = /^\d{6}$/.test(String(qr.bankBin || '')) && /^\d{4,20}$/.test(String(qr.accountNo || ''));
-  const out = buildVietQr({ bankBin: qr.bankBin, bankShortName: qr.bankShortName, bankAccountNo: qr.accountNo, bankAccountName: qr.accountName }, amount, orderCode || qr.transferContent || '');
-  return ok ? out : { ...out, qrImageUrl: null, imageUrl: null };
+  // only a bank from the known (versioned) list gets a QR; its name comes from the BIN, never from stored text
+  const bank = /^\d{6}$/.test(String(qr.bankBin || '')) ? findBank(String(qr.bankBin)) : null;
+  const ok = !!bank && String(bank.bin) === String(qr.bankBin) && /^\d{4,20}$/.test(String(qr.accountNo || ''));
+  const out = buildVietQr({ bankBin: qr.bankBin, bankShortName: bank ? bank.shortName : qr.bankShortName, bankAccountNo: qr.accountNo, bankAccountName: qr.accountName }, amount, orderCode || qr.transferContent || '');
+  return ok ? out : { ...out, qrImageUrl: null, imageUrl: null, bankUnknown: true };
 }
 
 module.exports = {

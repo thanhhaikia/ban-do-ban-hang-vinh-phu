@@ -176,6 +176,52 @@ function fsyncDir(dir) {
   }
 }
 
+// Encrypted copy for off-server storage: AES-256-GCM, fresh random 12-byte nonce per file, 16-byte tag,
+// header bound as AAD. BACKUP_KEY = 32 bytes as 64 hex chars (keep it away from the backups).
+const ENC_MAGIC = Buffer.from('SNBK1\n');
+function backupKey(raw = process.env.BACKUP_KEY) {
+  if (!raw) return null;
+  if (!/^[0-9a-fA-F]{64}$/.test(raw)) throw new Error('BACKUP_KEY must be 64 hex characters (32 bytes)');
+  return Buffer.from(raw, 'hex');
+}
+function encryptFile(src, dest, key) {
+  const nonce = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  c.setAAD(ENC_MAGIC);
+  const body = Buffer.concat([c.update(fs.readFileSync(src)), c.final()]);
+  const fd = fs.openSync(dest, 'wx', 0o600);
+  try {
+    fs.writeSync(fd, Buffer.concat([ENC_MAGIC, nonce, body, c.getAuthTag()]));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return dest;
+}
+// a wrong key or a single changed byte fails here; nothing is written unless the whole file authenticates
+function decryptFile(src, dest, key) {
+  const buf = fs.readFileSync(src);
+  const h = ENC_MAGIC.length;
+  if (buf.length < h + 28 || !buf.subarray(0, h).equals(ENC_MAGIC)) throw new Error('Not an encrypted backup (bad header)');
+  const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(h, h + 12));
+  d.setAAD(ENC_MAGIC);
+  d.setAuthTag(buf.subarray(buf.length - 16));
+  let plain;
+  try {
+    plain = Buffer.concat([d.update(buf.subarray(h + 12, buf.length - 16)), d.final()]);
+  } catch (_) {
+    throw new Error('Encrypted backup failed authentication (wrong BACKUP_KEY or damaged file)');
+  }
+  const fd = fs.openSync(dest, 'wx', 0o600);
+  try {
+    fs.writeSync(fd, plain);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return dest;
+}
+
 // Online backup through SQLite's backup API (consistent even while the server is writing)
 async function backupDb(dbPath, dir, keepRaw = 14) {
   const k = Number(keepRaw);
@@ -194,8 +240,28 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
   fs.chmodSync(dest, 0o600);
   const check = verifyBackup(dest);
   // an invalid BACKUP_KEEP never prunes anything
+  // with BACKUP_KEY every backup also gets an encrypted copy (in BACKUP_OFFSITE_DIR when set: a mounted off-server folder)
+  const key = backupKey();
+  let encrypted = null;
+  if (key) {
+    const outDir = process.env.BACKUP_OFFSITE_DIR || dir;
+    fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    encrypted = encryptFile(dest, path.join(outDir, `${path.basename(dest)}.enc`), key);
+    // prove the copy decrypts to a valid database before trusting it
+    const probe = path.join(dir, `.probe-${process.pid}-${Date.now()}.sqlite`);
+    try {
+      decryptFile(encrypted, probe, key);
+      verifyBackup(probe);
+    } finally {
+      fs.rmSync(probe, { force: true });
+    }
+    if (keepValid) {
+      const encs = fs.readdirSync(outDir).filter((f) => /^db-.*\.sqlite\.enc$/.test(f)).sort().reverse();
+      for (const old of encs.slice(k)) fs.rmSync(path.join(outDir, old), { force: true });
+    }
+  }
   if (keepValid) for (const old of listBackups(dir).slice(k)) fs.rmSync(path.join(dir, old.file), { force: true });
-  return { file: path.basename(dest), path: dest, size: fs.statSync(dest).size, tables: check.tables };
+  return { file: path.basename(dest), path: dest, size: fs.statSync(dest).size, tables: check.tables, encrypted };
 }
 
 // Restore holds the exclusive lock (server cannot start meanwhile), verifies the copy, snapshots the current
@@ -264,4 +330,4 @@ async function restoreDb(file, dbPath) {
 
 const backupDir = (dbPath) => process.env.BACKUP_DIR || path.join(path.dirname(dbPath), 'backups');
 
-module.exports = { readTokenEpoch, acquireLock, lockDbPath, parseTrustProxy, verifyBackup, listBackups, backupDb, restoreDb, backupDir, writeServerLock, serverRunning, lockPath, REQUIRED_TABLES };
+module.exports = { backupKey, encryptFile, decryptFile, readTokenEpoch, acquireLock, lockDbPath, parseTrustProxy, verifyBackup, listBackups, backupDb, restoreDb, backupDir, writeServerLock, serverRunning, lockPath, REQUIRED_TABLES };
