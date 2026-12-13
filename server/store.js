@@ -1,0 +1,452 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { CENTER, MAX_RADIUS_KM, findCategory, findBank } = require('./config');
+const {
+  haversineKm,
+  roundKm,
+  computeShipping,
+  buildGoogleMapsUrl
+} = require('./utils/geo');
+const { formatKeywordsString, parseKeywordList, toUpperAsciiName } = require('./utils/text');
+
+const DATA_DIR = path.join(__dirname, 'data');
+const DB_PATH = path.join(DATA_DIR, 'db.json');
+
+let dbCache = null;
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function saveDb(db = dbCache) {
+  if (!db) return;
+  ensureDataDir();
+  db.meta = db.meta || {};
+  db.meta.updatedAt = new Date().toISOString();
+  const payload = JSON.stringify(db, null, 2);
+  const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, DB_PATH);
+  } catch (_) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch (__) {}
+    fs.writeFileSync(DB_PATH, payload, 'utf8');
+  }
+}
+
+function loadDb() {
+  if (dbCache) return dbCache;
+  ensureDataDir();
+
+  if (fs.existsSync(DB_PATH)) {
+    try {
+      const raw = fs.readFileSync(DB_PATH, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.shops) && parsed.shops.length > 0) {
+        dbCache = parsed;
+      }
+    } catch (err) {
+      console.error('[store] Failed to parse existing db.json, re-seeding:', err.message);
+    }
+  }
+
+  if (!dbCache) {
+    const { buildInitialDatabase } = require('./data/seed');
+    dbCache = buildInitialDatabase();
+    saveDb(dbCache);
+  }
+
+  dbCache.meta = dbCache.meta || {};
+  if (!dbCache.meta.authSecret) {
+    dbCache.meta.authSecret = crypto.randomBytes(32).toString('hex');
+    saveDb(dbCache);
+  }
+  dbCache.shops = Array.isArray(dbCache.shops) ? dbCache.shops : [];
+  dbCache.products = Array.isArray(dbCache.products) ? dbCache.products : [];
+  dbCache.orders = Array.isArray(dbCache.orders) ? dbCache.orders : [];
+  dbCache.searchMisses = Array.isArray(dbCache.searchMisses) ? dbCache.searchMisses : [];
+  dbCache.auditLogs = Array.isArray(dbCache.auditLogs) ? dbCache.auditLogs : [];
+
+  return dbCache;
+}
+
+function resetDbFromSeed() {
+  const { buildInitialDatabase } = require('./data/seed');
+  dbCache = buildInitialDatabase();
+  saveDb(dbCache);
+  return dbCache;
+}
+
+function getAuthSecret() {
+  const db = loadDb();
+  return db.meta.authSecret;
+}
+
+function generateId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function generateOrderCode(existingOrders = []) {
+  const existingSet = new Set(
+    existingOrders.map((o) => String(o.orderCode || '').toUpperCase())
+  );
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let suffix = '';
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+    const code = `VP-${suffix}`;
+    if (!existingSet.has(code)) return code;
+  }
+  return `VP-${Date.now().toString(36).toUpperCase()}`;
+}
+
+function normalizeUnitOptions(rawOptions, primaryUnit, primaryPrice) {
+  const baseUnit = String(primaryUnit || 'Sản phẩm').trim() || 'Sản phẩm';
+  const basePrice = Math.max(0, Math.round(Number(primaryPrice) || 0));
+
+  let parsed = [];
+  if (Array.isArray(rawOptions)) {
+    parsed = rawOptions;
+  } else if (typeof rawOptions === 'string' && rawOptions.trim()) {
+    const trimmed = rawOptions.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const j = JSON.parse(trimmed);
+        if (Array.isArray(j)) parsed = j;
+      } catch (_) {}
+    }
+    if (!parsed.length) {
+      parsed = trimmed.split(',').map((part) => {
+        const [u, p] = part.split(':').map((s) => s.trim());
+        return {
+          unit: u,
+          price: p && Number.isFinite(Number(p)) ? Number(p) : basePrice
+        };
+      });
+    }
+  }
+
+  const clean = [];
+  const seen = new Set();
+
+  for (const item of parsed) {
+    if (!item) continue;
+    const unitName =
+      typeof item === 'string'
+        ? item.trim()
+        : String(item.unit || item.name || item.label || '').trim();
+    if (!unitName) continue;
+    const key = unitName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const itemPrice =
+      typeof item === 'object' && item.price !== undefined && item.price !== ''
+        ? Math.max(0, Math.round(Number(item.price) || 0))
+        : basePrice;
+
+    const rawFactor =
+      typeof item === 'object' && item.conversionFactor !== undefined && item.conversionFactor !== ''
+        ? Number(item.conversionFactor)
+        : 1;
+    const conversionFactor = Number.isFinite(rawFactor) && rawFactor > 0 ? rawFactor : 1;
+
+    clean.push({
+      unit: unitName,
+      price: itemPrice,
+      conversionFactor,
+      note: typeof item === 'object' && item.note ? String(item.note).trim() : ''
+    });
+  }
+
+  if (!seen.has(baseUnit.toLowerCase())) {
+    clean.unshift({ unit: baseUnit, price: basePrice, conversionFactor: 1, note: '' });
+  }
+
+  return clean;
+}
+
+function normalizeProductInput(input, shopId, shopCategory, existingProduct = null) {
+  const now = new Date().toISOString();
+  const base = existingProduct || {};
+
+  const name =
+    input.name !== undefined ? String(input.name).trim() : String(base.name || '').trim();
+  const unit =
+    input.unit !== undefined
+      ? String(input.unit).trim() || 'Sản phẩm'
+      : String(base.unit || 'Sản phẩm');
+  const price =
+    input.price !== undefined
+      ? Math.max(0, Math.round(Number(input.price) || 0))
+      : Math.max(0, Math.round(Number(base.price) || 0));
+
+  const wholesalePrice =
+    input.wholesalePrice !== undefined
+      ? input.wholesalePrice === '' || input.wholesalePrice === null
+        ? null
+        : Math.max(0, Math.round(Number(input.wholesalePrice) || 0))
+      : base.wholesalePrice !== undefined
+        ? base.wholesalePrice
+        : null;
+
+  const wholesaleMinQty =
+    input.wholesaleMinQty !== undefined
+      ? input.wholesaleMinQty === '' || input.wholesaleMinQty === null
+        ? null
+        : Math.max(1, Math.round(Number(input.wholesaleMinQty) || 1))
+      : base.wholesaleMinQty !== undefined
+        ? base.wholesaleMinQty
+        : null;
+
+  const stockQty =
+    input.stockQty !== undefined && input.stockQty !== ''
+      ? Math.max(0, Math.round(Number(input.stockQty) || 0))
+      : base.stockQty !== undefined
+        ? base.stockQty
+        : 50;
+
+  let inStock;
+  if (input.inStock !== undefined) {
+    if (typeof input.inStock === 'string') {
+      inStock = input.inStock !== 'false' && input.inStock !== '0';
+    } else {
+      inStock = Boolean(input.inStock);
+    }
+  } else if (base.inStock !== undefined) {
+    inStock = Boolean(base.inStock);
+  } else {
+    inStock = stockQty > 0;
+  }
+
+  const keywords =
+    input.keywords !== undefined
+      ? formatKeywordsString(input.keywords)
+      : formatKeywordsString(base.keywords);
+
+  const unitOptions =
+    input.unitOptions !== undefined
+      ? normalizeUnitOptions(input.unitOptions, unit, price)
+      : normalizeUnitOptions(base.unitOptions, unit, price);
+
+  const skuRaw =
+    input.sku !== undefined ? String(input.sku).trim() : String(base.sku || '').trim();
+  const sku =
+    skuRaw ||
+    `SKU-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+  const priceChanged =
+    !existingProduct ||
+    price !== Math.round(Number(base.price) || 0) ||
+    input.unitOptions !== undefined;
+  const priceUpdatedAt =
+    input.priceUpdatedAt !== undefined && String(input.priceUpdatedAt).trim()
+      ? String(input.priceUpdatedAt).trim()
+      : priceChanged
+        ? now
+        : base.priceUpdatedAt || base.updatedAt || base.createdAt || now;
+
+  return {
+    id: base.id || generateId('prod'),
+    shopId,
+    sku,
+    templateId:
+      input.templateId !== undefined ? String(input.templateId || '').trim() : String(base.templateId || ''),
+    name,
+    keywords,
+    keywordList: parseKeywordList(keywords),
+    category:
+      input.category !== undefined && String(input.category).trim()
+        ? String(input.category).trim()
+        : base.category || shopCategory || 'tap_hoa',
+    customCategoryId:
+      input.customCategoryId !== undefined
+        ? String(input.customCategoryId || '').trim()
+        : String(base.customCategoryId || ''),
+    customCategoryName:
+      input.customCategoryName !== undefined
+        ? String(input.customCategoryName || '').trim()
+        : String(base.customCategoryName || ''),
+    origin:
+      input.origin !== undefined ? String(input.origin || '').trim() : String(base.origin || ''),
+    storageType:
+      input.storageType !== undefined
+        ? String(input.storageType || '').trim()
+        : String(base.storageType || ''),
+    brand:
+      input.brand !== undefined ? String(input.brand).trim() : String(base.brand || ''),
+    unit,
+    baseUnit:
+      input.baseUnit !== undefined && String(input.baseUnit).trim()
+        ? String(input.baseUnit).trim()
+        : base.baseUnit || unit,
+    unitOptions,
+    price,
+    wholesalePrice,
+    wholesaleMinQty,
+    stockQty,
+    inStock,
+    imageUrl:
+      input.imageUrl !== undefined
+        ? String(input.imageUrl).trim()
+        : String(base.imageUrl || ''),
+    spec:
+      input.spec !== undefined ? String(input.spec).trim() : String(base.spec || ''),
+    deliveryNote:
+      input.deliveryNote !== undefined
+        ? String(input.deliveryNote).trim()
+        : String(base.deliveryNote || ''),
+    priceUpdatedAt,
+    createdAt: base.createdAt || now,
+    updatedAt: now
+  };
+}
+
+function normalizeBankFields(input, existing = {}) {
+  const rawBin = input.bankBin !== undefined ? String(input.bankBin).trim() : existing.bankBin;
+  const rawShort =
+    input.bankShortName !== undefined
+      ? String(input.bankShortName).trim()
+      : existing.bankShortName;
+
+  const matched = findBank(rawBin) || findBank(rawShort);
+  const bankBin = matched ? matched.bin : rawBin || '970436';
+  const bankShortName = matched ? matched.shortName : rawShort || 'Vietcombank';
+  const bankAccountNo =
+    input.bankAccountNo !== undefined
+      ? String(input.bankAccountNo).replace(/\s+/g, '')
+      : String(existing.bankAccountNo || '');
+  const rawAccName =
+    input.bankAccountName !== undefined
+      ? String(input.bankAccountName).trim()
+      : String(existing.bankAccountName || input.ownerName || existing.ownerName || '');
+  const bankAccountName = rawAccName ? toUpperAsciiName(rawAccName) : '';
+
+  return {
+    bankBin,
+    bankShortName,
+    bankAccountNo,
+    bankAccountName
+  };
+}
+
+function isShopPubliclyVisible(shop) {
+  if (!shop) return false;
+  if (shop.active === false || shop.isMember === false) return false;
+  const status = shop.verificationStatus || 'approved';
+  return status === 'approved';
+}
+
+function enrichProductFreshness(product) {
+  if (!product) return product;
+  const updatedIso = product.priceUpdatedAt || product.updatedAt || product.createdAt;
+  let priceAgeDays = 0;
+  if (updatedIso) {
+    const ms = Date.now() - new Date(updatedIso).getTime();
+    if (Number.isFinite(ms) && ms > 0) {
+      priceAgeDays = Math.floor(ms / (24 * 60 * 60 * 1000));
+    }
+  }
+  return {
+    ...product,
+    priceUpdatedAt: updatedIso || null,
+    priceAgeDays,
+    isPriceStale: priceAgeDays > 7
+  };
+}
+
+function formatShopPublic(shop, allProducts = [], options = {}) {
+  const {
+    refLat = CENTER.lat,
+    refLng = CENTER.lng,
+    includeProducts = false,
+    includeInactiveProducts = false
+  } = options;
+
+  const { passwordHash, demoPasswordHint, ...rawSafe } = shop;
+  const safeShop = includeInactiveProducts
+    ? rawSafe
+    : (() => {
+        const { businessCode, ...pubOnly } = rawSafe;
+        return pubOnly;
+      })();
+  const cat = findCategory(safeShop.category);
+  const bank = findBank(safeShop.bankBin) || findBank(safeShop.bankShortName);
+
+  const shopProducts = allProducts
+    .filter((p) => p.shopId === safeShop.id)
+    .map(enrichProductFreshness);
+  const visibleProducts = includeInactiveProducts
+    ? shopProducts
+    : shopProducts.filter((p) => p.inStock !== false);
+
+  const distanceFromCenterKm = roundKm(
+    haversineKm(CENTER.lat, CENTER.lng, safeShop.lat, safeShop.lng)
+  );
+  const exactRefDist = haversineKm(refLat, refLng, safeShop.lat, safeShop.lng);
+  const distanceKm = roundKm(exactRefDist);
+  const shippingInfo = computeShipping(safeShop, exactRefDist);
+
+  const sampleTags = shopProducts.slice(0, 6).map((p) => p.name);
+  const verificationStatus = safeShop.verificationStatus || 'approved';
+
+  const result = {
+    ...safeShop,
+    name: safeShop.shopName, // helpful alias for map popups/cards
+    landmark: safeShop.landmark || '',
+    customCategories: Array.isArray(safeShop.customCategories) ? safeShop.customCategories : [],
+    isMember: true,
+    verificationStatus,
+    verifiedMember: verificationStatus === 'approved',
+    isDemo: Boolean(safeShop.isDemo),
+    active: safeShop.active !== false,
+    categoryName: cat ? cat.name : safeShop.category,
+    categoryShortName: cat ? cat.shortName : safeShop.category,
+    categoryIcon: cat ? cat.icon : '🏪',
+    categoryColor: cat ? cat.color : '#0284c7',
+    bankName: bank ? bank.name : safeShop.bankShortName,
+    distanceFromCenterKm,
+    withinCoverage: distanceFromCenterKm <= MAX_RADIUS_KM,
+    distanceKm,
+    estimatedShipFee: shippingInfo.estimatedShipFee,
+    canDeliverToCustomer: shippingInfo.canDeliverToCustomer,
+    productCount: shopProducts.length,
+    inStockCount: shopProducts.filter((p) => p.inStock !== false && Number(p.stockQty) > 0)
+      .length,
+    sampleTags,
+    googleMapsUrl: buildGoogleMapsUrl(safeShop.lat, safeShop.lng)
+  };
+
+  if (includeProducts) {
+    result.products = visibleProducts;
+  }
+
+  return result;
+}
+
+module.exports = {
+  DATA_DIR,
+  DB_PATH,
+  loadDb,
+  saveDb,
+  resetDbFromSeed,
+  getAuthSecret,
+  generateId,
+  generateOrderCode,
+  normalizeUnitOptions,
+  normalizeProductInput,
+  normalizeBankFields,
+  isShopPubliclyVisible,
+  enrichProductFreshness,
+  formatShopPublic
+};

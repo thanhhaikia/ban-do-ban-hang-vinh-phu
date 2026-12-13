@@ -1,0 +1,1688 @@
+'use strict';
+
+const path = require('path');
+const fs = require('fs');
+const express = require('express');
+const cors = require('cors');
+
+const {
+  CENTER,
+  MAX_RADIUS_KM,
+  RADIUS_FILTERS,
+  VERIFICATION_STATUSES,
+  ADMIN_CREDENTIALS,
+  CATEGORIES,
+  BANKS,
+  PAYMENT_METHODS,
+  ORDER_STATUSES,
+  PAYMENT_STATUSES,
+  QUICK_SUGGESTIONS,
+  findCategory
+} = require('./config');
+
+const {
+  loadCatalogTemplates,
+  buildUnitOptionsFromTemplate
+} = require('./utils/catalog');
+
+const {
+  haversineKm,
+  roundKm,
+  isValidLatLng,
+  validateWithinCoverage,
+  computeShipping,
+  buildGoogleMapsUrl,
+  buildGoogleDirectionsUrl
+} = require('./utils/geo');
+
+const {
+  normalizeVi,
+  tokenizeQuery,
+  buildShopSearchText,
+  matchesAllTokens,
+  scoreProductMatch
+} = require('./utils/text');
+
+const {
+  hashPassword,
+  verifyPassword,
+  createToken,
+  verifyToken,
+  extractBearerToken,
+  normalizePhone
+} = require('./utils/auth');
+
+const { buildVietQr } = require('./utils/vietqr');
+
+const {
+  loadDb,
+  saveDb,
+  getAuthSecret,
+  generateId,
+  generateOrderCode,
+  normalizeProductInput,
+  normalizeBankFields,
+  isShopPubliclyVisible,
+  formatShopPublic
+} = require('./store');
+
+const app = express();
+const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+// Bootstrap DB on startup
+loadDb();
+
+// ============================================================================
+// Auth Middleware (CRITICAL: Member-only Shop Guard)
+// ============================================================================
+function requireMemberShop(req, res, next) {
+  const token = extractBearerToken(req);
+  if (!token) {
+    return res.status(401).json({
+      error:
+        'Chỉ cửa hàng thành viên đã đăng ký & đăng nhập mới được phép ghim vị trí hoặc cập nhật bảng khai kê mặt hàng lên bản đồ.',
+      code: 'AUTH_REQUIRED'
+    });
+  }
+
+  const verified = verifyToken(token, getAuthSecret());
+  if (!verified) {
+    return res.status(401).json({
+      error: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.',
+      code: 'INVALID_TOKEN'
+    });
+  }
+
+  const db = loadDb();
+  const shop = db.shops.find((s) => s.id === verified.shopId && s.active !== false);
+  if (!shop) {
+    return res.status(401).json({
+      error: 'Không tìm thấy tài khoản cửa hàng thành viên.',
+      code: 'SHOP_NOT_FOUND'
+    });
+  }
+
+  req.shop = shop;
+  req.db = db;
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  const token = extractBearerToken(req);
+  if (!token) {
+    return res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản Quản trị (Admin).', code: 'ADMIN_AUTH_REQUIRED' });
+  }
+  const verified = verifyToken(token, getAuthSecret());
+  if (!verified || verified.shopId !== '__ADMIN__') {
+    return res.status(403).json({ error: 'Token không có quyền quản trị Admin.', code: 'ADMIN_FORBIDDEN' });
+  }
+  req.db = loadDb();
+  next();
+}
+
+function recordAuditLog(db, { actor, action, shopId, shopName, detail }) {
+  db.auditLogs = Array.isArray(db.auditLogs) ? db.auditLogs : [];
+  db.auditLogs.unshift({
+    id: generateId('audit'),
+    actor: actor || 'system',
+    action,
+    shopId: shopId || '',
+    shopName: shopName || '',
+    detail: detail || '',
+    at: new Date().toISOString()
+  });
+  if (db.auditLogs.length > 300) {
+    db.auditLogs = db.auditLogs.slice(0, 300);
+  }
+}
+
+function recordSearchMiss(db, query) {
+  const clean = String(query || '').trim();
+  if (!clean || clean.length < 2) return;
+  const norm = normalizeVi(clean);
+  if (!norm) return;
+  db.searchMisses = Array.isArray(db.searchMisses) ? db.searchMisses : [];
+  const existing = db.searchMisses.find((m) => normalizeVi(m.query) === norm);
+  const now = new Date().toISOString();
+  if (existing) {
+    existing.count = (Number(existing.count) || 0) + 1;
+    existing.lastSearchedAt = now;
+  } else {
+    db.searchMisses.push({ query: clean, count: 1, lastSearchedAt: now });
+  }
+  if (db.searchMisses.length > 200) {
+    db.searchMisses.sort((a, b) => (b.count || 0) - (a.count || 0));
+    db.searchMisses = db.searchMisses.slice(0, 200);
+  }
+  saveDb(db);
+}
+
+// ============================================================================
+// 1. Platform Config & Metadata
+// ============================================================================
+app.get('/api/health', (req, res) => {
+  const db = loadDb();
+  res.json({
+    ok: true,
+    service: 'vinh-phu-binh-trung-sales-map-api',
+    center: CENTER,
+    maxRadiusKm: MAX_RADIUS_KM,
+    counts: {
+      shops: db.shops.length,
+      products: db.products.length,
+      orders: db.orders.length
+    }
+  });
+});
+
+app.get('/api/config', (req, res) => {
+  const db = loadDb();
+  const demoShops = db.shops.slice(0, 5).map((s) => ({
+    shopId: s.id,
+    shopName: s.shopName,
+    phone: s.phone,
+    email: s.email,
+    commune: s.commune,
+    category: s.category,
+    demoPassword: s.demoPasswordHint || '123456'
+  }));
+
+  res.json({
+    center: {
+      name: CENTER.name,
+      shortName: CENTER.shortName,
+      commune: CENTER.commune,
+      district: CENTER.district,
+      province: CENTER.province,
+      lat: CENTER.lat,
+      lng: CENTER.lng
+    },
+    maxRadiusKm: MAX_RADIUS_KM,
+    radiusFilters: RADIUS_FILTERS,
+    verificationStatuses: VERIFICATION_STATUSES,
+    categories: CATEGORIES,
+    banks: BANKS,
+    paymentMethods: PAYMENT_METHODS,
+    orderStatuses: ORDER_STATUSES,
+    paymentStatuses: PAYMENT_STATUSES,
+    quickSuggestions: QUICK_SUGGESTIONS,
+    memberPolicy:
+      'Chỉ cửa hàng đăng ký tài khoản thành viên mới được ghim vị trí và cập nhật bảng giá mặt hàng lên bản đồ.',
+    demoCredentials: demoShops[0]
+      ? {
+          login: demoShops[0].phone,
+          email: demoShops[0].email,
+          password: demoShops[0].demoPassword,
+          shopName: demoShops[0].shopName
+        }
+      : { login: '0905111222', password: '123456' },
+    demoShops
+  });
+});
+
+// ============================================================================
+// 2. Member-only Shop Auth & Profile Guard
+// ============================================================================
+app.post('/api/auth/register', (req, res) => {
+  const db = loadDb();
+  const body = req.body || {};
+
+  const shopName = String(body.shopName || body.name || '').trim();
+  const phone = normalizePhone(body.phone);
+  const email = body.email ? String(body.email).trim().toLowerCase() : '';
+  const password = String(body.password || '');
+
+  if (!shopName) {
+    return res.status(400).json({ error: 'Vui lòng nhập tên cửa hàng / hộ kinh doanh.' });
+  }
+  if (!phone || phone.length < 9) {
+    return res.status(400).json({ error: 'Vui lòng nhập số điện thoại hợp lệ (tối thiểu 9 chữ số).' });
+  }
+  if (!password || password.length < 4) {
+    return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 4 ký tự.' });
+  }
+
+  // Enforce <= 30km from Vinh Phú, Bình Trung center
+  const geoCheck = validateWithinCoverage(body.lat, body.lng, CENTER, MAX_RADIUS_KM);
+  if (!geoCheck.ok) {
+    return res.status(400).json({
+      error: geoCheck.error,
+      code: 'OUT_OF_COVERAGE_RADIUS',
+      distanceFromCenterKm: geoCheck.distanceFromCenterKm,
+      maxRadiusKm: MAX_RADIUS_KM,
+      center: CENTER
+    });
+  }
+
+  // Check duplicate phone or email
+  const dupPhone = db.shops.find((s) => normalizePhone(s.phone) === phone);
+  if (dupPhone) {
+    return res.status(409).json({
+      error: `Số điện thoại ${phone} đã được đăng ký cho cửa hàng "${dupPhone.shopName}".`
+    });
+  }
+  if (email) {
+    const dupEmail = db.shops.find(
+      (s) => s.email && String(s.email).toLowerCase() === email
+    );
+    if (dupEmail) {
+      return res.status(409).json({
+        error: `Email ${email} đã được đăng ký cho cửa hàng khác.`
+      });
+    }
+  }
+
+  const validCat = findCategory(body.category);
+  const category = validCat ? validCat.id : String(body.category || 'tap_hoa').trim() || 'tap_hoa';
+  const ownerName = String(body.ownerName || `Chủ shop ${shopName}`).trim();
+  const bankFields = normalizeBankFields({ ...body, ownerName });
+  const now = new Date().toISOString();
+
+  const newShop = {
+    id: generateId('shop'),
+    ownerName,
+    phone,
+    email,
+    passwordHash: hashPassword(password),
+    shopName,
+    businessCode: String(body.businessCode || '').trim(),
+    category,
+    description: String(body.description || '').trim(),
+    address: String(body.address || `${body.commune || 'Thăng Bình'}, Quảng Nam`).trim(),
+    landmark: String(body.landmark || '').trim(),
+    commune: String(body.commune || 'Xã Bình Trung').trim(),
+    lat: geoCheck.lat,
+    lng: geoCheck.lng,
+    openHours: String(body.openHours || '06:30 - 21:00').trim(),
+    deliveryRadiusKm:
+      body.deliveryRadiusKm !== undefined && body.deliveryRadiusKm !== ''
+        ? Math.min(MAX_RADIUS_KM, Math.max(1, Number(body.deliveryRadiusKm) || 15))
+        : 15,
+    baseShipFee:
+      body.baseShipFee !== undefined && body.baseShipFee !== ''
+        ? Math.max(0, Math.round(Number(body.baseShipFee) || 0))
+        : 10000,
+    shipFeePerKm:
+      body.shipFeePerKm !== undefined && body.shipFeePerKm !== ''
+        ? Math.max(0, Math.round(Number(body.shipFeePerKm) || 0))
+        : 3000,
+    freeShipMinOrder:
+      body.freeShipMinOrder !== undefined && body.freeShipMinOrder !== ''
+        ? Math.max(0, Math.round(Number(body.freeShipMinOrder) || 0))
+        : 300000,
+    ...bankFields,
+    customCategories: [],
+    isMember: true,
+    isDemo: false,
+    verificationStatus: 'pending',
+    verifiedMember: false,
+    active: true,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  db.shops.push(newShop);
+  recordAuditLog(db, {
+    actor: `shop:${newShop.phone}`,
+    action: 'SHOP_REGISTERED',
+    shopId: newShop.id,
+    shopName: newShop.shopName,
+    detail: `Đăng ký mới (${newShop.commune}, SĐT ${newShop.phone}) — trạng thái chờ Admin duyệt`
+  });
+  saveDb(db);
+
+  const token = createToken(newShop.id, getAuthSecret());
+  const formattedShop = formatShopPublic(newShop, db.products, {
+    includeProducts: true,
+    includeInactiveProducts: true
+  });
+
+  return res.status(201).json({
+    token,
+    shop: formattedShop
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const db = loadDb();
+  const body = req.body || {};
+  const rawLogin = String(
+    body.login || body.phone || body.email || body.username || ''
+  ).trim();
+  const password = String(body.password || '');
+
+  if (!rawLogin || !password) {
+    return res
+      .status(400)
+      .json({ error: 'Vui lòng nhập số điện thoại (hoặc email) và mật khẩu.' });
+  }
+
+  const normalizedPhoneLogin = normalizePhone(rawLogin);
+  const lowerLogin = rawLogin.toLowerCase();
+
+  const shop = db.shops.find(
+    (s) =>
+      s.active !== false &&
+      (normalizePhone(s.phone) === normalizedPhoneLogin ||
+        (s.email && String(s.email).toLowerCase() === lowerLogin))
+  );
+
+  if (!shop || !verifyPassword(password, shop.passwordHash)) {
+    return res
+      .status(401)
+      .json({ error: 'Thông tin đăng nhập hoặc mật khẩu không chính xác.' });
+  }
+
+  const token = createToken(shop.id, getAuthSecret());
+  const formattedShop = formatShopPublic(shop, db.products, {
+    includeProducts: true,
+    includeInactiveProducts: true
+  });
+
+  return res.json({
+    token,
+    shop: formattedShop
+  });
+});
+
+app.get('/api/auth/me', requireMemberShop, (req, res) => {
+  const formattedShop = formatShopPublic(req.shop, req.db.products, {
+    includeProducts: true,
+    includeInactiveProducts: true
+  });
+  res.json({ shop: formattedShop });
+});
+
+app.get('/api/shops/me', requireMemberShop, (req, res) => {
+  const formattedShop = formatShopPublic(req.shop, req.db.products, {
+    includeProducts: true,
+    includeInactiveProducts: true
+  });
+  res.json({ shop: formattedShop });
+});
+
+app.put('/api/shops/me', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  const body = req.body || {};
+
+  const sensitiveChanges = [];
+  const prevPhone = shop.phone;
+  const prevLat = shop.lat;
+  const prevLng = shop.lng;
+  const prevBankNo = shop.bankAccountNo;
+
+  // Validate coordinates if updated
+  if (body.lat !== undefined || body.lng !== undefined) {
+    const nextLat = body.lat !== undefined ? body.lat : shop.lat;
+    const nextLng = body.lng !== undefined ? body.lng : shop.lng;
+    const geoCheck = validateWithinCoverage(nextLat, nextLng, CENTER, MAX_RADIUS_KM);
+    if (!geoCheck.ok) {
+      return res.status(400).json({
+        error: geoCheck.error,
+        code: 'OUT_OF_COVERAGE_RADIUS',
+        distanceFromCenterKm: geoCheck.distanceFromCenterKm,
+        maxRadiusKm: MAX_RADIUS_KM
+      });
+    }
+    shop.lat = geoCheck.lat;
+    shop.lng = geoCheck.lng;
+    if (shop.lat !== prevLat || shop.lng !== prevLng) {
+      sensitiveChanges.push(`Tọa độ: (${prevLat},${prevLng}) → (${shop.lat},${shop.lng})`);
+    }
+  }
+
+  if (body.phone !== undefined) {
+    const nextPhone = normalizePhone(body.phone);
+    if (!nextPhone || nextPhone.length < 9) {
+      return res.status(400).json({ error: 'Số điện thoại không hợp lệ.' });
+    }
+    const conflict = db.shops.find(
+      (s) => s.id !== shop.id && normalizePhone(s.phone) === nextPhone
+    );
+    if (conflict) {
+      return res.status(409).json({ error: 'Số điện thoại này đã thuộc về cửa hàng khác.' });
+    }
+    shop.phone = nextPhone;
+  }
+
+  if (body.email !== undefined) {
+    const nextEmail = String(body.email || '').trim().toLowerCase();
+    if (nextEmail) {
+      const conflict = db.shops.find(
+        (s) => s.id !== shop.id && s.email && s.email.toLowerCase() === nextEmail
+      );
+      if (conflict) {
+        return res.status(409).json({ error: 'Email này đã thuộc về cửa hàng khác.' });
+      }
+    }
+    shop.email = nextEmail;
+  }
+
+  if (body.shopName !== undefined || body.name !== undefined) {
+    const nextName = String(body.shopName ?? body.name).trim();
+    if (!nextName) {
+      return res.status(400).json({ error: 'Tên cửa hàng không được để trống.' });
+    }
+    shop.shopName = nextName;
+  }
+
+  const stringFields = [
+    'ownerName',
+    'businessCode',
+    'description',
+    'address',
+    'landmark',
+    'commune',
+    'openHours'
+  ];
+  for (const field of stringFields) {
+    if (body[field] !== undefined) {
+      shop[field] = String(body[field]).trim();
+    }
+  }
+
+  if (body.category !== undefined && String(body.category).trim()) {
+    const validCat = findCategory(body.category);
+    shop.category = validCat ? validCat.id : String(body.category).trim();
+  }
+
+  if (body.deliveryRadiusKm !== undefined && body.deliveryRadiusKm !== '') {
+    shop.deliveryRadiusKm = Math.min(MAX_RADIUS_KM, Math.max(1, Number(body.deliveryRadiusKm) || 15));
+  }
+  if (body.baseShipFee !== undefined && body.baseShipFee !== '') {
+    shop.baseShipFee = Math.max(0, Math.round(Number(body.baseShipFee) || 0));
+  }
+  if (body.shipFeePerKm !== undefined && body.shipFeePerKm !== '') {
+    shop.shipFeePerKm = Math.max(0, Math.round(Number(body.shipFeePerKm) || 0));
+  }
+  if (body.freeShipMinOrder !== undefined && body.freeShipMinOrder !== '') {
+    shop.freeShipMinOrder = Math.max(0, Math.round(Number(body.freeShipMinOrder) || 0));
+  }
+
+  if (body.password && String(body.password).length >= 4) {
+    shop.passwordHash = hashPassword(String(body.password));
+  }
+
+  if (
+    body.bankBin !== undefined ||
+    body.bankShortName !== undefined ||
+    body.bankAccountNo !== undefined ||
+    body.bankAccountName !== undefined
+  ) {
+    Object.assign(shop, normalizeBankFields(body, shop));
+    if (shop.bankAccountNo !== prevBankNo) {
+      sensitiveChanges.push(`STK VietQR: ${prevBankNo || '(trống)'} → ${shop.bankAccountNo}`);
+    }
+  }
+  if (shop.phone !== prevPhone) {
+    sensitiveChanges.push(`SĐT: ${prevPhone} → ${shop.phone}`);
+  }
+  if (sensitiveChanges.length > 0) {
+    recordAuditLog(db, {
+      actor: `shop:${shop.phone}`,
+      action: 'SENSITIVE_PROFILE_UPDATED',
+      shopId: shop.id,
+      shopName: shop.shopName,
+      detail: sensitiveChanges.join(' | ')
+    });
+  }
+
+  shop.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  const formattedShop = formatShopPublic(shop, db.products, {
+    includeProducts: true,
+    includeInactiveProducts: true
+  });
+  return res.json({ shop: formattedShop });
+});
+
+// Explicit guard if someone attempts direct unauthenticated POST /api/shops
+app.post('/api/shops', (req, res) => {
+  return res.status(401).json({
+    error:
+      'Chỉ cửa hàng đăng ký tài khoản thành viên (POST /api/auth/register) mới được ghim cửa hàng lên bản đồ.',
+    code: 'MEMBER_REGISTRATION_REQUIRED'
+  });
+});
+
+// ============================================================================
+// 2B. Standard Catalog Templates (115 CSV items) & Shop Custom Categories
+// ============================================================================
+app.get('/api/catalog-templates', (req, res) => {
+  const templates = loadCatalogTemplates();
+  const q = normalizeVi(req.query.q || '');
+  const cat = String(req.query.category || '').trim().toLowerCase();
+  const filtered = templates.filter((t) => {
+    if (cat && cat !== 'all' && t.category !== cat) return false;
+    if (q) {
+      const hay = normalizeVi(`${t.name} ${t.aliases} ${t.rawCategory}`);
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  res.json({ total: filtered.length, templates: filtered });
+});
+
+app.get('/api/shops/me/categories', requireMemberShop, (req, res) => {
+  const customCategories = Array.isArray(req.shop.customCategories)
+    ? req.shop.customCategories
+    : [];
+  res.json({
+    standardCategories: CATEGORIES,
+    customCategories
+  });
+});
+
+app.post('/api/shops/me/categories', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  const body = req.body || {};
+  const name = String(body.name || '').trim();
+  const parentCategoryId = String(body.parentCategoryId || shop.category || 'tap_hoa').trim();
+
+  if (!name || name.length < 2) {
+    return res.status(400).json({ error: 'Vui lòng nhập tên danh mục riêng (ít nhất 2 ký tự).' });
+  }
+  const parent = findCategory(parentCategoryId);
+  if (!parent) {
+    return res.status(400).json({ error: 'Danh mục chuẩn cha (parentCategoryId) không hợp lệ.' });
+  }
+
+  shop.customCategories = Array.isArray(shop.customCategories) ? shop.customCategories : [];
+  const dup = shop.customCategories.find(
+    (c) => normalizeVi(c.name) === normalizeVi(name)
+  );
+  if (dup) {
+    return res.status(409).json({ error: `Danh mục riêng "${name}" đã tồn tại trong shop của bạn.` });
+  }
+
+  const created = {
+    id: generateId('ccat'),
+    name,
+    parentCategoryId: parent.id,
+    parentCategoryName: parent.shortName,
+    createdAt: new Date().toISOString()
+  };
+  shop.customCategories.push(created);
+  shop.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  return res.status(201).json({
+    category: created,
+    customCategories: shop.customCategories
+  });
+});
+
+app.delete('/api/shops/me/categories/:catId', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  shop.customCategories = Array.isArray(shop.customCategories) ? shop.customCategories : [];
+  const before = shop.customCategories.length;
+  shop.customCategories = shop.customCategories.filter((c) => c.id !== req.params.catId);
+  if (shop.customCategories.length === before) {
+    return res.status(404).json({ error: 'Không tìm thấy danh mục riêng cần xóa.' });
+  }
+  saveDb(db);
+  return res.json({ ok: true, customCategories: shop.customCategories });
+});
+
+app.post('/api/shops/me/products/from-template', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  const body = req.body || {};
+  const templates = loadCatalogTemplates();
+  const tpl = templates.find((t) => t.id === body.templateId);
+  if (!tpl) {
+    return res.status(404).json({ error: 'Không tìm thấy mặt hàng mẫu trong danh mục chuẩn.' });
+  }
+  if (body.price === undefined || body.price === '' || Number(body.price) < 0) {
+    return res.status(400).json({ error: 'Vui lòng nhập giá bán thực tế cho mặt hàng (>= 0).' });
+  }
+
+  const basePrice = Math.max(0, Math.round(Number(body.price) || 0));
+  const unitOptions =
+    Array.isArray(body.unitOptions) && body.unitOptions.length
+      ? body.unitOptions
+      : buildUnitOptionsFromTemplate(tpl, basePrice);
+
+  let customCategoryName = '';
+  if (body.customCategoryId && Array.isArray(shop.customCategories)) {
+    const found = shop.customCategories.find((c) => c.id === body.customCategoryId);
+    if (found) customCategoryName = found.name;
+  }
+
+  const product = normalizeProductInput(
+    {
+      templateId: tpl.id,
+      name: body.name || tpl.name,
+      keywords: body.keywords || tpl.aliases,
+      category: body.category || tpl.category,
+      customCategoryId: body.customCategoryId || '',
+      customCategoryName,
+      origin: body.origin || '',
+      storageType: body.storageType || '',
+      brand: body.brand || '',
+      unit: body.unit || tpl.baseUnit,
+      baseUnit: tpl.baseUnit,
+      unitOptions,
+      price: basePrice,
+      stockQty: body.stockQty !== undefined ? Number(body.stockQty) : 50,
+      inStock: body.inStock !== false,
+      spec: body.spec || '',
+      deliveryNote: body.deliveryNote || ''
+    },
+    shop.id,
+    shop.category,
+    null
+  );
+
+  db.products.push(product);
+  shop.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  return res.status(201).json({
+    product,
+    shop: formatShopPublic(shop, db.products, {
+      includeProducts: true,
+      includeInactiveProducts: true
+    })
+  });
+});
+
+app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  const items = Array.isArray(req.body && req.body.items) ? req.body.items : [];
+  if (!items.length) {
+    return res.status(400).json({ error: 'Danh sách cập nhật hàng loạt trống.' });
+  }
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+
+  for (const item of items) {
+    if (!item || !item.id) continue;
+    const prod = db.products.find((p) => p.id === item.id && p.shopId === shop.id);
+    if (!prod) continue;
+    if (item.price !== undefined && item.price !== '' && Number(item.price) >= 0) {
+      const nextPrice = Math.round(Number(item.price));
+      prod.price = nextPrice;
+      prod.priceUpdatedAt = now;
+      if (Array.isArray(prod.unitOptions) && prod.unitOptions.length) {
+        const baseOpt = prod.unitOptions.find((u) => (u.conversionFactor || 1) === 1);
+        if (baseOpt) baseOpt.price = nextPrice;
+      }
+    }
+    if (item.stockQty !== undefined && item.stockQty !== '') {
+      prod.stockQty = Math.max(0, Math.round(Number(item.stockQty) || 0));
+    }
+    if (item.inStock !== undefined) {
+      prod.inStock = Boolean(item.inStock);
+    }
+    prod.updatedAt = now;
+    updatedCount++;
+  }
+
+  shop.updatedAt = now;
+  saveDb(db);
+  return res.json({ ok: true, updatedCount });
+});
+
+app.patch('/api/shops/me/products/:productId/toggle-stock', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  const prod = db.products.find(
+    (p) => p.id === req.params.productId && p.shopId === shop.id
+  );
+  if (!prod) {
+    return res.status(404).json({ error: 'Không tìm thấy mặt hàng cần đổi trạng thái.' });
+  }
+  prod.inStock =
+    req.body && req.body.inStock !== undefined ? Boolean(req.body.inStock) : !prod.inStock;
+  prod.updatedAt = new Date().toISOString();
+  saveDb(db);
+  return res.json({ product: prod });
+});
+
+// ============================================================================
+// 3. Shop Inventory Catalog CRUD (Bảng khai kê mặt hàng) & Shop Orders
+//    (Defined BEFORE /api/shops/:id so "me" is never shadowed)
+// ============================================================================
+app.get('/api/shops/me/products', requireMemberShop, (req, res) => {
+  const products = req.db.products.filter((p) => p.shopId === req.shop.id);
+  res.json({ products, total: products.length });
+});
+
+app.post('/api/shops/me/products', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  const body = req.body || {};
+
+  if (!body.name || !String(body.name).trim()) {
+    return res.status(400).json({ error: 'Vui lòng nhập tên mặt hàng.' });
+  }
+  if (body.price === undefined || body.price === '' || Number(body.price) < 0) {
+    return res.status(400).json({ error: 'Vui lòng nhập giá bán hợp lệ (>= 0).' });
+  }
+
+  const product = normalizeProductInput(body, shop.id, shop.category, null);
+  db.products.push(product);
+  shop.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  return res.status(201).json({
+    product,
+    shop: formatShopPublic(shop, db.products, {
+      includeProducts: true,
+      includeInactiveProducts: true
+    })
+  });
+});
+
+app.put('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  const { productId } = req.params;
+
+  const idx = db.products.findIndex((p) => p.id === productId);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Không tìm thấy mặt hàng cần cập nhật.' });
+  }
+  if (db.products[idx].shopId !== shop.id) {
+    return res.status(403).json({
+      error: 'Bạn không có quyền chỉnh sửa mặt hàng của cửa hàng khác.'
+    });
+  }
+
+  const updated = normalizeProductInput(
+    req.body || {},
+    shop.id,
+    shop.category,
+    db.products[idx]
+  );
+  if (!updated.name) {
+    return res.status(400).json({ error: 'Tên mặt hàng không được để trống.' });
+  }
+
+  db.products[idx] = updated;
+  shop.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  return res.json({
+    product: updated,
+    shop: formatShopPublic(shop, db.products, {
+      includeProducts: true,
+      includeInactiveProducts: true
+    })
+  });
+});
+
+app.delete('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const shop = req.shop;
+  const { productId } = req.params;
+
+  const idx = db.products.findIndex((p) => p.id === productId);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Không tìm thấy mặt hàng cần xóa.' });
+  }
+  if (db.products[idx].shopId !== shop.id) {
+    return res.status(403).json({
+      error: 'Bạn không có quyền xóa mặt hàng của cửa hàng khác.'
+    });
+  }
+
+  const [removed] = db.products.splice(idx, 1);
+  shop.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  return res.json({
+    ok: true,
+    deletedId: removed.id,
+    shop: formatShopPublic(shop, db.products, {
+      includeProducts: true,
+      includeInactiveProducts: true
+    })
+  });
+});
+
+app.get('/api/shops/me/orders', requireMemberShop, (req, res) => {
+  const statusFilter = req.query.status ? String(req.query.status).trim().toUpperCase() : '';
+  let orders = req.db.orders.filter((o) => o.shopId === req.shop.id);
+  if (statusFilter && statusFilter !== 'ALL') {
+    orders = orders.filter((o) => o.status === statusFilter);
+  }
+  orders.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  res.json({ orders, total: orders.length });
+});
+
+// Public Shop Directory & Detail
+app.get('/api/shops', (req, res) => {
+  const db = loadDb();
+  const refLat =
+    req.query.lat !== undefined && req.query.lat !== ''
+      ? Number(req.query.lat)
+      : CENTER.lat;
+  const refLng =
+    req.query.lng !== undefined && req.query.lng !== ''
+      ? Number(req.query.lng)
+      : CENTER.lng;
+
+  if (!isValidLatLng(refLat, refLng)) {
+    return res.status(400).json({ error: 'Tọa độ tham chiếu (lat, lng) không hợp lệ.' });
+  }
+
+  const radiusKm =
+    req.query.radiusKm !== undefined && req.query.radiusKm !== ''
+      ? Math.max(0.2, Number(req.query.radiusKm) || MAX_RADIUS_KM)
+      : MAX_RADIUS_KM;
+
+  const category = req.query.category ? String(req.query.category).trim().toLowerCase() : '';
+
+  const shops = db.shops
+    .filter((s) => {
+      if (!isShopPubliclyVisible(s)) return false;
+      const centerDist = haversineKm(CENTER.lat, CENTER.lng, s.lat, s.lng);
+      if (centerDist > MAX_RADIUS_KM) return false;
+      const dist = haversineKm(refLat, refLng, s.lat, s.lng);
+      if (dist > radiusKm) return false;
+
+      if (category && category !== 'all') {
+        const shopMatches = String(s.category || '').toLowerCase() === category;
+        const hasCatProduct = db.products.some(
+          (p) =>
+            p.shopId === s.id &&
+            p.inStock !== false &&
+            String(p.category || '').toLowerCase() === category
+        );
+        if (!shopMatches && !hasCatProduct) return false;
+      }
+      return true;
+    })
+    .map((s) =>
+      formatShopPublic(s, db.products, {
+        refLat,
+        refLng,
+        includeProducts: false
+      })
+    )
+    .sort((a, b) => a.distanceKm - b.distanceKm);
+
+  return res.json({
+    center: CENTER,
+    referenceLocation: { lat: refLat, lng: refLng },
+    radiusKm,
+    total: shops.length,
+    shops
+  });
+});
+
+app.get('/api/shops/:id', (req, res) => {
+  const db = loadDb();
+  const refLat =
+    req.query.lat !== undefined && req.query.lat !== ''
+      ? Number(req.query.lat)
+      : CENTER.lat;
+  const refLng =
+    req.query.lng !== undefined && req.query.lng !== ''
+      ? Number(req.query.lng)
+      : CENTER.lng;
+
+  const shop = db.shops.find(
+    (s) => s.id === req.params.id && isShopPubliclyVisible(s)
+  );
+  if (!shop) {
+    return res.status(404).json({ error: 'Không tìm thấy cửa hàng thành viên.' });
+  }
+
+  const formatted = formatShopPublic(shop, db.products, {
+    refLat: isValidLatLng(refLat, refLng) ? refLat : CENTER.lat,
+    refLng: isValidLatLng(refLat, refLng) ? refLng : CENTER.lng,
+    includeProducts: true,
+    includeInactiveProducts: false
+  });
+
+  return res.json({
+    shop: formatted,
+    products: formatted.products
+  });
+});
+
+// ============================================================================
+// 4. Keyword Search & Nearest-Shop Ranking
+// ============================================================================
+app.get('/api/search', (req, res) => {
+  const db = loadDb();
+  const rawQuery = String(req.query.q || '').trim();
+  const custLat =
+    req.query.lat !== undefined && req.query.lat !== ''
+      ? Number(req.query.lat)
+      : CENTER.lat;
+  const custLng =
+    req.query.lng !== undefined && req.query.lng !== ''
+      ? Number(req.query.lng)
+      : CENTER.lng;
+
+  if (!isValidLatLng(custLat, custLng)) {
+    return res.status(400).json({ error: 'Tọa độ khách hàng (lat, lng) không hợp lệ.' });
+  }
+
+  const radiusKm =
+    req.query.radiusKm !== undefined && req.query.radiusKm !== ''
+      ? Math.max(0.2, Number(req.query.radiusKm) || MAX_RADIUS_KM)
+      : MAX_RADIUS_KM;
+
+  const category = req.query.category ? String(req.query.category).trim().toLowerCase() : '';
+  const sort = String(req.query.sort || 'nearest').trim().toLowerCase();
+
+  const { normalizedQuery, tokens } = tokenizeQuery(rawQuery);
+  const results = [];
+  let totalMatchedProducts = 0;
+
+  for (const shop of db.shops) {
+    if (!isShopPubliclyVisible(shop)) continue;
+
+    // Shop must reside within MAX_RADIUS_KM (50km) of Vinh Phú center
+    const centerDist = haversineKm(CENTER.lat, CENTER.lng, shop.lat, shop.lng);
+    if (centerDist > MAX_RADIUS_KM) continue;
+
+    // Shop must be within requested radiusKm of customer location
+    const exactCustDist = haversineKm(custLat, custLng, shop.lat, shop.lng);
+    if (exactCustDist > radiusKm) continue;
+
+    const shopProducts = db.products.filter(
+      (p) => p.shopId === shop.id && p.inStock !== false
+    );
+
+    const categoryFilteredProducts =
+      category && category !== 'all'
+        ? shopProducts.filter(
+            (p) =>
+              String(p.category || '').toLowerCase() === category ||
+              String(shop.category || '').toLowerCase() === category
+          )
+        : shopProducts;
+
+    if (
+      category &&
+      category !== 'all' &&
+      String(shop.category || '').toLowerCase() !== category &&
+      categoryFilteredProducts.length === 0
+    ) {
+      continue;
+    }
+
+    let matchedProducts = [];
+
+    if (!tokens.length) {
+      matchedProducts = categoryFilteredProducts.slice().sort((a, b) => a.price - b.price);
+    } else {
+      const scored = [];
+      for (const product of categoryFilteredProducts) {
+        const score = scoreProductMatch(product, shop, tokens, normalizedQuery);
+        if (score > 0) {
+          scored.push({ product, score });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score || a.product.price - b.product.price);
+      matchedProducts = scored.map((entry) => entry.product);
+
+      // Fallback: if query directly names the shop/address/commune and no specific product matched
+      if (matchedProducts.length === 0) {
+        const shopText = buildShopSearchText(shop);
+        if (matchesAllTokens(shopText, tokens)) {
+          matchedProducts = categoryFilteredProducts.slice(0, 8);
+        }
+      }
+    }
+
+    if (tokens.length > 0 && matchedProducts.length === 0) {
+      continue;
+    }
+
+    const distanceKm = roundKm(exactCustDist);
+    const shipping = computeShipping(shop, exactCustDist);
+    const formattedShop = formatShopPublic(shop, db.products, {
+      refLat: custLat,
+      refLng: custLng,
+      includeProducts: false
+    });
+
+    const lowestMatchedPrice =
+      matchedProducts.length > 0
+        ? Math.min(...matchedProducts.map((p) => Number(p.price) || 0))
+        : Number.POSITIVE_INFINITY;
+
+    totalMatchedProducts += matchedProducts.length;
+
+    results.push({
+      shop: formattedShop,
+      distanceKm,
+      estimatedShipFee: shipping.estimatedShipFee,
+      canDeliverToCustomer: shipping.canDeliverToCustomer,
+      lowestMatchedPrice: Number.isFinite(lowestMatchedPrice) ? lowestMatchedPrice : null,
+      directionsUrl: buildGoogleDirectionsUrl(custLat, custLng, shop.lat, shop.lng),
+      matchedProducts
+    });
+  }
+
+  if (sort === 'price_asc' || sort === 'price' || sort === 'cheapest') {
+    results.sort((a, b) => {
+      const pa = a.lowestMatchedPrice ?? Number.POSITIVE_INFINITY;
+      const pb = b.lowestMatchedPrice ?? Number.POSITIVE_INFINITY;
+      if (pa !== pb) return pa - pb;
+      return a.distanceKm - b.distanceKm;
+    });
+  } else {
+    results.sort((a, b) => {
+      if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
+      const pa = a.lowestMatchedPrice ?? Number.POSITIVE_INFINITY;
+      const pb = b.lowestMatchedPrice ?? Number.POSITIVE_INFINITY;
+      return pa - pb;
+    });
+  }
+
+  if (tokens.length > 0 && results.length === 0) {
+    recordSearchMiss(db, rawQuery);
+  }
+
+  return res.json({
+    query: rawQuery,
+    customerLocation: {
+      lat: custLat,
+      lng: custLng,
+      distanceFromCenterKm: roundKm(haversineKm(CENTER.lat, CENTER.lng, custLat, custLng))
+    },
+    radiusKm,
+    category: category || null,
+    sort: sort === 'price_asc' ? 'price_asc' : 'nearest',
+    totalMatches: results.length,
+    totalMatchedProducts,
+    results
+  });
+});
+
+// ============================================================================
+// 5. Orders & 3 Payment Methods (CASH_COD, TRANSFER_ON_DELIVERY, VIETQR_NOW)
+// ============================================================================
+const VALID_PAYMENT_METHODS = new Set(PAYMENT_METHODS.map((m) => m.id));
+
+app.post('/api/orders', (req, res) => {
+  const db = loadDb();
+  const body = req.body || {};
+
+  const shop = db.shops.find(
+    (s) => s.id === body.shopId && isShopPubliclyVisible(s)
+  );
+  if (!shop) {
+    return res.status(404).json({ error: 'Không tìm thấy cửa hàng thành viên đã được duyệt để đặt hàng.' });
+  }
+
+  const customerName = String(body.customerName || '').trim();
+  const customerPhone = normalizePhone(body.customerPhone);
+  const customerEmail = body.customerEmail ? String(body.customerEmail).trim() : '';
+  const customerAddress = String(
+    body.customerAddress || 'Giao theo vị trí ghim trên bản đồ'
+  ).trim();
+  const customerLandmark = String(body.customerLandmark || '').trim();
+  const note = String(body.note || '').trim();
+
+  if (!customerName) {
+    return res.status(400).json({ error: 'Vui lòng nhập họ tên người nhận hàng.' });
+  }
+  if (!customerPhone || customerPhone.length < 9) {
+    return res.status(400).json({ error: 'Vui lòng nhập số điện thoại người nhận hợp lệ.' });
+  }
+
+  const paymentMethod = String(body.paymentMethod || 'CASH_COD')
+    .trim()
+    .toUpperCase();
+  if (!VALID_PAYMENT_METHODS.has(paymentMethod)) {
+    return res.status(400).json({
+      error:
+        'Phương thức thanh toán không hợp lệ. Chọn CASH_COD, TRANSFER_ON_DELIVERY hoặc VIETQR_NOW.'
+    });
+  }
+
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    return res.status(400).json({ error: 'Giỏ hàng trống. Vui lòng chọn ít nhất 1 mặt hàng.' });
+  }
+
+  const custLat =
+    body.customerLat !== undefined &&
+    body.customerLat !== '' &&
+    body.customerLat !== null &&
+    Number.isFinite(Number(body.customerLat))
+      ? Number(body.customerLat)
+      : CENTER.lat;
+  const custLng =
+    body.customerLng !== undefined &&
+    body.customerLng !== '' &&
+    body.customerLng !== null &&
+    Number.isFinite(Number(body.customerLng))
+      ? Number(body.customerLng)
+      : CENTER.lng;
+
+  if (!isValidLatLng(custLat, custLng)) {
+    return res.status(400).json({ error: 'Tọa độ giao hàng không hợp lệ.' });
+  }
+
+  const orderItems = [];
+  let subtotal = 0;
+
+  for (const rawItem of body.items) {
+    if (!rawItem || !rawItem.productId) {
+      return res.status(400).json({ error: 'Mặt hàng trong đơn thiếu productId.' });
+    }
+    const product = db.products.find(
+      (p) => p.id === rawItem.productId && p.shopId === shop.id
+    );
+    if (!product) {
+      return res.status(400).json({
+        error: `Mặt hàng (${rawItem.productId}) không thuộc cửa hàng "${shop.shopName}".`
+      });
+    }
+
+    const quantity = Math.round(Number(rawItem.quantity) || 0);
+    if (quantity < 1) {
+      return res.status(400).json({
+        error: `Số lượng đặt cho "${product.name}" phải lớn hơn hoặc bằng 1.`
+      });
+    }
+
+    const requestedUnit = rawItem.selectedUnit
+      ? String(rawItem.selectedUnit).trim()
+      : product.unit;
+
+    let resolvedUnit = product.unit;
+    let unitPrice = Number(product.price) || 0;
+    let conversionFactor = 1;
+    let appliedWholesale = false;
+
+    if (Array.isArray(product.unitOptions) && requestedUnit) {
+      const matchedOpt = product.unitOptions.find(
+        (u) =>
+          u &&
+          String(u.unit || '').toLowerCase() === requestedUnit.toLowerCase()
+      );
+      if (matchedOpt) {
+        resolvedUnit = matchedOpt.unit;
+        unitPrice = Number(matchedOpt.price) || unitPrice;
+        conversionFactor = Math.max(1, Number(matchedOpt.conversionFactor) || 1);
+      }
+    }
+
+    // Apply wholesale price when ordering primary unit at or above wholesaleMinQty
+    if (
+      resolvedUnit.toLowerCase() === String(product.unit || '').toLowerCase() &&
+      product.wholesalePrice &&
+      product.wholesaleMinQty &&
+      quantity >= Number(product.wholesaleMinQty)
+    ) {
+      unitPrice = Number(product.wholesalePrice);
+      appliedWholesale = true;
+    }
+
+    const baseUnitsDeducted = Math.round(quantity * conversionFactor);
+    if (product.inStock === false || (typeof product.stockQty === 'number' && baseUnitsDeducted > product.stockQty)) {
+      return res.status(400).json({
+        error: `Mặt hàng "${product.name}" không đủ tồn kho (cần ${baseUnitsDeducted} ${product.baseUnit || product.unit}, hiện còn ${product.stockQty ?? 0}).`,
+        code: 'INSUFFICIENT_STOCK'
+      });
+    }
+    const lineTotal = Math.round(unitPrice * quantity);
+    subtotal += lineTotal;
+
+    orderItems.push({
+      productId: product.id,
+      sku: product.sku,
+      name: product.name,
+      quantity,
+      unit: resolvedUnit,
+      selectedUnit: resolvedUnit,
+      conversionFactor,
+      baseUnitsDeducted,
+      unitPrice,
+      price: unitPrice,
+      appliedWholesale,
+      lineTotal
+    });
+  }
+
+  const exactDist = haversineKm(custLat, custLng, shop.lat, shop.lng);
+  const shipping = computeShipping(shop, exactDist, subtotal);
+  const shippingFee = shipping.shippingFee;
+  const totalAmount = subtotal + shippingFee;
+  const orderCode = generateOrderCode(db.orders);
+  const now = new Date().toISOString();
+
+  const paymentMeta = PAYMENT_METHODS.find((m) => m.id === paymentMethod);
+  const vietqr = buildVietQr(shop, totalAmount, orderCode);
+
+  const shopSummary = {
+    id: shop.id,
+    shopName: shop.shopName,
+    ownerName: shop.ownerName,
+    phone: shop.phone,
+    email: shop.email,
+    address: shop.address,
+    commune: shop.commune,
+    lat: shop.lat,
+    lng: shop.lng,
+    bankBin: shop.bankBin,
+    bankShortName: shop.bankShortName,
+    bankAccountNo: shop.bankAccountNo,
+    bankAccountName: shop.bankAccountName,
+    googleMapsUrl: buildGoogleMapsUrl(shop.lat, shop.lng)
+  };
+
+  const codChangeSuggestions =
+    paymentMethod === 'CASH_COD'
+      ? [50000, 100000, 200000, 500000, 1000000]
+          .filter((bill) => bill >= totalAmount)
+          .slice(0, 3)
+          .map((bill) => ({ bill, change: bill - totalAmount }))
+      : [];
+
+  const vietqrUnlocked = paymentMethod === 'VIETQR_NOW';
+
+  const order = {
+    id: generateId('ord'),
+    orderCode,
+    shopId: shop.id,
+    shop: shopSummary,
+    customerName,
+    customerPhone,
+    customerEmail,
+    customerAddress,
+    customerLandmark,
+    customerLat: custLat,
+    customerLng: custLng,
+    note,
+    items: orderItems,
+    subtotal,
+    distanceKm: shipping.distanceKm,
+    canDeliverToCustomer: shipping.canDeliverToCustomer,
+    isFreeShip: shipping.isFreeShip,
+    shippingFee,
+    totalAmount,
+    paymentMethod,
+    paymentMethodLabel: paymentMeta ? paymentMeta.name : paymentMethod,
+    paymentStatus: 'UNPAID',
+    status: 'PENDING',
+    codChangeSuggestions,
+    vietqrUnlocked,
+    vietqr,
+    directionsUrl: buildGoogleDirectionsUrl(shop.lat, shop.lng, custLat, custLng),
+    statusHistory: [
+      {
+        status: 'PENDING',
+        paymentStatus: 'UNPAID',
+        note: 'Khách hàng tạo đơn hàng thành công',
+        at: now
+      }
+    ],
+    createdAt: now,
+    updatedAt: now
+  };
+
+  // Deduct shared base inventory safely (quantity * conversionFactor)
+  for (const item of orderItems) {
+    const prod = db.products.find((p) => p.id === item.productId);
+    if (prod && typeof prod.stockQty === 'number') {
+      const deduct = Number(item.baseUnitsDeducted) || item.quantity;
+      prod.stockQty = Math.max(0, prod.stockQty - deduct);
+      if (prod.stockQty === 0) {
+        prod.inStock = false;
+      }
+    }
+  }
+
+  db.orders.push(order);
+  saveDb(db);
+
+  return res.status(201).json({
+    order,
+    vietqr
+  });
+});
+
+function findOrderByCodeOrId(db, codeOrId) {
+  if (!codeOrId) return null;
+  const key = String(codeOrId).trim().toLowerCase();
+  return (
+    db.orders.find(
+      (o) =>
+        String(o.orderCode || '').toLowerCase() === key ||
+        String(o.id || '').toLowerCase() === key
+    ) || null
+  );
+}
+
+app.get('/api/orders/:orderCode', (req, res) => {
+  const db = loadDb();
+  const order = findOrderByCodeOrId(db, req.params.orderCode);
+  if (!order) {
+    return res
+      .status(404)
+      .json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
+  }
+
+  const shop = db.shops.find((s) => s.id === order.shopId);
+  const refreshedVietQr = shop
+    ? buildVietQr(shop, order.totalAmount, order.orderCode)
+    : order.vietqr;
+  order.vietqr = refreshedVietQr;
+
+  return res.json({
+    order,
+    shop: order.shop,
+    vietqr: refreshedVietQr
+  });
+});
+
+app.post('/api/orders/:orderCode/confirm-transfer', (req, res) => {
+  const db = loadDb();
+  const order = findOrderByCodeOrId(db, req.params.orderCode);
+  if (!order) {
+    return res
+      .status(404)
+      .json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
+  }
+
+  const now = new Date().toISOString();
+  if (order.paymentStatus !== 'PAID') {
+    order.paymentStatus = 'CUSTOMER_MARKED_PAID';
+    order.customerConfirmedPaidAt = now;
+    order.updatedAt = now;
+    order.statusHistory = order.statusHistory || [];
+    order.statusHistory.push({
+      status: order.status,
+      paymentStatus: 'CUSTOMER_MARKED_PAID',
+      note:
+        (req.body && req.body.transferNote
+          ? String(req.body.transferNote).trim()
+          : '') || 'Khách hàng xác nhận đã chuyển khoản VietQR',
+      at: now
+    });
+    saveDb(db);
+  }
+
+  return res.json({ order });
+});
+
+function handleUpdateOrderStatus(req, res) {
+  const db = req.db;
+  const shop = req.shop;
+  const order = findOrderByCodeOrId(db, req.params.id);
+
+  if (!order) {
+    return res.status(404).json({ error: 'Không tìm thấy đơn hàng cần cập nhật.' });
+  }
+  if (order.shopId !== shop.id) {
+    return res
+      .status(403)
+      .json({ error: 'Bạn không có quyền cập nhật đơn hàng của cửa hàng khác.' });
+  }
+
+  const body = req.body || {};
+  let changed = false;
+
+  if (body.status !== undefined && String(body.status).trim() !== '') {
+    const nextStatus = String(body.status).trim().toUpperCase();
+    if (!ORDER_STATUSES.includes(nextStatus)) {
+      return res.status(400).json({
+        error: `Trạng thái đơn hàng không hợp lệ. Chấp nhận: ${ORDER_STATUSES.join(', ')}`
+      });
+    }
+    if (order.status !== nextStatus) {
+      const prevStatus = order.status;
+      order.status = nextStatus;
+      if (
+        order.paymentMethod === 'TRANSFER_ON_DELIVERY' &&
+        (nextStatus === 'SHIPPING' || nextStatus === 'COMPLETED')
+      ) {
+        order.vietqrUnlocked = true;
+      }
+      if (nextStatus === 'CANCELLED' && prevStatus !== 'CANCELLED' && !order.stockRestored) {
+        for (const item of order.items || []) {
+          const prod = db.products.find((p) => p.id === item.productId);
+          if (prod && typeof prod.stockQty === 'number') {
+            const restore = Number(item.baseUnitsDeducted) || item.quantity || 0;
+            prod.stockQty += restore;
+            if (prod.stockQty > 0) prod.inStock = true;
+          }
+        }
+        order.stockRestored = true;
+      }
+      changed = true;
+    }
+  }
+
+  if (body.paymentStatus !== undefined && String(body.paymentStatus).trim() !== '') {
+    const nextPayStatus = String(body.paymentStatus).trim().toUpperCase();
+    if (!PAYMENT_STATUSES.includes(nextPayStatus)) {
+      return res.status(400).json({
+        error: `Trạng thái thanh toán không hợp lệ. Chấp nhận: ${PAYMENT_STATUSES.join(', ')}`
+      });
+    }
+    if (order.paymentStatus !== nextPayStatus) {
+      order.paymentStatus = nextPayStatus;
+      changed = true;
+    }
+  }
+
+  if (changed || body.note) {
+    const now = new Date().toISOString();
+    order.updatedAt = now;
+    order.statusHistory = order.statusHistory || [];
+    order.statusHistory.push({
+      status: order.status,
+      paymentStatus: order.paymentStatus,
+      note: body.note
+        ? String(body.note).trim()
+        : `Chủ shop cập nhật: ${order.status} / ${order.paymentStatus}`,
+      at: now
+    });
+    saveDb(db);
+  }
+
+  return res.json({ order });
+}
+
+app.patch('/api/orders/:id/status', requireMemberShop, handleUpdateOrderStatus);
+app.put('/api/orders/:id/status', requireMemberShop, handleUpdateOrderStatus);
+
+// ============================================================================
+// 6. Admin Portal APIs (Shop Registration Verification, Audit Logs, Stats)
+// ============================================================================
+app.post('/api/admin/login', (req, res) => {
+  const body = req.body || {};
+  const username = String(body.username || '').trim();
+  const password = String(body.password || '');
+  if (
+    username !== ADMIN_CREDENTIALS.username ||
+    password !== ADMIN_CREDENTIALS.password
+  ) {
+    return res.status(401).json({ error: 'Tài khoản hoặc mật khẩu Admin không đúng.' });
+  }
+  const token = createToken('__ADMIN__', getAuthSecret());
+  return res.json({
+    token,
+    admin: { username: ADMIN_CREDENTIALS.username }
+  });
+});
+
+app.get('/api/admin/shops', requireAdmin, (req, res) => {
+  const db = req.db;
+  const statusFilter = String(req.query.status || '').trim().toLowerCase();
+  const q = normalizeVi(req.query.q || '');
+
+  const shops = db.shops
+    .map((s) => {
+      const shopProducts = db.products.filter((p) => p.shopId === s.id);
+      const shopOrders = db.orders.filter((o) => o.shopId === s.id);
+      const cat = findCategory(s.category);
+      const { passwordHash, demoPasswordHint, ...rest } = s;
+      return {
+        ...rest,
+        verificationStatus: s.verificationStatus || 'approved',
+        categoryName: cat ? cat.shortName : s.category,
+        categoryIcon: cat ? cat.icon : '🏪',
+        distanceFromCenterKm: roundKm(haversineKm(CENTER.lat, CENTER.lng, s.lat, s.lng)),
+        productCount: shopProducts.length,
+        orderCount: shopOrders.length,
+        googleMapsUrl: buildGoogleMapsUrl(s.lat, s.lng)
+      };
+    })
+    .filter((s) => {
+      if (statusFilter && statusFilter !== 'all' && s.verificationStatus !== statusFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = normalizeVi(
+          `${s.shopName} ${s.ownerName} ${s.phone} ${s.email} ${s.address} ${s.commune} ${s.businessCode}`
+        );
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const rank = { pending: 0, approved: 1, suspended: 2, rejected: 3 };
+      const ra = rank[a.verificationStatus] ?? 4;
+      const rb = rank[b.verificationStatus] ?? 4;
+      if (ra !== rb) return ra - rb;
+      return String(b.createdAt).localeCompare(String(a.createdAt));
+    });
+
+  return res.json({ total: shops.length, shops });
+});
+
+app.patch('/api/admin/shops/:id/verification', requireAdmin, (req, res) => {
+  const db = req.db;
+  const shop = db.shops.find((s) => s.id === req.params.id);
+  if (!shop) {
+    return res.status(404).json({ error: 'Không tìm thấy hồ sơ cửa hàng.' });
+  }
+  const nextStatus = String((req.body && req.body.verificationStatus) || '').trim().toLowerCase();
+  if (!VERIFICATION_STATUSES.includes(nextStatus)) {
+    return res.status(400).json({
+      error: `Trạng thái duyệt không hợp lệ. Chấp nhận: ${VERIFICATION_STATUSES.join(', ')}`
+    });
+  }
+  const reason = String((req.body && req.body.reason) || '').trim();
+  const prevStatus = shop.verificationStatus || 'approved';
+  shop.verificationStatus = nextStatus;
+  shop.verifiedMember = nextStatus === 'approved';
+  shop.verificationNote = reason;
+  shop.updatedAt = new Date().toISOString();
+
+  recordAuditLog(db, {
+    actor: `admin:${ADMIN_CREDENTIALS.username}`,
+    action: 'ADMIN_VERIFICATION_CHANGED',
+    shopId: shop.id,
+    shopName: shop.shopName,
+    detail: `${prevStatus} → ${nextStatus}${reason ? ` (${reason})` : ''}`
+  });
+  saveDb(db);
+
+  return res.json({
+    ok: true,
+    shop: formatShopPublic(shop, db.products, { includeProducts: false })
+  });
+});
+
+app.get('/api/admin/stats', requireAdmin, (req, res) => {
+  const db = req.db;
+  const counts = {
+    totalShops: db.shops.length,
+    pendingShops: db.shops.filter((s) => (s.verificationStatus || 'approved') === 'pending').length,
+    approvedShops: db.shops.filter((s) => (s.verificationStatus || 'approved') === 'approved').length,
+    rejectedShops: db.shops.filter((s) => s.verificationStatus === 'rejected').length,
+    suspendedShops: db.shops.filter((s) => s.verificationStatus === 'suspended').length,
+    totalProducts: db.products.length,
+    totalOrders: db.orders.length,
+    catalogTemplatesCount: loadCatalogTemplates().length
+  };
+  const searchMisses = (db.searchMisses || [])
+    .slice()
+    .sort((a, b) => (b.count || 0) - (a.count || 0))
+    .slice(0, 20);
+  const auditLogs = (db.auditLogs || []).slice(0, 50);
+
+  return res.json({ counts, searchMisses, auditLogs });
+});
+
+// Catch-all for unknown /api routes
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    error: `Không tìm thấy API endpoint: ${req.method} ${req.originalUrl}`
+  });
+});
+
+// Dedicated Admin Management Page
+app.get('/admin', (req, res) => {
+  const adminHtml = path.join(PUBLIC_DIR, 'admin.html');
+  if (fs.existsSync(adminHtml)) {
+    return res.sendFile(adminHtml);
+  }
+  return res.status(404).send('Admin page not found');
+});
+
+// Static Frontend Hosting from d:\dich vu ban hang\public
+app.use(express.static(PUBLIC_DIR));
+
+app.get('*', (req, res) => {
+  const indexHtml = path.join(PUBLIC_DIR, 'index.html');
+  if (fs.existsSync(indexHtml)) {
+    return res.sendFile(indexHtml);
+  }
+  return res.status(200).json({
+    service: 'Bản đồ bán hàng thực tế Vinh Phú - Bình Trung (50km)',
+    apiReady: true,
+    note: 'Frontend public/index.html chưa khởi tạo hoặc đang được xây dựng.'
+  });
+});
+
+// Global error handler
+app.use((err, req, res, next) => {
+  console.error('[server error]', err);
+  res.status(500).json({
+    error: 'Đã xảy ra lỗi hệ thống trên máy chủ.',
+    detail: process.env.NODE_ENV === 'production' ? undefined : err.message
+  });
+});
+
+let serverInstance = null;
+
+function startServer(port = PORT) {
+  return new Promise((resolve, reject) => {
+    const srv = app.listen(port, () => {
+      serverInstance = srv;
+      console.log(
+        `[VinhPhu-SalesMap] Server running at http://localhost:${srv.address().port}`
+      );
+      resolve(srv);
+    });
+    srv.on('error', reject);
+  });
+}
+
+if (require.main === module) {
+  startServer(PORT).catch((err) => {
+    console.error('[VinhPhu-SalesMap] Failed to start server:', err.message);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  app,
+  startServer,
+  getServer: () => serverInstance
+};

@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <title>Bản Đồ Bán Hàng Thực Tế — Vinh Phú · Bình Trung (Bán kính 50km)</title>
+  <meta name="description" content="Nền tảng bản đồ bán hàng thực tế khu vực Vinh Phú, Bình Trung, Thăng Bình, Quảng Nam (bán kính 50km). Tìm mặt hàng gần nhất, xem bảng giá công khai, đặt giao tận nơi và thanh toán VietQR." />
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <!-- Leaflet 1.9.4 Open-Source Map Engine -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- TOP NAVIGATION HEADER -->
+  <header class="topbar">
+    <div class="topbar-brand" id="brandHomeBtn" role="button" tabindex="0" title="Về tâm Vinh Phú, Bình Trung">
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
+          <circle cx="16" cy="16" r="14" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" opacity="0.55" />
+          <path d="M16 6C11.58 6 8 9.58 8 14c0 5.75 8 12.5 8 12.5S24 19.75 24 14c0-4.42-3.58-8-8-8zm0 11a3 3 0 110-6 3 3 0 010 6z" fill="currentColor" />
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title-row">
+          <span class="brand-title">Bản Đồ Bán Hàng Vinh Phú</span>
+          <span class="brand-radius-badge">Vùng 50km</span>
+        </div>
+        <span class="brand-subtitle">Bình Trung · Thăng Bình · Quảng Nam (15.6567, 108.4103)</span>
+      </div>
+    </div>
+
+    <!-- CUSTOMER DELIVERY LOCATION BAR (DESKTOP) -->
+    <div class="topbar-location" id="topbarLocationBox">
+      <div class="loc-indicator">
+        <span class="loc-dot" aria-hidden="true"></span>
+        <div class="loc-meta">
+          <span class="loc-label">Vị trí nhận hàng của bạn:</span>
+          <span class="loc-coords" id="headerCustomerCoords">15.6567, 108.4103 · Tâm Vinh Phú (0.0 km)</span>
+        </div>
+      </div>
+      <div class="loc-actions">
+        <button type="button" class="btn btn-xs btn-outline" id="btnPickCustomerMap" title="Click lên bản đồ để chọn nơi nhận hàng">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor"><path fill-rule="evenodd" d="M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/></svg>
+          <span>Chấm bản đồ</span>
+        </button>
+        <button type="button" class="btn btn-xs btn-outline" id="btnCustomerGps" title="Định vị GPS hiện tại của bạn">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor"><path fill-rule="evenodd" d="M10 2a1 1 0 011 1v1.07A7.002 7.002 0 0115.93 9H17a1 1 0 110 2h-1.07A7.002 7.002 0 0111 15.93V17a1 1 0 11-2 0v-1.07A7.002 7.002 0 014.07 11H3a1 1 0 110-2h1.07A7.002 7.002 0 019 4.07V3a1 1 0 011-1zm0 4a4 4 0 100 8 4 4 0 000-8z" clip-rule="evenodd"/></svg>
+          <span>Vị trí của tôi</span>
+        </button>
+        <a class="btn btn-xs btn-ghost" id="linkCustomerGoogleMaps" href="https://www.google.com/maps?q=15.6566664,108.4103258" target="_blank" rel="noopener noreferrer" title="Mở tọa độ này trên Google Maps">
+          <span>Google Maps ↗</span>
+        </a>
+      </div>
+    </div>
+
+    <!-- ACTION BUTTONS -->
+    <nav class="topbar-actions" aria-label="Điều hướng chính">
+      <button type="button" class="btn btn-sm btn-secondary" id="btnOpenTracking">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z"/><path fill-rule="evenodd" d="M4 5a2 2 0 012-2 3 3 0 003 3h2a3 3 0 003-3 2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm3 4a1 1 0 000 2h.01a1 1 0 100-2H7zm3 0a1 1 0 000 2h3a1 1 0 100-2h-3zm-3 4a1 1 0 100 2h.01a1 1 0 100-2H7zm3 0a1 1 0 100 2h3a1 1 0 100-2h-3z" clip-rule="evenodd"/></svg>
+        <span class="hide-sm">Tra cứu đơn</span>
+        <span class="badge-pill hidden" id="trackedOrdersBadge">0</span>
+      </button>
+
+      <button type="button" class="btn btn-sm btn-cart" id="btnOpenCart">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M3 1a1 1 0 000 2h1.22l.305 1.222a.997.997 0 00.01.042l1.358 5.43-.893.892C3.74 11.846 4.632 14 6.414 14H15a1 1 0 000-2H6.414l1-1H14a1 1 0 00.894-.553l3-6A1 1 0 0017 3H6.28l-.31-1.243A1 1 0 005 1H3z"/><path d="M16 16.5a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zM6.5 18a1.5 1.5 0 100-3 1.5 1.5 0 000 3z"/></svg>
+        <span id="cartBtnText">Giỏ hàng</span>
+        <span class="badge-pill badge-accent" id="cartCountBadge">0</span>
+      </button>
+
+      <button type="button" class="btn btn-sm btn-merchant" id="btnOpenMerchant">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path fill-rule="evenodd" d="M10 2a4 4 0 00-4 4v1H5a1 1 0 00-.994.89l-1 9A1 1 0 004 18h12a1 1 0 00.994-1.11l-1-9A1 1 0 0015 7h-1V6a4 4 0 00-4-4zm2 5V6a2 2 0 10-4 0v1h4zm-6 3a1 1 0 112 0 1 1 0 01-2 0zm7-1a1 1 0 100 2 1 1 0 000-2z" clip-rule="evenodd"/></svg>
+        <span id="merchantBtnLabel">Kênh Chủ Shop</span>
+      </button>
+
+      <a href="/admin" class="btn btn-sm btn-outline" title="Trang Quản trị & Duyệt hồ sơ Shop">
+        <span>🛡️</span>
+        <span class="hide-sm">Admin</span>
+      </a>
+    </nav>
+  </header>
+
+  <!-- MAIN SPLIT-PANE WORKSPACE -->
+  <main class="workspace" id="mainWorkspace">
+    <!-- LEFT SIDEBAR / MOBILE BOTTOM SHEET -->
+    <aside class="sidebar" id="sidebarPanel" aria-label="Tìm kiếm mặt hàng và danh sách cửa hàng">
+      <!-- Mobile Sheet Handle & View Toggle -->
+      <div class="mobile-sheet-header" id="mobileSheetToggle">
+        <div class="sheet-grabber"></div>
+        <div class="mobile-loc-row">
+          <span class="mobile-loc-text" id="mobileCustomerCoords">📍 Nhận hàng: Tâm Vinh Phú (0.0 km)</span>
+          <div class="mobile-loc-btns">
+            <button type="button" class="btn btn-xs btn-outline" id="btnMobilePickMap">Chấm vị trí</button>
+            <button type="button" class="btn btn-xs btn-outline" id="btnMobileGps">GPS</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Member-only Rule Notice -->
+      <div class="member-policy-strip">
+        <div class="policy-icon" aria-hidden="true">✓</div>
+        <div class="policy-copy">
+          <strong>Bản đồ Thành viên Xác thực:</strong> Chỉ cửa hàng đăng ký tài khoản thành viên mới được ghim vị trí và cập nhật bảng giá mặt hàng lên bản đồ.
+          <button type="button" class="link-inline" id="btnBannerRegister">Đăng ký ghim Shop →</button>
+        </div>
+      </div>
+
+      <!-- Search & Filter Controls -->
+      <section class="search-panel" aria-label="Bộ lọc tìm kiếm">
+        <form id="searchForm" class="search-box-wrap" autocomplete="off">
+          <span class="search-icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="9" cy="9" r="6" />
+              <path d="M13.5 13.5L18 18" stroke-linecap="round" />
+            </svg>
+          </span>
+          <input
+            type="search"
+            id="searchInput"
+            class="search-input"
+            placeholder="Tìm mặt hàng (VD: bia tiger, dừa bình định, trà sữa, cá viên chiên...)"
+            aria-label="Tìm mặt hàng hoặc cửa hàng"
+          />
+          <button type="button" id="btnVoiceSearch" class="btn btn-xs btn-ghost" title="Tìm bằng giọng nói tiếng Việt" aria-label="Tìm bằng giọng nói" style="padding:4px 8px;font-size:15px;">🎤</button>
+          <button type="button" id="btnClearSearch" class="search-clear hidden" title="Xóa từ khóa" aria-label="Xóa từ khóa">×</button>
+          <button type="submit" class="btn btn-primary search-submit">Tìm ngay</button>
+        </form>
+
+        <!-- Quick Keyword Chips -->
+        <div class="quick-chips" id="quickChips" aria-label="Gợi ý tìm nhanh">
+          <button type="button" class="chip" data-query="Bia Tiger">🍺 Bia Tiger</button>
+          <button type="button" class="chip" data-query="Dừa tươi Bình Định">🥥 Dừa Bình Định</button>
+          <button type="button" class="chip" data-query="Trà sữa">🧋 Trà sữa</button>
+          <button type="button" class="chip" data-query="Cá viên chiên">🍢 Cá viên chiên</button>
+          <button type="button" class="chip" data-query="Bánh tráng trộn">🥗 Bánh tráng trộn</button>
+          <button type="button" class="chip" data-query="Cà phê">☕ Cà phê</button>
+          <button type="button" class="chip" data-query="Ống nhựa PVC">🔧 Ống nhựa PVC</button>
+          <button type="button" class="chip" data-query="Gạo">🌾 Gạo</button>
+        </div>
+
+        <!-- Category Filter Pills -->
+        <div class="category-pills" id="categoryPills" role="tablist" aria-label="Danh mục ngành hàng">
+          <!-- Populated dynamically by app.js -->
+        </div>
+
+        <!-- Sort & Radius Row -->
+        <div class="filter-controls-row">
+          <div class="sort-control">
+            <label for="sortSelect" class="control-label">Xếp theo:</label>
+            <select id="sortSelect" class="select-sm">
+              <option value="nearest">Gần vị trí bạn nhất</option>
+              <option value="price_asc">Giá thấp nhất</option>
+            </select>
+          </div>
+
+          <div class="radius-control">
+            <label for="radiusSlider" class="control-label">
+              Bán kính: <strong id="radiusValueLabel">50 km</strong>
+            </label>
+            <input type="range" id="radiusSlider" min="1" max="50" step="1" value="50" />
+          </div>
+        </div>
+      </section>
+
+      <!-- Results Summary Bar -->
+      <div class="results-toolbar">
+        <div class="results-count" id="resultsSummaryText">Đang tải dữ liệu bản đồ 50km...</div>
+        <div class="results-actions">
+          <button type="button" class="btn btn-xs btn-ghost" id="btnFitBounds" title="Thu phóng bản đồ vừa tất cả kết quả">
+            Thu phóng vừa kết quả
+          </button>
+        </div>
+      </div>
+
+      <!-- Shop & Search Results List -->
+      <div class="results-list" id="resultsList" role="region" aria-live="polite">
+        <!-- Populated dynamically -->
+      </div>
+    </aside>
+
+    <!-- RIGHT INTERACTIVE MAP PANE -->
+    <section class="map-pane" aria-label="Bản đồ thực tế Vinh Phú Bình Trung 50km">
+      <div id="map" class="leaflet-map-canvas"></div>
+
+      <!-- Floating Top-Left Layer & Quick View Controls -->
+      <div class="map-overlay-top">
+        <div class="layer-switcher" role="group" aria-label="Chế độ nền bản đồ">
+          <button type="button" class="layer-btn active" id="btnLayerStreet" data-layer="street">
+            🗺️ Đường phố
+          </button>
+          <button type="button" class="layer-btn" id="btnLayerSatellite" data-layer="satellite">
+            🛰️ Vệ tinh thực tế
+          </button>
+        </div>
+
+        <div class="map-quick-tools">
+          <button type="button" class="map-tool-btn" id="btnResetCenter" title="Quay về tâm Vinh Phú, Bình Trung (vòng phủ sóng 50km)">
+            🎯 Tâm Vinh Phú (50km)
+          </button>
+          <button type="button" class="map-tool-btn" id="btnMapPickCustomer" title="Chấm chọn vị trí giao hàng trên bản đồ">
+            📍 Chọn điểm nhận hàng
+          </button>
+        </div>
+      </div>
+
+      <!-- Interactive Coordinate Picker Floating Banner (Customer Pin OR Shop Registration Pin) -->
+      <div class="map-picker-banner hidden" id="mapPickerBanner" role="status" aria-live="assertive">
+        <div class="picker-banner-content">
+          <div class="picker-title" id="pickerBannerTitle">Đang chọn vị trí trên bản đồ</div>
+          <div class="picker-desc" id="pickerBannerDesc">Hãy nhấp chuột (hoặc chạm) vào đúng vị trí thực tế trên bản đồ.</div>
+          <div class="picker-readout" id="pickerBannerReadout">Tọa độ: 15.6567, 108.4103 · Cách tâm Vinh Phú: 0.00 km</div>
+        </div>
+        <div class="picker-banner-actions">
+          <button type="button" class="btn btn-sm btn-primary" id="btnConfirmPickedCoord">Xác nhận vị trí</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnCancelPickedCoord">Hủy</button>
+        </div>
+      </div>
+
+      <!-- Active Order Delivery Route Banner -->
+      <div class="map-route-banner hidden" id="mapRouteBanner">
+        <div class="route-banner-info">
+          <span class="route-badge">🚚 Tuyến giao hàng</span>
+          <strong id="routeBannerText">Cửa hàng → Khách hàng</strong>
+        </div>
+        <div class="route-banner-actions">
+          <a id="routeGoogleMapsLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline">Chỉ đường Google Maps ↗</a>
+          <button type="button" class="btn btn-xs btn-ghost" id="btnClearRoute">Đóng tuyến ×</button>
+        </div>
+      </div>
+
+      <!-- Mobile Floating Map/List Switch Button -->
+      <button type="button" class="mobile-view-fab" id="btnMobileToggleView">
+        <span id="mobileToggleViewText">🗺️ Xem toàn bản đồ</span>
+      </button>
+
+      <!-- Bottom-Left Category & Coverage Legend -->
+      <div class="map-legend" id="mapLegend">
+        <button type="button" class="legend-toggle" id="btnToggleLegend" aria-expanded="true">
+          <span>Chú giải Bản đồ (50km)</span>
+          <span id="legendChevron">▾</span>
+        </button>
+        <div class="legend-body" id="legendBody">
+          <div class="legend-item">
+            <span class="legend-swatch swatch-center"></span>
+            <span>Tâm Vinh Phú, Bình Trung</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-swatch swatch-customer"></span>
+            <span>Vị trí nhận hàng của bạn (kéo thả)</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-swatch swatch-ring"></span>
+            <span>Vành đai giao thương 50km</span>
+          </div>
+          <div class="legend-divider"></div>
+          <div id="legendCategories">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- =================================================================== -->
+  <!-- 1. SHOP DETAIL & PRODUCT CATALOG DRAWER (BẢNG KHAI KÊ MẶT HÀNG)      -->
+  <!-- =================================================================== -->
+  <div class="modal-backdrop hidden" id="shopDrawerBackdrop">
+    <aside class="drawer-panel" id="shopDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerShopName">
+      <div class="drawer-header">
+        <div>
+          <div class="drawer-badges" id="drawerShopBadges"></div>
+          <h2 class="drawer-title" id="drawerShopName">Chi tiết cửa hàng</h2>
+        </div>
+        <button type="button" class="btn-icon-close" data-close-modal="shopDrawerBackdrop" aria-label="Đóng">×</button>
+      </div>
+
+      <div class="drawer-body">
+        <!-- Shop Meta Info Card -->
+        <div class="shop-detail-meta" id="drawerShopMeta"></div>
+
+        <!-- Catalog Filter & Header -->
+        <div class="catalog-section-header">
+          <div>
+            <h3>Bảng khai kê mặt hàng niêm yết</h3>
+            <p class="text-muted" id="drawerCatalogSubtitle">Giá bán công khai từ cửa hàng thành viên</p>
+          </div>
+          <div class="catalog-filter-wrap">
+            <input type="search" id="drawerProductSearch" class="input-sm" placeholder="Lọc nhanh mặt hàng trong shop..." />
+          </div>
+        </div>
+
+        <!-- Full Product Catalog List -->
+        <div class="drawer-product-list" id="drawerProductList"></div>
+      </div>
+
+      <div class="drawer-footer" id="drawerCartFooter">
+        <div class="drawer-cart-summary">
+          <span id="drawerCartSummaryText">Chưa chọn mặt hàng nào</span>
+        </div>
+        <div class="drawer-footer-btns">
+          <button type="button" class="btn btn-secondary" data-close-modal="shopDrawerBackdrop">Đóng</button>
+          <button type="button" class="btn btn-primary" id="btnDrawerProceedCheckout">Xem giỏ & Đặt giao hàng →</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- 2. CART & CHECKOUT MODAL (3 PHƯƠNG THỨC THANH TOÁN + VIETQR ĐỘNG)    -->
+  <!-- =================================================================== -->
+  <div class="modal-backdrop hidden" id="checkoutModalBackdrop">
+    <div class="modal-card modal-lg" role="dialog" aria-modal="true" aria-labelledby="checkoutModalTitle">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="checkoutModalTitle">Giỏ hàng & Đặt giao tận nơi</h2>
+          <p class="modal-subtitle" id="checkoutShopSubtitle">Kiểm tra mặt hàng, vị trí nhận trên bản đồ và chọn hình thức thanh toán</p>
+        </div>
+        <button type="button" class="btn-icon-close" data-close-modal="checkoutModalBackdrop" aria-label="Đóng">×</button>
+      </div>
+
+      <!-- STEP A: CART & CHECKOUT FORM -->
+      <div class="modal-body" id="checkoutFormView">
+        <div id="emptyCartState" class="empty-state hidden">
+          <div class="empty-icon">🛒</div>
+          <h3>Giỏ hàng của bạn đang trống</h3>
+          <p>Hãy tìm mặt hàng (ví dụ: <strong>"Bia Tiger"</strong>, <strong>"Xi măng"</strong>, <strong>"Ống nhựa PVC"</strong>) và chọn cửa hàng gần bạn nhất để đặt mua.</p>
+          <button type="button" class="btn btn-primary" data-close-modal="checkoutModalBackdrop">Quay lại bản đồ tìm hàng</button>
+        </div>
+
+        <form id="checkoutForm" class="checkout-grid">
+          <!-- Left Column: Items & Cost Summary -->
+          <div class="checkout-col">
+            <div class="section-box">
+              <div class="section-box-header">
+                <h3>1. Mặt hàng đặt mua</h3>
+                <button type="button" class="btn btn-xs btn-ghost text-danger" id="btnClearCart">Xóa giỏ</button>
+              </div>
+              <div class="checkout-shop-banner" id="checkoutShopBanner"></div>
+              <div class="cart-items-list" id="checkoutItemsList"></div>
+            </div>
+
+            <div class="section-box cost-summary-box">
+              <h3>Tổng kết chi phí dự kiến</h3>
+              <div class="cost-row">
+                <span>Tạm tính tiền hàng:</span>
+                <strong id="checkoutSubtotal">0đ</strong>
+              </div>
+              <div class="cost-row">
+                <span>Khoảng cách Shop → Điểm nhận:</span>
+                <strong id="checkoutDistance">0.00 km</strong>
+              </div>
+              <div class="cost-row">
+                <span>Phí giao hàng tận nơi:</span>
+                <strong id="checkoutShipFee">0đ</strong>
+              </div>
+              <div class="cost-note" id="checkoutShipRuleNote"></div>
+              <div class="cost-divider"></div>
+              <div class="cost-row cost-total">
+                <span>Tổng thanh toán:</span>
+                <strong id="checkoutTotalAmount">0đ</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Customer Info & 3 Payment Options -->
+          <div class="checkout-col">
+            <div class="section-box">
+              <div class="section-box-header">
+                <h3>2. Thông tin & Tọa độ nhận hàng</h3>
+                <div class="inline-btns">
+                  <button type="button" class="btn btn-xs btn-outline" id="btnCheckoutPickMap">📍 Chấm lại bản đồ</button>
+                  <button type="button" class="btn btn-xs btn-outline" id="btnCheckoutGps">GPS</button>
+                </div>
+              </div>
+
+              <div class="coord-pill-box" id="checkoutCoordReadout">
+                Tọa độ giao: 15.6567, 108.4103
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="custName">Họ và tên người nhận <span class="req">*</span></label>
+                  <input type="text" id="custName" required placeholder="VD: Nguyễn Văn Thành" />
+                </div>
+                <div class="form-group">
+                  <label for="custPhone">Số điện thoại liên hệ <span class="req">*</span></label>
+                  <input type="tel" id="custPhone" required placeholder="VD: 0905 123 456" />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="custEmail">Email (nhận phiếu đơn & đối soát)</label>
+                <input type="email" id="custEmail" placeholder="VD: khachhang@gmail.com" />
+              </div>
+
+              <div class="form-group">
+                <label for="custAddress">Địa chỉ nhận hàng chi tiết <span class="req">*</span></label>
+                <input type="text" id="custAddress" required placeholder="Số nhà, thôn/tổ, xã/thị trấn (VD: Thôn Vinh Phú, xã Bình Trung, Thăng Bình)" />
+              </div>
+
+              <div class="form-group">
+                <label for="custNote">Ghi chú giao hàng</label>
+                <input type="text" id="custNote" placeholder="VD: Giao trước 17h, gọi trước khi vào hẻm..." />
+              </div>
+            </div>
+
+            <div class="section-box">
+              <h3>3. Chọn hình thức thanh toán <span class="req">*</span></h3>
+              <div class="payment-options" role="radiogroup" aria-label="Phương thức thanh toán">
+                <label class="payment-card selected" data-payment-card="CASH_COD">
+                  <input type="radio" name="paymentMethod" value="CASH_COD" checked />
+                  <div class="payment-card-body">
+                    <div class="payment-card-title">💵 Tiền mặt khi nhận hàng (COD)</div>
+                    <div class="payment-card-desc">Kiểm tra đủ hàng tại nơi nhận rồi thanh toán tiền mặt trực tiếp cho người giao.</div>
+                  </div>
+                </label>
+
+                <label class="payment-card" data-payment-card="TRANSFER_ON_DELIVERY">
+                  <input type="radio" name="paymentMethod" value="TRANSFER_ON_DELIVERY" />
+                  <div class="payment-card-body">
+                    <div class="payment-card-title">📱 Chuyển khoản sau khi nhận hàng</div>
+                    <div class="payment-card-desc">Nhận hàng xong mới mở app ngân hàng quét mã QR / chuyển khoản cho chủ shop.</div>
+                  </div>
+                </label>
+
+                <label class="payment-card" data-payment-card="VIETQR_NOW">
+                  <input type="radio" name="paymentMethod" value="VIETQR_NOW" />
+                  <div class="payment-card-body">
+                    <div class="payment-card-title">⚡ Thanh toán chuyển khoản mã QR luôn (VietQR)</div>
+                    <div class="payment-card-desc">Tạo mã VietQR động đúng số tiền & mã đơn hàng để quét thanh toán ngay lập tức.</div>
+                    <div class="vietqr-preview-hint hidden" id="checkoutVietqrHint"></div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div id="checkoutErrorBox" class="alert alert-error hidden"></div>
+
+            <div class="checkout-submit-bar">
+              <button type="button" class="btn btn-secondary" data-close-modal="checkoutModalBackdrop">Tiếp tục mua thêm</button>
+              <button type="submit" class="btn btn-accent btn-lg" id="btnSubmitOrder">
+                Đặt đơn giao hàng ngay
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <!-- STEP B: ORDER SUCCESS & DYNAMIC VIETQR SCREEN -->
+      <div class="modal-body hidden" id="checkoutSuccessView">
+        <!-- Populated dynamically with order summary + live VietQR card -->
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- 3. ORDER TRACKING MODAL (TRA CỨU ĐƠN HÀNG & LỘ TRÌNH BẢN ĐỒ)         -->
+  <!-- =================================================================== -->
+  <div class="modal-backdrop hidden" id="trackingModalBackdrop">
+    <div class="modal-card modal-md" role="dialog" aria-modal="true" aria-labelledby="trackingModalTitle">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="trackingModalTitle">Tra cứu & Theo dõi Đơn hàng</h2>
+          <p class="modal-subtitle">Nhập mã đơn (VD: VP-...) hoặc chọn đơn vừa đặt trên thiết bị này</p>
+        </div>
+        <button type="button" class="btn-icon-close" data-close-modal="trackingModalBackdrop" aria-label="Đóng">×</button>
+      </div>
+
+      <div class="modal-body">
+        <form id="trackingSearchForm" class="tracking-search-bar">
+          <input type="text" id="trackingCodeInput" placeholder="Nhập mã đơn hàng (VD: VP-...)" required />
+          <button type="submit" class="btn btn-primary">Tra cứu</button>
+        </form>
+
+        <div class="recent-orders-bar" id="recentOrdersSection">
+          <div class="recent-orders-label">Đơn hàng gần đây của bạn:</div>
+          <div class="recent-orders-chips" id="recentOrdersChips"></div>
+        </div>
+
+        <div id="trackingResultContainer" class="tracking-result-box">
+          <div class="empty-state-compact">Chọn một đơn hàng gần đây hoặc nhập mã đơn để xem trạng thái trực tiếp và lộ trình giao hàng trên bản đồ.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- 4. MEMBER SHOP PORTAL MODAL (KÊNH CHỦ SHOP / ĐĂNG KÝ THÀNH VIÊN)     -->
+  <!-- =================================================================== -->
+  <div class="modal-backdrop hidden" id="merchantModalBackdrop">
+    <div class="modal-card modal-xl" role="dialog" aria-modal="true" aria-labelledby="merchantModalTitle">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="merchantModalTitle">Kênh Chủ Shop & Đăng ký Thành viên Bản đồ</h2>
+          <p class="modal-subtitle">Quản lý ghim cửa hàng thực tế, bảng khai kê mặt hàng niêm yết và đơn giao hàng trong bán kính 50km</p>
+        </div>
+        <button type="button" class="btn-icon-close" data-close-modal="merchantModalBackdrop" aria-label="Đóng">×</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- MANDATORY ENFORCEMENT BANNER -->
+        <div class="merchant-guard-banner">
+          <div class="guard-shield" aria-hidden="true">🛡️</div>
+          <div class="guard-text">
+            <strong>Quy chế Bản đồ Thương mại Vinh Phú - Bình Trung (50km):</strong>
+            <span>"Chỉ cửa hàng đăng ký tài khoản thành viên mới được ghim vị trí và cập nhật bảng giá mặt hàng lên bản đồ."</span>
+          </div>
+        </div>
+
+        <!-- A. LOGGED-OUT VIEW (LOGIN / REGISTER TABS) -->
+        <div id="merchantGuestView">
+          <div class="tabs-bar" role="tablist">
+            <button type="button" class="tab-btn active" data-auth-tab="login">Đăng nhập Chủ Shop</button>
+            <button type="button" class="tab-btn" data-auth-tab="register">Đăng ký Shop Thành viên Mới</button>
+          </div>
+
+          <!-- TAB 1: LOGIN -->
+          <div id="authTabLogin" class="auth-tab-pane">
+            <div class="auth-login-layout">
+              <form id="merchantLoginForm" class="section-box">
+                <h3>Đăng nhập tài khoản Cửa hàng Thành viên</h3>
+                <p class="text-muted mb-3">Dùng số điện thoại hoặc email đã đăng ký để cập nhật bảng giá mặt hàng và nhận đơn.</p>
+
+                <div class="form-group">
+                  <label for="loginIdentifier">Số điện thoại hoặc Email <span class="req">*</span></label>
+                  <input type="text" id="loginIdentifier" required placeholder="VD: 0905111222 hoặc email@shop.vn" />
+                </div>
+
+                <div class="form-group">
+                  <label for="loginPassword">Mật khẩu <span class="req">*</span></label>
+                  <input type="password" id="loginPassword" required placeholder="Nhập mật khẩu" />
+                </div>
+
+                <div id="loginErrorBox" class="alert alert-error hidden"></div>
+
+                <div class="form-actions-row">
+                  <button type="submit" class="btn btn-primary btn-lg">Đăng nhập Quản lý Shop</button>
+                </div>
+              </form>
+
+              <div class="section-box demo-credentials-box">
+                <h3>⚡ Kiểm thử nhanh (Tài khoản Shop Mẫu)</h3>
+                <p class="text-muted">Nhấn 1 chạm để tự động điền thông tin đăng nhập cửa hàng thành viên mẫu quanh Vinh Phú - Bình Trung:</p>
+                <div class="demo-shop-buttons" id="demoShopButtons">
+                  <button type="button" class="btn btn-outline btn-block" id="btnFillDemoDefault">
+                    🔑 Điền nhanh tài khoản Shop mẫu #1 (1 chạm)
+                  </button>
+                </div>
+                <div class="demo-hint-box">
+                  <strong>Quyền lợi sau khi đăng nhập:</strong>
+                  <ul>
+                    <li>Cập nhật tọa độ ghim thực tế (trong bán kính ≤ 50km từ Vinh Phú)</li>
+                    <li>Thêm / sửa / xóa Bảng khai kê mặt hàng đa đơn vị tính (Thùng, Lốc, Bao, Cây, Kg...)</li>
+                    <li>Cấu hình tài khoản ngân hàng tạo mã <strong>VietQR động</strong> tự động khi khách đặt mua</li>
+                    <li>Tiếp nhận đơn hàng, xác nhận giao hàng và xem đường đi tới vị trí khách hàng</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: REGISTER NEW MEMBER SHOP -->
+          <div id="authTabRegister" class="auth-tab-pane hidden">
+            <form id="merchantRegisterForm" class="section-box">
+              <div class="section-box-header">
+                <div>
+                  <h3>Đăng ký Thành viên & Ghim Cửa hàng lên Bản đồ (≤ 50km)</h3>
+                  <p class="text-muted">Tất cả cửa hàng trong vòng 50km tính từ Vinh Phú, Bình Trung, Thăng Bình đều được đăng ký ghim vị trí thực tế.</p>
+                </div>
+              </div>
+
+              <div class="register-grid">
+                <!-- Col 1: Account & Store Identity -->
+                <div class="reg-col">
+                  <h4 class="sub-heading">1. Thông tin Cửa hàng & Tài khoản</h4>
+                  <div class="form-group">
+                    <label for="regShopName">Tên Cửa hàng / Đại lý / Hộ kinh doanh <span class="req">*</span></label>
+                    <input type="text" id="regShopName" required placeholder="VD: Đại lý Bia & Tạp hóa Vinh Phú" />
+                  </div>
+
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="regOwnerName">Họ tên Chủ cửa hàng <span class="req">*</span></label>
+                      <input type="text" id="regOwnerName" required placeholder="VD: Trần Văn Hùng" />
+                    </div>
+                    <div class="form-group">
+                      <label for="regCategory">Ngành hàng chính <span class="req">*</span></label>
+                      <select id="regCategory" required></select>
+                    </div>
+                  </div>
+
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="regPhone">Số điện thoại (đăng nhập) <span class="req">*</span></label>
+                      <input type="tel" id="regPhone" required placeholder="VD: 0905888999" />
+                    </div>
+                    <div class="form-group">
+                      <label for="regEmail">Email liên hệ <span class="req">*</span></label>
+                      <input type="email" id="regEmail" required placeholder="VD: dailyvinhphu@gmail.com" />
+                    </div>
+                  </div>
+
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="regPassword">Mật khẩu quản lý <span class="req">*</span></label>
+                      <input type="password" id="regPassword" required minlength="4" placeholder="Tối thiểu 6 ký tự" />
+                    </div>
+                    <div class="form-group">
+                      <label for="regBusinessCode">Mã hộ KD / Mã số thuế</label>
+                      <input type="text" id="regBusinessCode" placeholder="VD: HKD-TB-2026 (tùy chọn)" />
+                    </div>
+                  </div>
+
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="regCommune">Xã / Thị trấn / Phường <span class="req">*</span></label>
+                      <input type="text" id="regCommune" required placeholder="VD: Xã Bình Trung, Thăng Bình" />
+                    </div>
+                    <div class="form-group">
+                      <label for="regOpenHours">Giờ mở cửa</label>
+                      <input type="text" id="regOpenHours" value="06:00 - 21:30" placeholder="VD: 06:00 - 21:30" />
+                    </div>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="regAddress">Địa chỉ chi tiết cửa hàng <span class="req">*</span></label>
+                    <input type="text" id="regAddress" required placeholder="Số nhà, thôn/tổ, tuyến đường, xã, huyện..." />
+                  </div>
+
+                  <div class="form-group">
+                    <label for="regLandmark">Mốc chỉ đường dễ tìm (gần chợ, trường học, ngã ba...)</label>
+                    <input type="text" id="regLandmark" placeholder="VD: Cách chợ Bình Trung 100m, đối diện cổng trường Tiểu La" />
+                  </div>
+
+                  <div class="form-group">
+                    <label for="regDescription">Giới thiệu mặt hàng chủ lực</label>
+                    <textarea id="regDescription" rows="2" placeholder="VD: Chuyên sỉ & lẻ bia Tiger, dừa tươi Bình Định, trà sữa, nhu yếu phẩm giao tận nhà..."></textarea>
+                  </div>
+                </div>
+
+                <!-- Col 2: Map Pin (<=50km) + Delivery + VietQR Bank -->
+                <div class="reg-col">
+                  <h4 class="sub-heading">2. Tọa độ Ghim Bản đồ (Bắt buộc ≤ 50km từ Vinh Phú)</h4>
+                  <div class="pin-picker-box">
+                    <div class="pin-picker-actions">
+                      <button type="button" class="btn btn-primary btn-sm" id="btnRegPickOnMap">
+                        📍 Chấm chọn vị trí Shop trên bản đồ
+                      </button>
+                      <button type="button" class="btn btn-outline btn-sm" id="btnRegUseGps">
+                        Lấy GPS hiện tại
+                      </button>
+                    </div>
+
+                    <div class="form-row-2 mt-2">
+                      <div class="form-group">
+                        <label for="regLat">Vĩ độ (Latitude) <span class="req">*</span></label>
+                        <input type="number" id="regLat" step="any" required value="15.6582" />
+                      </div>
+                      <div class="form-group">
+                        <label for="regLng">Kinh độ (Longitude) <span class="req">*</span></label>
+                        <input type="number" id="regLng" step="any" required value="108.4125" />
+                      </div>
+                    </div>
+
+                    <div class="distance-validation-badge valid" id="regDistanceValidation">
+                      ✓ Cách tâm Vinh Phú, Bình Trung: 0.29 km (Hợp lệ trong vùng ≤ 50km)
+                    </div>
+                  </div>
+
+                  <h4 class="sub-heading mt-3">3. Cấu hình Giao hàng & Phí vận chuyển</h4>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="regDeliveryRadius">Bán kính nhận giao (km)</label>
+                      <input type="number" id="regDeliveryRadius" min="1" max="50" step="0.5" value="15" />
+                    </div>
+                    <div class="form-group">
+                      <label for="regBaseShipFee">Phí mở cửa / cơ bản (VNĐ)</label>
+                      <input type="number" id="regBaseShipFee" min="0" step="1000" value="10000" />
+                    </div>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="regShipFeePerKm">Phí cộng thêm mỗi km (VNĐ)</label>
+                      <input type="number" id="regShipFeePerKm" min="0" step="500" value="3000" />
+                    </div>
+                    <div class="form-group">
+                      <label for="regFreeShipMin">Miễn phí giao từ đơn (VNĐ)</label>
+                      <input type="number" id="regFreeShipMin" min="0" step="10000" value="500000" />
+                    </div>
+                  </div>
+
+                  <h4 class="sub-heading mt-3">4. Tài khoản Ngân hàng nhận thanh toán VietQR</h4>
+                  <div class="form-group">
+                    <label for="regBankBin">Ngân hàng thụ hưởng <span class="req">*</span></label>
+                    <select id="regBankBin" required></select>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="regBankAccountNo">Số tài khoản <span class="req">*</span></label>
+                      <input type="text" id="regBankAccountNo" required placeholder="VD: 0041000123456" />
+                    </div>
+                    <div class="form-group">
+                      <label for="regBankAccountName">Tên chủ tài khoản (IN HOA) <span class="req">*</span></label>
+                      <input type="text" id="regBankAccountName" required placeholder="VD: TRAN VAN HUNG" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="registerErrorBox" class="alert alert-error hidden"></div>
+
+              <div class="form-actions-end">
+                <button type="submit" class="btn btn-primary btn-lg" id="btnSubmitRegister">
+                  ✓ Hoàn tất Đăng ký & Ghim Shop lên Bản đồ
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- B. LOGGED-IN MERCHANT DASHBOARD -->
+        <div id="merchantDashboardView" class="hidden">
+          <!-- Authenticated Shop Header -->
+          <div class="merchant-active-bar">
+            <div class="merchant-active-info">
+              <div class="merchant-verified-pill">✓ Thành viên chính thức</div>
+              <h3 id="dashShopTitle">Tên Cửa Hàng</h3>
+              <span class="text-muted" id="dashShopMeta">15.6567, 108.4103</span>
+            </div>
+            <div class="merchant-active-actions">
+              <button type="button" class="btn btn-sm btn-outline" id="btnDashFocusMap">📍 Xem ghim trên bản đồ</button>
+              <button type="button" class="btn btn-sm btn-secondary text-danger" id="btnMerchantLogout">Đăng xuất</button>
+            </div>
+          </div>
+
+          <!-- Dashboard Tabs -->
+          <div class="tabs-bar" role="tablist">
+            <button type="button" class="tab-btn active" data-dash-tab="products">
+              📦 Bảng khai kê Mặt hàng (<span id="dashProductCount">0</span>)
+            </button>
+            <button type="button" class="tab-btn" data-dash-tab="orders">
+              🧾 Đơn hàng & Giao hàng (<span id="dashOrderCount">0</span>)
+            </button>
+            <button type="button" class="tab-btn" data-dash-tab="profile">
+              🏪 Hồ sơ & Ghim Bản đồ
+            </button>
+          </div>
+
+          <!-- DASH TAB 1: INVENTORY CATALOG CRUD (BẢNG KHAI KÊ MẶT HÀNG) -->
+          <div id="dashTabProducts" class="dash-tab-pane">
+            <div class="dash-pane-toolbar">
+              <div>
+                <h3>Quản lý Bảng khai kê Mặt hàng niêm yết</h3>
+                <p class="text-muted">Chọn nhanh từ 115 mặt hàng mẫu chuẩn hoặc tạo danh mục riêng của shop để xuất hiện khi khách tìm kiếm trong bán kính 50km.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline" id="btnToggleTemplatePicker">
+                  📋 Chọn từ 115 Mẫu chuẩn
+                </button>
+                <button type="button" class="btn btn-outline" id="btnToggleCustomCatBox">
+                  🏷️ Danh mục riêng của Shop
+                </button>
+                <button type="button" class="btn btn-primary" id="btnToggleAddProduct">
+                  + Khai kê mặt hàng mới
+                </button>
+              </div>
+            </div>
+
+            <!-- Custom Shop Categories Box -->
+            <div id="customCategoriesBox" class="section-box hidden" style="margin-bottom:14px;">
+              <div class="section-box-header">
+                <h4>🏷️ Danh mục riêng của Shop (gắn vào Danh mục chuẩn)</h4>
+                <button type="button" class="btn btn-xs btn-ghost" id="btnCloseCustomCatBox">Đóng ×</button>
+              </div>
+              <form id="customCategoryForm" class="form-row-3" style="align-items:end;margin-bottom:10px;">
+                <div class="form-group">
+                  <label for="customCatName">Tên danh mục riêng của tiệm</label>
+                  <input type="text" id="customCatName" required placeholder="VD: Dừa Bình Định giá sỉ, Combo học sinh..." />
+                </div>
+                <div class="form-group">
+                  <label for="customCatParent">Thuộc nhóm chuẩn (để khách tìm ra)</label>
+                  <select id="customCatParent" required></select>
+                </div>
+                <div class="form-group">
+                  <button type="submit" class="btn btn-primary btn-sm">+ Tạo danh mục riêng</button>
+                </div>
+              </form>
+              <div id="customCategoriesList" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+            </div>
+
+            <!-- Standard 115-Item CSV Template Quick Picker -->
+            <div id="templatePickerBox" class="section-box hidden" style="margin-bottom:14px;">
+              <div class="section-box-header">
+                <h4>📋 Kho 115 Mặt Hàng Mẫu Chuẩn (Bấm chọn → điền giá thực tế → đăng ngay)</h4>
+                <button type="button" class="btn btn-xs btn-ghost" id="btnCloseTemplatePicker">Đóng ×</button>
+              </div>
+              <div class="form-row-2" style="margin-bottom:10px;">
+                <input type="search" id="templateSearchInput" placeholder="Tìm nhanh mẫu (VD: dừa bình định, trà sữa, cá viên chiên, bia tiger, ống pvc...)" />
+                <select id="templateCategoryFilter">
+                  <option value="all">Tất cả 7 nhóm ngành chuẩn</option>
+                </select>
+              </div>
+              <div id="templatePickerList" style="max-height:260px;overflow-y:auto;display:grid;gap:8px;"></div>
+            </div>
+
+            <!-- Add / Edit Product Form -->
+            <form id="productCrudForm" class="section-box product-form-box hidden">
+              <div class="section-box-header">
+                <h4 id="productFormHeading">Thêm mặt hàng mới vào bảng khai kê</h4>
+                <button type="button" class="btn btn-xs btn-ghost" id="btnCancelProductForm">Đóng form ×</button>
+              </div>
+              <input type="hidden" id="prodIdInput" value="" />
+
+              <div class="form-row-3">
+                <div class="form-group">
+                  <label for="prodName">Tên mặt hàng niêm yết <span class="req">*</span></label>
+                  <input type="text" id="prodName" required placeholder="VD: Thùng Bia Tiger Nâu 24 lon 330ml" />
+                </div>
+                <div class="form-group">
+                  <label for="prodSku">Mã hàng (SKU)</label>
+                  <input type="text" id="prodSku" placeholder="VD: TIGER-24L" />
+                </div>
+                <div class="form-group">
+                  <label for="prodBrand">Thương hiệu / Hãng</label>
+                  <input type="text" id="prodBrand" placeholder="VD: Tiger, Bình Minh, Cadivi..." />
+                </div>
+              </div>
+
+              <div class="form-row-3">
+                <div class="form-group">
+                  <label for="prodCategory">Nhóm mặt hàng</label>
+                  <input type="text" id="prodCategory" placeholder="VD: Bia & Nước giải khát, Vật tư nước..." />
+                </div>
+                <div class="form-group">
+                  <label for="prodUnit">Đơn vị tính chuẩn <span class="req">*</span></label>
+                  <input type="text" id="prodUnit" required placeholder="VD: Thùng, Bao 50kg, Cây 4m, Kg, Ly" />
+                </div>
+                <div class="form-group">
+                  <label for="prodUnitOptions">Đơn vị bán kèm (cách nhau dấu phẩy)</label>
+                  <input type="text" id="prodUnitOptions" placeholder="VD: Thùng, Lốc 6 lon, Lon" />
+                </div>
+              </div>
+
+              <div class="form-row-4">
+                <div class="form-group">
+                  <label for="prodPrice">Giá bán lẻ (VNĐ) <span class="req">*</span></label>
+                  <input type="number" id="prodPrice" required min="0" step="500" placeholder="VD: 345000" />
+                </div>
+                <div class="form-group">
+                  <label for="prodWholesalePrice">Giá bán sỉ (VNĐ)</label>
+                  <input type="number" id="prodWholesalePrice" min="0" step="500" placeholder="VD: 338000" />
+                </div>
+                <div class="form-group">
+                  <label for="prodWholesaleMinQty">SL tối thiểu giá sỉ</label>
+                  <input type="number" id="prodWholesaleMinQty" min="0" step="1" placeholder="VD: 5" />
+                </div>
+                <div class="form-group">
+                  <label for="prodStockQty">Tồn kho hiện có</label>
+                  <input type="number" id="prodStockQty" min="0" step="1" value="50" />
+                </div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="prodKeywords">Từ khóa tìm kiếm nhanh (cách nhau dấu phẩy)</label>
+                  <input type="text" id="prodKeywords" placeholder="VD: bia tiger, thung tiger, bia lon, bia 24 lon" />
+                </div>
+                <div class="form-group">
+                  <label for="prodSpec">Quy cách / Thông số kỹ thuật</label>
+                  <input type="text" id="prodSpec" placeholder="VD: Thùng carton 24 lon x 330ml, chính hãng" />
+                </div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="prodDeliveryNote">Ghi chú giao hàng mặt hàng này</label>
+                  <input type="text" id="prodDeliveryNote" placeholder="VD: Giao nhanh 20 phút tại Bình Trung - Hà Lam" />
+                </div>
+                <div class="form-group checkbox-inline-group">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="prodInStock" checked />
+                    <span>Đang còn hàng sẵn sàng giao ngay</span>
+                  </label>
+                </div>
+              </div>
+
+              <div id="productFormError" class="alert alert-error hidden"></div>
+
+              <div class="form-actions-end">
+                <button type="button" class="btn btn-secondary" id="btnResetProductForm">Hủy</button>
+                <button type="submit" class="btn btn-primary" id="btnSaveProduct">💾 Lưu vào Bảng khai kê</button>
+              </div>
+            </form>
+
+            <!-- Merchant Inventory Table -->
+            <div class="inventory-table-wrap" id="dashProductsList"></div>
+          </div>
+
+          <!-- DASH TAB 2: SHOP ORDERS & DELIVERY ROUTE MANAGEMENT -->
+          <div id="dashTabOrders" class="dash-tab-pane hidden">
+            <div class="dash-pane-toolbar">
+              <div>
+                <h3>Quản lý Đơn đặt hàng & Điều phối Giao hàng</h3>
+                <p class="text-muted">Xác nhận đơn, kiểm tra trạng thái chuyển khoản VietQR và mở đường giao hàng tới vị trí khách đã ghim.</p>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" id="btnRefreshShopOrders">🔄 Làm mới đơn hàng</button>
+            </div>
+
+            <div class="order-filter-pills" id="shopOrderFilterPills">
+              <button type="button" class="chip active" data-order-filter="ALL">Tất cả</button>
+              <button type="button" class="chip" data-order-filter="PENDING">Chờ xác nhận</button>
+              <button type="button" class="chip" data-order-filter="CONFIRMED">Đã xác nhận</button>
+              <button type="button" class="chip" data-order-filter="SHIPPING">Đang giao hàng</button>
+              <button type="button" class="chip" data-order-filter="COMPLETED">Hoàn tất</button>
+            </div>
+
+            <div id="dashOrdersList" class="merchant-orders-list"></div>
+          </div>
+
+          <!-- DASH TAB 3: SHOP PROFILE, MAP PIN & VIETQR CONFIG -->
+          <div id="dashTabProfile" class="dash-tab-pane hidden">
+            <form id="merchantProfileForm" class="section-box">
+              <div class="section-box-header">
+                <h3>Cập nhật Hồ sơ Cửa hàng, Vị trí Ghim (≤ 50km) & Tài khoản VietQR</h3>
+                <button type="button" class="btn btn-sm btn-primary" id="btnProfPickOnMap">
+                  📍 Chấm lại vị trí Shop trên bản đồ
+                </button>
+              </div>
+
+              <div class="register-grid">
+                <div class="reg-col">
+                  <div class="form-group">
+                    <label for="profShopName">Tên cửa hàng <span class="req">*</span></label>
+                    <input type="text" id="profShopName" required />
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="profOwnerName">Chủ cửa hàng <span class="req">*</span></label>
+                      <input type="text" id="profOwnerName" required />
+                    </div>
+                    <div class="form-group">
+                      <label for="profCategory">Ngành hàng <span class="req">*</span></label>
+                      <select id="profCategory" required></select>
+                    </div>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="profPhone">Số điện thoại <span class="req">*</span></label>
+                      <input type="tel" id="profPhone" required />
+                    </div>
+                    <div class="form-group">
+                      <label for="profEmail">Email</label>
+                      <input type="email" id="profEmail" />
+                    </div>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="profCommune">Xã / Thị trấn / Phường</label>
+                      <input type="text" id="profCommune" />
+                    </div>
+                    <div class="form-group">
+                      <label for="profOpenHours">Giờ mở cửa</label>
+                      <input type="text" id="profOpenHours" />
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label for="profAddress">Địa chỉ chi tiết <span class="req">*</span></label>
+                    <input type="text" id="profAddress" required />
+                  </div>
+                  <div class="form-group">
+                    <label for="profDescription">Mô tả mặt hàng chủ lực</label>
+                    <textarea id="profDescription" rows="2"></textarea>
+                  </div>
+                </div>
+
+                <div class="reg-col">
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="profLat">Vĩ độ (Lat) <span class="req">*</span></label>
+                      <input type="number" id="profLat" step="any" required />
+                    </div>
+                    <div class="form-group">
+                      <label for="profLng">Kinh độ (Lng) <span class="req">*</span></label>
+                      <input type="number" id="profLng" step="any" required />
+                    </div>
+                  </div>
+                  <div class="distance-validation-badge valid" id="profDistanceValidation">
+                    ✓ Khoảng cách tới tâm Vinh Phú: 0.00 km
+                  </div>
+
+                  <div class="form-row-2 mt-3">
+                    <div class="form-group">
+                      <label for="profDeliveryRadius">Bán kính giao (km)</label>
+                      <input type="number" id="profDeliveryRadius" min="1" max="50" step="0.5" />
+                    </div>
+                    <div class="form-group">
+                      <label for="profBaseShipFee">Phí giao cơ bản (VNĐ)</label>
+                      <input type="number" id="profBaseShipFee" min="0" step="1000" />
+                    </div>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="profShipFeePerKm">Phí mỗi km (VNĐ)</label>
+                      <input type="number" id="profShipFeePerKm" min="0" step="500" />
+                    </div>
+                    <div class="form-group">
+                      <label for="profFreeShipMin">Miễn phí ship từ (VNĐ)</label>
+                      <input type="number" id="profFreeShipMin" min="0" step="10000" />
+                    </div>
+                  </div>
+
+                  <h4 class="sub-heading mt-3">Tài khoản nhận thanh toán VietQR</h4>
+                  <div class="form-group">
+                    <label for="profBankBin">Ngân hàng</label>
+                    <select id="profBankBin"></select>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="profBankAccountNo">Số tài khoản</label>
+                      <input type="text" id="profBankAccountNo" />
+                    </div>
+                    <div class="form-group">
+                      <label for="profBankAccountName">Chủ tài khoản (IN HOA)</label>
+                      <input type="text" id="profBankAccountName" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="profileStatusBox" class="alert hidden"></div>
+
+              <div class="form-actions-end">
+                <button type="submit" class="btn btn-primary btn-lg">💾 Lưu cập nhật Hồ sơ & Vị trí Ghim</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION CONTAINER -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- Leaflet JS -->
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="/app.js"></script>
+</body>
+</html>

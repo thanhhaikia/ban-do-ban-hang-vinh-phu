@@ -1,0 +1,3498 @@
+/* ==========================================================================
+   BẢN ĐỒ BÁN HÀNG THỰC TẾ VINH PHÚ - BÌNH TRUNG (BÁN KÍNH 30KM)
+   Frontend Application (Leaflet + Real-time Search + Dynamic VietQR + Member Portal)
+   ========================================================================== */
+
+(function () {
+  'use strict';
+
+  // --------------------------------------------------------------------------
+  // Constants & Fallback Configuration
+  // --------------------------------------------------------------------------
+  const DEFAULT_CENTER = {
+    name: 'Vinh Phú, Bình Trung, Thăng Bình, Quảng Nam',
+    shortName: 'Vinh Phú, Bình Trung',
+    lat: 15.6566664,
+    lng: 108.4103258
+  };
+
+  const DEFAULT_CATEGORIES = [
+    { id: 'tap_hoa', name: 'Tạp hóa & Đại lý Bia - Nước ngọt', shortName: 'Tạp hóa & Bia', icon: '🏪', color: '#e11d48' },
+    { id: 'cafe', name: 'Quán Cà phê & Đồ uống', shortName: 'Cafe & Đồ uống', icon: '☕', color: '#d97706' },
+    { id: 'dien_nuoc', name: 'Điện nước & Kim khí', shortName: 'Điện nước', icon: '🔧', color: '#0284c7' },
+    { id: 'vat_tu', name: 'Vật tư Xây dựng & Thiết bị', shortName: 'Vật tư XD', icon: '🧱', color: '#4f46e5' },
+    { id: 'ho_kinh_doanh', name: 'Hộ kinh doanh Nông sản & Gia dụng', shortName: 'Nông sản & Hộ KD', icon: '🌾', color: '#16a34a' }
+  ];
+
+  const DEFAULT_BANKS = [
+    { bin: '970436', shortName: 'Vietcombank', code: 'VCB', name: 'Vietcombank' },
+    { bin: '970415', shortName: 'VietinBank', code: 'ICB', name: 'VietinBank' },
+    { bin: '970422', shortName: 'MBBank', code: 'MB', name: 'MBBank' },
+    { bin: '970418', shortName: 'BIDV', code: 'BIDV', name: 'BIDV' },
+    { bin: '970405', shortName: 'Agribank', code: 'VBA', name: 'Agribank' },
+    { bin: '970407', shortName: 'Techcombank', code: 'TCB', name: 'Techcombank' },
+    { bin: '970416', shortName: 'ACB', code: 'ACB', name: 'ACB' },
+    { bin: '970432', shortName: 'VPBank', code: 'VPB', name: 'VPBank' },
+    { bin: '970423', shortName: 'TPBank', code: 'TPB', name: 'TPBank' },
+    { bin: '970403', shortName: 'Sacombank', code: 'STB', name: 'Sacombank' }
+  ];
+
+  const STATUS_LABELS = {
+    PENDING: 'Chờ xác nhận',
+    CONFIRMED: 'Đã xác nhận',
+    SHIPPING: 'Đang giao hàng',
+    COMPLETED: 'Hoàn tất',
+    CANCELLED: 'Đã hủy'
+  };
+
+  const PAYMENT_STATUS_LABELS = {
+    UNPAID: 'Chưa thanh toán',
+    CUSTOMER_MARKED_PAID: 'Khách đã báo chuyển khoản',
+    PAID: 'Đã thanh toán'
+  };
+
+  const PAYMENT_METHOD_LABELS = {
+    CASH_COD: 'Tiền mặt khi nhận hàng (COD)',
+    TRANSFER_ON_DELIVERY: 'Chuyển khoản sau khi nhận hàng',
+    VIETQR_NOW: 'Thanh toán chuyển khoản mã QR luôn (VietQR)'
+  };
+
+  const STORAGE_KEYS = {
+    CUSTOMER_LOC: 'vp_customer_loc_v1',
+    CUSTOMER_PROFILE: 'vp_customer_profile_v1',
+    CART: 'vp_cart_v1',
+    RECENT_ORDERS: 'vp_recent_orders_v1',
+    MERCHANT_TOKEN: 'vp_merchant_token_v1'
+  };
+
+  // --------------------------------------------------------------------------
+  // Application State
+  // --------------------------------------------------------------------------
+  const state = {
+    config: {
+      center: { ...DEFAULT_CENTER },
+      maxRadiusKm: 50,
+      categories: [...DEFAULT_CATEGORIES],
+      banks: [...DEFAULT_BANKS],
+      demoCredentials: { login: '0905111222', password: '123456' },
+      demoShops: []
+    },
+    customerLoc: loadJson(STORAGE_KEYS.CUSTOMER_LOC, {
+      lat: DEFAULT_CENTER.lat,
+      lng: DEFAULT_CENTER.lng
+    }),
+    customerProfile: loadJson(STORAGE_KEYS.CUSTOMER_PROFILE, {
+      name: '',
+      phone: '',
+      email: '',
+      address: ''
+    }),
+    filters: {
+      q: '',
+      category: '',
+      sort: 'nearest',
+      radiusKm: 50
+    },
+    searchResults: [], // [{ shop, distanceKm, estimatedShipFee, canDeliverToCustomer, matchedProducts }]
+    activeDrawerShop: null,
+    activeDrawerProducts: [],
+    cart: loadJson(STORAGE_KEYS.CART, {
+      shopId: null,
+      shopSnapshot: null,
+      items: []
+    }),
+    recentOrders: loadJson(STORAGE_KEYS.RECENT_ORDERS, []),
+    lastCreatedOrder: null,
+    trackedOrder: null,
+
+    // Merchant Portal State
+    merchantToken: localStorage.getItem(STORAGE_KEYS.MERCHANT_TOKEN) || '',
+    merchantShop: null,
+    merchantOrders: [],
+    merchantOrderFilter: 'ALL',
+
+    // Interactive Map Coordinate Picker State
+    pickerMode: null, // null | 'customer' | 'checkout_customer' | 'reg_shop' | 'prof_shop'
+    pickerTempCoord: null,
+    returnModalAfterPick: null,
+
+    // Map Instances & Layers
+    map: null,
+    layers: {
+      street: null,
+      satellite: null,
+      activeBase: 'street',
+      coverageCircle: null,
+      customerRadiusCircle: null,
+      centerMarker: null,
+      customerMarker: null,
+      shopsGroup: null,
+      searchLinesGroup: null,
+      routeGroup: null,
+      pickerMarker: null
+    },
+    shopMarkerById: new Map()
+  };
+
+  // --------------------------------------------------------------------------
+  // Utility Helpers
+  // --------------------------------------------------------------------------
+  function loadJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed !== null && parsed !== undefined ? parsed : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function saveJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (_) {}
+  }
+
+  function esc(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatVnd(amount) {
+    const num = Math.round(Number(amount) || 0);
+    return num.toLocaleString('vi-VN') + 'đ';
+  }
+
+  function formatKm(km) {
+    const val = Number(km) || 0;
+    return val < 1 ? val.toFixed(2) + ' km' : val.toFixed(2).replace(/\.00$/, '') + ' km';
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return '';
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric'
+      });
+    } catch (_) {
+      return String(iso);
+    }
+  }
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const R = 6371;
+    const dLat = toRad(Number(lat2) - Number(lat1));
+    const dLng = toRad(Number(lng2) - Number(lng1));
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(Number(lat1))) *
+        Math.cos(toRad(Number(lat2))) *
+        Math.sin(dLng / 2) *
+        Math.sin(dLng / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  }
+
+  function computeShippingClient(shop, distanceKm, subtotal) {
+    if (!shop) {
+      return { distanceKm: 0, shippingFee: 0, estimatedShipFee: 0, isFreeShip: false, canDeliver: true };
+    }
+    const dist = Math.max(0, Number(distanceKm) || 0);
+    const deliveryRadiusKm = Number(shop.deliveryRadiusKm) > 0 ? Number(shop.deliveryRadiusKm) : 15;
+    const baseShipFee = Math.max(0, Number(shop.baseShipFee) || 0);
+    const shipFeePerKm = Math.max(0, Number(shop.shipFeePerKm) || 0);
+    const freeShipMinOrder = Math.max(0, Number(shop.freeShipMinOrder) || 0);
+
+    const extraKm = Math.max(0, dist - 1.5);
+    const estimatedShipFee = Math.round((baseShipFee + extraKm * shipFeePerKm) / 1000) * 1000;
+    const isFreeShip = freeShipMinOrder > 0 && Number(subtotal) >= freeShipMinOrder;
+    const shippingFee = isFreeShip ? 0 : estimatedShipFee;
+
+    return {
+      distanceKm: Math.round(dist * 100) / 100,
+      deliveryRadiusKm,
+      canDeliver: dist <= deliveryRadiusKm,
+      estimatedShipFee,
+      shippingFee,
+      isFreeShip,
+      freeShipMinOrder
+    };
+  }
+
+  function getCategoryMeta(catId) {
+    const key = String(catId || '').toLowerCase();
+    return (
+      state.config.categories.find((c) => c.id === key || c.code === key) || {
+        id: key || 'tap_hoa',
+        name: catId || 'Cửa hàng thành viên',
+        shortName: catId || 'Thành viên',
+        icon: '🏪',
+        color: '#0f766e'
+      }
+    );
+  }
+
+  function buildGoogleMapsPinUrl(lat, lng) {
+    return `https://www.google.com/maps/search/?api=1&query=${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}`;
+  }
+
+  function buildGoogleDirectionsUrl(fromLat, fromLng, toLat, toLng) {
+    return `https://www.google.com/maps/dir/?api=1&origin=${Number(fromLat).toFixed(6)},${Number(fromLng).toFixed(6)}&destination=${Number(toLat).toFixed(6)},${Number(toLng).toFixed(6)}`;
+  }
+
+  function showToast(message, type = 'info') {
+    const container = document.getElementById('toastContainer');
+    if (!container) return;
+    const el = document.createElement('div');
+    el.className = `toast ${type === 'error' ? 'toast-error' : type === 'warning' ? 'toast-warning' : ''}`;
+    el.textContent = message;
+    container.appendChild(el);
+    setTimeout(() => {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 3800);
+  }
+
+  async function copyText(text, label = 'thông tin') {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(String(text));
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = String(text);
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      showToast(`Đã sao chép ${label}: ${text}`);
+    } catch (_) {
+      showToast(`Không thể sao chép tự động, vui lòng chép thủ công: ${text}`, 'warning');
+    }
+  }
+
+  function debounce(fn, waitMs) {
+    let timer = null;
+    return function (...args) {
+      clearTimeout(timer);
+      timer = setTimeout(() => fn.apply(this, args), waitMs);
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // HTTP API Client
+  // --------------------------------------------------------------------------
+  async function apiRequest(path, options = {}) {
+    const headers = Object.assign({ Accept: 'application/json' }, options.headers || {});
+    if (options.body && !(options.body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (options.auth && state.merchantToken) {
+      headers['Authorization'] = `Bearer ${state.merchantToken}`;
+    }
+
+    const response = await fetch(path, {
+      method: options.method || 'GET',
+      headers,
+      body:
+        options.body && typeof options.body === 'object' && !(options.body instanceof FormData)
+          ? JSON.stringify(options.body)
+          : options.body
+    });
+
+    let data = null;
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      data = await response.json();
+    } else {
+      const txt = await response.text();
+      try {
+        data = JSON.parse(txt);
+      } catch (_) {
+        data = { error: txt || `HTTP ${response.status}` };
+      }
+    }
+
+    if (!response.ok) {
+      const err = new Error((data && data.error) || `Lỗi kết nối máy chủ (${response.status})`);
+      err.status = response.status;
+      err.payload = data;
+      throw err;
+    }
+
+    return data;
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal Management
+  // --------------------------------------------------------------------------
+  function openModal(backdropId) {
+    const el = document.getElementById(backdropId);
+    if (el) el.classList.remove('hidden');
+  }
+
+  function closeModal(backdropId) {
+    const el = document.getElementById(backdropId);
+    if (el) el.classList.add('hidden');
+  }
+
+  function closeAllModals() {
+    ['shopDrawerBackdrop', 'checkoutModalBackdrop', 'trackingModalBackdrop', 'merchantModalBackdrop'].forEach(
+      closeModal
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // Leaflet Map Initialization & Layers
+  // --------------------------------------------------------------------------
+  function initMap() {
+    const center = state.config.center || DEFAULT_CENTER;
+
+    const streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    });
+
+    const esriImagery = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      {
+        maxZoom: 19,
+        attribution: 'Tiles &copy; Esri World Imagery'
+      }
+    );
+    const esriTransport = L.tileLayer(
+      'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+      {
+        maxZoom: 19,
+        opacity: 0.9
+      }
+    );
+    const esriLabels = L.tileLayer(
+      'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+      {
+        maxZoom: 19,
+        opacity: 0.95
+      }
+    );
+
+    const satelliteHybrid = L.layerGroup([esriImagery, esriTransport, esriLabels]);
+
+    const map = L.map('map', {
+      center: [center.lat, center.lng],
+      zoom: 12,
+      zoomControl: true,
+      layers: [streetLayer]
+    });
+
+    state.map = map;
+    state.layers.street = streetLayer;
+    state.layers.satellite = satelliteHybrid;
+
+    // 50km Coverage Circle around Vinh Phú, Bình Trung
+    state.layers.coverageCircle = L.circle([center.lat, center.lng], {
+      radius: (state.config.maxRadiusKm || 50) * 1000,
+      color: '#0f766e',
+      weight: 2.5,
+      dashArray: '10, 7',
+      fillColor: '#14b8a6',
+      fillOpacity: 0.045,
+      interactive: false
+    }).addTo(map);
+
+    // Optional Customer Filter Radius Circle
+    state.layers.customerRadiusCircle = L.circle([state.customerLoc.lat, state.customerLoc.lng], {
+      radius: state.filters.radiusKm * 1000,
+      color: '#2563eb',
+      weight: 1.5,
+      dashArray: '5, 6',
+      fillColor: '#3b82f6',
+      fillOpacity: 0.02,
+      interactive: false
+    });
+
+    // Vinh Phú Center Anchor Marker
+    const centerIcon = L.divIcon({
+      className: 'custom-map-marker',
+      html: `
+        <div class="center-hub-pin" title="Tâm Vinh Phú, Bình Trung">
+          <div class="center-hub-pulse"></div>
+          <div class="center-hub-core"></div>
+        </div>
+      `,
+      iconSize: [36, 36],
+      iconAnchor: [18, 18]
+    });
+
+    state.layers.centerMarker = L.marker([center.lat, center.lng], {
+      icon: centerIcon,
+      zIndexOffset: 300
+    })
+      .addTo(map)
+      .bindPopup(`
+        <div>
+          <div class="map-popup-title">🎯 Tâm Bản Đồ: Vinh Phú, Bình Trung</div>
+          <div class="map-popup-meta">
+            Huyện Thăng Bình, Tỉnh Quảng Nam<br/>
+            Tọa độ gốc: <strong>${center.lat.toFixed(6)}, ${center.lng.toFixed(6)}</strong><br/>
+            Vùng phủ sóng thương mại: <strong>Bán kính ${state.config.maxRadiusKm} km</strong>
+          </div>
+          <div class="map-popup-btns">
+            <a class="btn btn-xs btn-outline" href="${buildGoogleMapsPinUrl(center.lat, center.lng)}" target="_blank" rel="noopener">Google Maps ↗</a>
+          </div>
+        </div>
+      `);
+
+    // Layer Groups for Search Lines, Route Lines, and Member Shop Pins
+    state.layers.searchLinesGroup = L.layerGroup().addTo(map);
+    state.layers.routeGroup = L.layerGroup().addTo(map);
+    state.layers.shopsGroup = L.layerGroup().addTo(map);
+
+    // Draggable Customer Delivery Location Marker
+    const customerIcon = L.divIcon({
+      className: 'custom-map-marker',
+      html: `
+        <div class="customer-pin-wrap">
+          <div class="customer-pin-label">📍 Vị trí nhận hàng</div>
+          <div class="customer-pin-head">★</div>
+        </div>
+      `,
+      iconSize: [120, 52],
+      iconAnchor: [60, 42]
+    });
+
+    state.layers.customerMarker = L.marker([state.customerLoc.lat, state.customerLoc.lng], {
+      icon: customerIcon,
+      draggable: true,
+      zIndexOffset: 900
+    }).addTo(map);
+
+    updateCustomerMarkerPopup();
+
+    state.layers.customerMarker.on('dragend', (ev) => {
+      const pos = ev.target.getLatLng();
+      setCustomerLocation(pos.lat, pos.lng, { announce: true, refreshSearch: true });
+    });
+
+    // Map Click Handler for Interactive Coordinate Picking
+    map.on('click', (ev) => {
+      if (!state.pickerMode) return;
+      handleMapPickerClick(ev.latlng.lat, ev.latlng.lng);
+    });
+  }
+
+  function switchBaseLayer(mode) {
+    if (!state.map) return;
+    if (mode === 'satellite') {
+      if (state.map.hasLayer(state.layers.street)) state.map.removeLayer(state.layers.street);
+      if (!state.map.hasLayer(state.layers.satellite)) state.map.addLayer(state.layers.satellite);
+      state.layers.activeBase = 'satellite';
+    } else {
+      if (state.map.hasLayer(state.layers.satellite)) state.map.removeLayer(state.layers.satellite);
+      if (!state.map.hasLayer(state.layers.street)) state.map.addLayer(state.layers.street);
+      state.layers.activeBase = 'street';
+    }
+
+    document.getElementById('btnLayerStreet').classList.toggle('active', state.layers.activeBase === 'street');
+    document.getElementById('btnLayerSatellite').classList.toggle('active', state.layers.activeBase === 'satellite');
+  }
+
+  function updateCustomerMarkerPopup() {
+    if (!state.layers.customerMarker) return;
+    const { lat, lng } = state.customerLoc;
+    const distCenter = haversineKm(state.config.center.lat, state.config.center.lng, lat, lng);
+    state.layers.customerMarker.bindPopup(`
+      <div>
+        <div class="map-popup-title">📍 Vị trí nhận hàng của bạn</div>
+        <div class="map-popup-meta">
+          Tọa độ: <strong>${lat.toFixed(6)}, ${lng.toFixed(6)}</strong><br/>
+          Cách tâm Vinh Phú: <strong>${formatKm(distCenter)}</strong><br/>
+          <em>(Kéo thả ghim này hoặc nhấn "Chọn điểm nhận hàng" để đổi vị trí tính khoảng cách & phí ship)</em>
+        </div>
+        <div class="map-popup-btns">
+          <a class="btn btn-xs btn-outline" href="${buildGoogleMapsPinUrl(lat, lng)}" target="_blank" rel="noopener">Mở Google Maps ↗</a>
+        </div>
+      </div>
+    `);
+  }
+
+  function setCustomerLocation(lat, lng, opts = {}) {
+    const cleanLat = Number(lat);
+    const cleanLng = Number(lng);
+    if (!Number.isFinite(cleanLat) || !Number.isFinite(cleanLng)) return;
+
+    state.customerLoc = { lat: cleanLat, lng: cleanLng };
+    saveJson(STORAGE_KEYS.CUSTOMER_LOC, state.customerLoc);
+
+    if (state.layers.customerMarker) {
+      state.layers.customerMarker.setLatLng([cleanLat, cleanLng]);
+      updateCustomerMarkerPopup();
+    }
+
+    if (state.layers.customerRadiusCircle) {
+      state.layers.customerRadiusCircle.setLatLng([cleanLat, cleanLng]);
+    }
+
+    updateCustomerLocationUI();
+
+    if (opts.pan && state.map) {
+      state.map.panTo([cleanLat, cleanLng]);
+    }
+
+    if (opts.announce) {
+      const distCenter = haversineKm(state.config.center.lat, state.config.center.lng, cleanLat, cleanLng);
+      showToast(`Đã cập nhật vị trí nhận hàng (cách tâm Vinh Phú ${formatKm(distCenter)})`);
+    }
+
+    if (opts.refreshSearch !== false) {
+      executeSearch({ fitMap: false });
+    }
+
+    // Refresh checkout summary if modal is open
+    if (!document.getElementById('checkoutModalBackdrop').classList.contains('hidden')) {
+      renderCheckoutCart();
+    }
+  }
+
+  function updateCustomerLocationUI() {
+    const { lat, lng } = state.customerLoc;
+    const distCenter = haversineKm(state.config.center.lat, state.config.center.lng, lat, lng);
+    const isNearCenter = distCenter < 0.08;
+    const labelText = `${lat.toFixed(4)}, ${lng.toFixed(4)} · ${
+      isNearCenter ? 'Tâm Vinh Phú (0.0 km)' : `Cách Vinh Phú ${formatKm(distCenter)}`
+    }`;
+
+    const headerEl = document.getElementById('headerCustomerCoords');
+    if (headerEl) headerEl.textContent = labelText;
+
+    const mobileEl = document.getElementById('mobileCustomerCoords');
+    if (mobileEl) {
+      mobileEl.textContent = `📍 Nhận hàng: ${
+        isNearCenter ? 'Tâm Vinh Phú' : `${lat.toFixed(4)}, ${lng.toFixed(4)} (${formatKm(distCenter)})`
+      }`;
+    }
+
+    const gmapsLink = document.getElementById('linkCustomerGoogleMaps');
+    if (gmapsLink) gmapsLink.href = buildGoogleMapsPinUrl(lat, lng);
+
+    const checkoutCoord = document.getElementById('checkoutCoordReadout');
+    if (checkoutCoord) {
+      checkoutCoord.innerHTML = `📍 Tọa độ nhận hàng: <strong>${lat.toFixed(6)}, ${lng.toFixed(6)}</strong> (Cách tâm Vinh Phú ${formatKm(distCenter)}) · <a href="${buildGoogleMapsPinUrl(lat, lng)}" target="_blank" rel="noopener">Xem Google Maps ↗</a>`;
+    }
+  }
+
+  function locateViaGps(onLocated) {
+    if (!navigator.geolocation) {
+      showToast('Trình duyệt không hỗ trợ định vị GPS. Bạn có thể chấm trực tiếp trên bản đồ.', 'warning');
+      return;
+    }
+    showToast('Đang lấy tọa độ GPS hiện tại...');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        onLocated(lat, lng);
+      },
+      () => {
+        showToast('Không lấy được GPS (hãy cấp quyền vị trí hoặc chấm chọn trực tiếp trên bản đồ).', 'warning');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // Interactive Coordinate Picker Mode (Customer Pin & Shop <=30km Pin)
+  // --------------------------------------------------------------------------
+  function startCoordinatePicker(mode, initialCoord, returnModalId = null) {
+    state.pickerMode = mode;
+    state.returnModalAfterPick = returnModalId;
+
+    if (returnModalId) {
+      closeModal(returnModalId);
+    }
+
+    // On mobile, minimize bottom sheet so full map is clickable
+    document.getElementById('sidebarPanel').classList.add('sheet-minimized');
+
+    const startLat = initialCoord && Number.isFinite(Number(initialCoord.lat)) ? Number(initialCoord.lat) : state.config.center.lat;
+    const startLng = initialCoord && Number.isFinite(Number(initialCoord.lng)) ? Number(initialCoord.lng) : state.config.center.lng;
+    state.pickerTempCoord = { lat: startLat, lng: startLng };
+
+    const banner = document.getElementById('mapPickerBanner');
+    const titleEl = document.getElementById('pickerBannerTitle');
+    const descEl = document.getElementById('pickerBannerDesc');
+    const mapBtn = document.getElementById('btnMapPickCustomer');
+
+    banner.classList.remove('hidden');
+
+    if (mode === 'reg_shop' || mode === 'prof_shop') {
+      titleEl.textContent = '🏪 Chấm chọn vị trí thực tế của Cửa hàng trên bản đồ';
+      descEl.textContent = `Nhấp vào vị trí cửa hàng của bạn (Bắt buộc nằm trong vòng ${state.config.maxRadiusKm}km từ tâm Vinh Phú, Bình Trung).`;
+    } else {
+      titleEl.textContent = '📍 Chọn vị trí nhận hàng của bạn trên bản đồ';
+      descEl.textContent = 'Nhấp chuột hoặc chạm lên bản đồ nơi bạn muốn cửa hàng giao tới.';
+      if (mapBtn) mapBtn.classList.add('active');
+    }
+
+    renderTempPickerMarker(startLat, startLng);
+    updatePickerBannerReadout(startLat, startLng);
+  }
+
+  function renderTempPickerMarker(lat, lng) {
+    if (!state.map) return;
+    if (state.layers.pickerMarker) {
+      state.layers.pickerMarker.setLatLng([lat, lng]);
+      return;
+    }
+    const icon = L.divIcon({
+      className: 'custom-map-marker',
+      html: `
+        <div class="pin-wrapper matched-pin">
+          <div class="pin-callout matched">Điểm đang chọn</div>
+          <div class="pin-bubble" style="background:#0d9488;">
+            <div class="pin-bubble-inner">✚</div>
+          </div>
+        </div>
+      `,
+      iconSize: [44, 56],
+      iconAnchor: [22, 46]
+    });
+    state.layers.pickerMarker = L.marker([lat, lng], { icon, zIndexOffset: 1000 }).addTo(state.map);
+  }
+
+  function handleMapPickerClick(lat, lng) {
+    state.pickerTempCoord = { lat, lng };
+    renderTempPickerMarker(lat, lng);
+    updatePickerBannerReadout(lat, lng);
+  }
+
+  function updatePickerBannerReadout(lat, lng) {
+    const readoutEl = document.getElementById('pickerBannerReadout');
+    const confirmBtn = document.getElementById('btnConfirmPickedCoord');
+    const dist = haversineKm(state.config.center.lat, state.config.center.lng, lat, lng);
+    const maxKm = state.config.maxRadiusKm || 50;
+    const isShopPick = state.pickerMode === 'reg_shop' || state.pickerMode === 'prof_shop';
+
+    if (isShopPick && dist > maxKm) {
+      readoutEl.classList.add('invalid');
+      readoutEl.textContent = `✗ Tọa độ: ${lat.toFixed(5)}, ${lng.toFixed(5)} · Cách Vinh Phú ${formatKm(dist)} (Vượt quá giới hạn ${maxKm}km!)`;
+      confirmBtn.disabled = true;
+    } else {
+      readoutEl.classList.remove('invalid');
+      readoutEl.textContent = `✓ Tọa độ: ${lat.toFixed(5)}, ${lng.toFixed(5)} · Cách tâm Vinh Phú: ${formatKm(dist)} ${
+        isShopPick ? `(Hợp lệ ≤ ${maxKm}km)` : ''
+      }`;
+      confirmBtn.disabled = false;
+    }
+  }
+
+  function confirmCoordinatePicker() {
+    const picked = state.pickerTempCoord;
+    const mode = state.pickerMode;
+    const returnModal = state.returnModalAfterPick;
+
+    stopCoordinatePicker();
+
+    if (!picked) return;
+
+    if (mode === 'customer' || mode === 'checkout_customer') {
+      setCustomerLocation(picked.lat, picked.lng, { announce: true, refreshSearch: true, pan: true });
+    } else if (mode === 'reg_shop') {
+      document.getElementById('regLat').value = picked.lat.toFixed(6);
+      document.getElementById('regLng').value = picked.lng.toFixed(6);
+      updateShopDistanceBadge('regLat', 'regLng', 'regDistanceValidation');
+      showToast('Đã điền tọa độ cửa hàng vào biểu mẫu đăng ký!');
+    } else if (mode === 'prof_shop') {
+      document.getElementById('profLat').value = picked.lat.toFixed(6);
+      document.getElementById('profLng').value = picked.lng.toFixed(6);
+      updateShopDistanceBadge('profLat', 'profLng', 'profDistanceValidation');
+      showToast('Đã cập nhật tọa độ ghim mới trên biểu mẫu hồ sơ!');
+    }
+
+    if (returnModal) {
+      openModal(returnModal);
+    }
+  }
+
+  function stopCoordinatePicker(restoreModal = false) {
+    const returnModal = state.returnModalAfterPick;
+    state.pickerMode = null;
+    state.pickerTempCoord = null;
+    state.returnModalAfterPick = null;
+
+    document.getElementById('mapPickerBanner').classList.add('hidden');
+    document.getElementById('btnMapPickCustomer').classList.remove('active');
+    document.getElementById('sidebarPanel').classList.remove('sheet-minimized');
+
+    if (state.layers.pickerMarker && state.map) {
+      state.map.removeLayer(state.layers.pickerMarker);
+      state.layers.pickerMarker = null;
+    }
+
+    if (restoreModal && returnModal) {
+      openModal(returnModal);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Search, Filtering & Rendering Results + Map Pins
+  // --------------------------------------------------------------------------
+  async function executeSearch(opts = {}) {
+    const { q, category, sort, radiusKm } = state.filters;
+    const { lat, lng } = state.customerLoc;
+
+    // Update Customer Search Radius Ring on Map
+    if (state.map && state.layers.customerRadiusCircle) {
+      state.layers.customerRadiusCircle.setLatLng([lat, lng]);
+      state.layers.customerRadiusCircle.setRadius(Number(radiusKm) * 1000);
+      if (Number(radiusKm) < (state.config.maxRadiusKm || 50)) {
+        if (!state.map.hasLayer(state.layers.customerRadiusCircle)) {
+          state.map.addLayer(state.layers.customerRadiusCircle);
+        }
+      } else if (state.map.hasLayer(state.layers.customerRadiusCircle)) {
+        state.map.removeLayer(state.layers.customerRadiusCircle);
+      }
+    }
+
+    const params = new URLSearchParams({
+      q: q.trim(),
+      lat: String(lat),
+      lng: String(lng),
+      radiusKm: String(radiusKm),
+      sort: sort || 'nearest'
+    });
+    if (category) params.set('category', category);
+
+    try {
+      const data = await apiRequest(`/api/search?${params.toString()}`);
+      state.searchResults = Array.isArray(data.results) ? data.results : [];
+      renderResultsSummary(data);
+      renderResultsCards();
+      renderMapShopMarkers({ fitMap: Boolean(opts.fitMap) });
+    } catch (err) {
+      document.getElementById('resultsSummaryText').textContent = 'Không tải được kết quả';
+      document.getElementById('resultsList').innerHTML = `
+        <div class="alert alert-error">${esc(err.message)}</div>
+      `;
+    }
+  }
+
+  function renderResultsSummary(data) {
+    const el = document.getElementById('resultsSummaryText');
+    const q = state.filters.q.trim();
+    const count = state.searchResults.length;
+
+    if (q) {
+      el.innerHTML = `Tìm <strong>"${esc(q)}"</strong>: <strong>${count}</strong> cửa hàng thành viên gần nhất (≤ ${state.filters.radiusKm}km)`;
+    } else {
+      el.innerHTML = `Có <strong>${count}</strong> cửa hàng thành viên đang hoạt động trong <strong>${state.filters.radiusKm}km</strong>`;
+    }
+
+    // Highlight matching quick chip
+    document.querySelectorAll('#quickChips .chip').forEach((btn) => {
+      const chipQ = (btn.getAttribute('data-query') || '').toLowerCase();
+      btn.classList.toggle('active', Boolean(q) && chipQ === q.toLowerCase());
+    });
+  }
+
+  function renderResultsCards() {
+    const listEl = document.getElementById('resultsList');
+    const hasQuery = state.filters.q.trim().length > 0;
+
+    if (!state.searchResults.length) {
+      listEl.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">🔎</div>
+          <h3>Không tìm thấy cửa hàng phù hợp</h3>
+          <p class="text-muted">Thử mở rộng bán kính tìm kiếm lên <strong>50 km</strong>, chọn danh mục <strong>Tất cả</strong> hoặc thử từ khóa khác như <strong>"Bia Tiger"</strong>, <strong>"Dừa Bình Định"</strong>, <strong>"Trà sữa"</strong>.</p>
+          <button type="button" class="btn btn-outline btn-sm mt-2" id="btnResetFiltersEmpty">Đặt lại bộ lọc 50km</button>
+        </div>
+      `;
+      const resetBtn = document.getElementById('btnResetFiltersEmpty');
+      if (resetBtn) {
+        resetBtn.addEventListener('click', () => {
+          resetAllFilters();
+        });
+      }
+      return;
+    }
+
+    const html = state.searchResults
+      .map((entry, idx) => {
+        const shop = entry.shop || {};
+        const cat = getCategoryMeta(shop.category);
+        const distKm = entry.distanceKm !== undefined ? entry.distanceKm : shop.distanceKm;
+        const matched = Array.isArray(entry.matchedProducts) ? entry.matchedProducts : [];
+        const rankLabel =
+          idx === 0
+            ? state.filters.sort === 'price_asc'
+              ? '#1 Giá tốt nhất'
+              : '#1 Gần bạn nhất'
+            : `#${idx + 1}`;
+
+        const topProduct = matched[0] || null;
+        const shipBadge = entry.canDeliverToCustomer
+          ? `🚚 Giao tận nơi (~${formatVnd(entry.estimatedShipFee)})`
+          : `🏪 Bán kính giao của shop: ${shop.deliveryRadiusKm || 10}km`;
+
+        // Matched products block
+        let productsHtml = '';
+        if (hasQuery && matched.length > 0) {
+          const shown = matched.slice(0, 3);
+          productsHtml = `
+            <div class="matched-products-box">
+              <div class="matched-box-label">🎯 Mặt hàng khớp từ khóa (${matched.length} mặt hàng):</div>
+              ${shown
+                .map((p) => {
+                  const inStock = p.inStock !== false && (p.stockQty === undefined || Number(p.stockQty) > 0);
+                  const wholesaleText =
+                    p.wholesalePrice && p.wholesaleMinQty
+                      ? `<span>· Sỉ ≥ ${p.wholesaleMinQty}: <strong>${formatVnd(p.wholesalePrice)}</strong></span>`
+                      : '';
+                  return `
+                    <div class="matched-prod-row">
+                      <div class="matched-prod-info">
+                        <div class="matched-prod-name">${esc(p.name)}</div>
+                        <div class="matched-prod-sub">
+                          ${p.brand ? `<span>Hãng: ${esc(p.brand)}</span>` : ''}
+                          ${p.spec ? `<span>· ${esc(p.spec)}</span>` : ''}
+                          ${wholesaleText}
+                        </div>
+                      </div>
+                      <div class="matched-prod-right">
+                        <div>
+                          <span class="price-highlight">${formatVnd(p.price)}</span>
+                          <span class="price-unit">/ ${esc(p.unit || 'ĐV')}</span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:5px;">
+                          <span class="stock-tag ${inStock ? 'in-stock' : 'out-stock'}">
+                            ${inStock ? `Còn hàng (${p.stockQty ?? 'Sẵn'})` : 'Tạm hết'}
+                          </span>
+                          ${
+                            inStock
+                              ? `<button type="button" class="btn btn-xs btn-outline" data-action="quick-add" data-shop-id="${esc(shop.id)}" data-product-id="${esc(p.id)}">+ Giỏ</button>
+                                 <button type="button" class="btn btn-xs btn-accent" data-action="quick-buy" data-shop-id="${esc(shop.id)}" data-product-id="${esc(p.id)}">Mua</button>`
+                              : ''
+                          }
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `;
+        } else if (matched.length > 0) {
+          const previewItems = matched.slice(0, 3);
+          productsHtml = `
+            <div class="sample-tags-row">
+              ${previewItems
+                .map(
+                  (p) =>
+                    `<button type="button" class="sample-tag" data-action="tag-search" data-tag="${esc(p.name)}" title="Nhấn để so sánh giá mặt hàng này">
+                      ${esc(p.name)} · <strong>${formatVnd(p.price)}/${esc(p.unit)}</strong>
+                    </button>`
+                )
+                .join('')}
+              ${
+                shop.productCount > 3
+                  ? `<span class="sample-tag" data-action="open-shop" data-shop-id="${esc(shop.id)}">+${shop.productCount - 3} mặt hàng khác</span>`
+                  : ''
+              }
+            </div>
+          `;
+        }
+
+        return `
+          <article class="shop-card" data-shop-card="${esc(shop.id)}">
+            <div class="shop-card-top">
+              <div>
+                <h3 class="shop-card-title" data-action="focus-shop" data-shop-id="${esc(shop.id)}">
+                  <span class="shop-rank-badge ${idx === 0 ? 'rank-1' : ''}">${esc(rankLabel)}</span>
+                  ${esc(shop.shopName)}
+                </h3>
+                <div class="shop-badges-row">
+                  <span class="verified-badge">✓ Thành viên xác thực</span>
+                  <span class="category-tag" style="background:${esc(cat.color)}">${esc(cat.icon)} ${esc(cat.shortName)}</span>
+                </div>
+              </div>
+              <div class="distance-pill" title="Khoảng cách đường chim bay từ vị trí nhận hàng của bạn">
+                📍 ${formatKm(distKm)}
+              </div>
+            </div>
+
+            ${productsHtml}
+
+            <div class="shop-meta-list">
+              <div class="shop-meta-item">
+                <span>🏠</span>
+                <span>${esc(shop.address)}${shop.commune && !String(shop.address).includes(shop.commune) ? `, ${esc(shop.commune)}` : ''}</span>
+              </div>
+              <div class="shop-meta-item">
+                <span>🕒</span>
+                <span>Mở cửa: <strong>${esc(shop.openHours || '06:30 - 21:00')}</strong> · ${esc(shipBadge)}</span>
+              </div>
+              <div class="shop-contact-bar">
+                ${shop.phone ? `<a class="contact-link" href="tel:${esc(shop.phone)}">📞 ${esc(shop.phone)}</a>` : ''}
+                ${shop.email ? `<a class="contact-link" href="mailto:${esc(shop.email)}">✉️ ${esc(shop.email)}</a>` : ''}
+                <a class="contact-link" href="${buildGoogleMapsPinUrl(shop.lat, shop.lng)}" target="_blank" rel="noopener">🗺️ Google Maps ↗</a>
+              </div>
+            </div>
+
+            <div class="shop-card-actions">
+              <button type="button" class="btn btn-sm btn-outline" data-action="open-shop" data-shop-id="${esc(shop.id)}">
+                Xem cửa hàng (${shop.productCount || matched.length})
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-accent"
+                data-action="buy-now-shop"
+                data-shop-id="${esc(shop.id)}"
+                data-product-id="${topProduct ? esc(topProduct.id) : ''}"
+              >
+                Đặt mua ngay
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-secondary btn-route"
+                data-action="draw-route"
+                data-shop-id="${esc(shop.id)}"
+                title="Vẽ đường từ cửa hàng tới vị trí nhận hàng trên bản đồ"
+              >
+                Chỉ đường
+              </button>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+
+    listEl.innerHTML = html;
+  }
+
+  function renderMapShopMarkers(opts = {}) {
+    if (!state.map || !state.layers.shopsGroup) return;
+
+    state.layers.shopsGroup.clearLayers();
+    state.layers.searchLinesGroup.clearLayers();
+    state.shopMarkerById.clear();
+
+    const hasQuery = state.filters.q.trim().length > 0;
+    const boundsPoints = [[state.customerLoc.lat, state.customerLoc.lng]];
+
+    state.searchResults.forEach((entry, idx) => {
+      const shop = entry.shop || {};
+      if (!Number.isFinite(Number(shop.lat)) || !Number.isFinite(Number(shop.lng))) return;
+
+      const cat = getCategoryMeta(shop.category);
+      const matched = Array.isArray(entry.matchedProducts) ? entry.matchedProducts : [];
+      const topProd = matched[0] || null;
+
+      const calloutHtml =
+        hasQuery && topProd
+          ? `<div class="pin-callout matched">#${idx + 1} · ${formatVnd(topProd.price)} · ${formatKm(entry.distanceKm)}</div>`
+          : idx < 3
+            ? `<div class="pin-callout">${esc(shop.shopName.slice(0, 18))}${shop.shopName.length > 18 ? '…' : ''}</div>`
+            : '';
+
+      const pinIcon = L.divIcon({
+        className: 'custom-map-marker',
+        html: `
+          <div class="pin-wrapper ${hasQuery ? 'matched-pin' : ''}">
+            ${calloutHtml}
+            <div class="pin-bubble" style="background:${esc(cat.color)}">
+              <div class="pin-bubble-inner">${esc(cat.icon)}</div>
+            </div>
+          </div>
+        `,
+        iconSize: [42, 54],
+        iconAnchor: [21, 44],
+        popupAnchor: [0, -38]
+      });
+
+      const marker = L.marker([Number(shop.lat), Number(shop.lng)], {
+        icon: pinIcon,
+        zIndexOffset: hasQuery ? 600 - idx : 100
+      });
+
+      const matchedLine =
+        hasQuery && topProd
+          ? `<div style="background:#fffbeb;border:1px solid #fde68a;padding:5px 8px;border-radius:6px;margin:6px 0;font-size:12px;">
+              <strong>${esc(topProd.name)}</strong><br/>
+              Giá: <strong style="color:#c2410c;">${formatVnd(topProd.price)} / ${esc(topProd.unit)}</strong>
+            </div>`
+          : '';
+
+      marker.bindPopup(`
+        <div>
+          <div style="display:flex;align-items:center;gap:5px;margin-bottom:3px;">
+            <span class="verified-badge">✓ Thành viên</span>
+            <span style="font-size:11.5px;font-weight:700;color:#1d4ed8;">Cách bạn ${formatKm(entry.distanceKm)}</span>
+          </div>
+          <div class="map-popup-title">${esc(shop.shopName)}</div>
+          ${matchedLine}
+          <div class="map-popup-meta">
+            📍 ${esc(shop.address)}<br/>
+            📞 <a href="tel:${esc(shop.phone)}"><strong>${esc(shop.phone)}</strong></a> · 🕒 ${esc(shop.openHours || '06:30 - 21:00')}
+          </div>
+          <div class="map-popup-btns">
+            <button type="button" class="btn btn-xs btn-primary" onclick="window.__vpOpenShop('${esc(shop.id)}')">Xem bảng giá</button>
+            <button type="button" class="btn btn-xs btn-accent" onclick="window.__vpBuyShop('${esc(shop.id)}', '${topProd ? esc(topProd.id) : ''}')">Đặt mua</button>
+            <button type="button" class="btn btn-xs btn-outline" onclick="window.__vpDrawRoute('${esc(shop.id)}')">Đường đi</button>
+          </div>
+        </div>
+      `);
+
+      marker.on('click', () => {
+        highlightSidebarCard(shop.id);
+      });
+
+      marker.addTo(state.layers.shopsGroup);
+      state.shopMarkerById.set(shop.id, marker);
+      boundsPoints.push([Number(shop.lat), Number(shop.lng)]);
+
+      // When keyword search is active, draw dashed lines from Customer Pin to top 4 nearest matched shops
+      if (hasQuery && idx < 4) {
+        L.polyline(
+          [
+            [state.customerLoc.lat, state.customerLoc.lng],
+            [Number(shop.lat), Number(shop.lng)]
+          ],
+          {
+            color: idx === 0 ? '#ea580c' : '#0284c7',
+            weight: idx === 0 ? 3 : 2,
+            opacity: idx === 0 ? 0.85 : 0.45,
+            dashArray: '6, 6',
+            interactive: false
+          }
+        ).addTo(state.layers.searchLinesGroup);
+      }
+    });
+
+    if (opts.fitMap && boundsPoints.length > 1) {
+      fitMapToResults();
+    }
+  }
+
+  function fitMapToResults() {
+    if (!state.map || !state.searchResults.length) return;
+    const pts = [[state.customerLoc.lat, state.customerLoc.lng]];
+    state.searchResults.forEach((r) => {
+      if (r.shop && Number.isFinite(Number(r.shop.lat))) {
+        pts.push([Number(r.shop.lat), Number(r.shop.lng)]);
+      }
+    });
+    if (pts.length > 1) {
+      state.map.fitBounds(L.latLngBounds(pts), { padding: [46, 46], maxZoom: 15 });
+    }
+  }
+
+  function highlightSidebarCard(shopId) {
+    document.querySelectorAll('.shop-card.highlighted').forEach((el) => el.classList.remove('highlighted'));
+    const card = document.querySelector(`[data-shop-card="${CSS.escape(shopId)}"]`);
+    if (card) {
+      card.classList.add('highlighted');
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
+  function focusShopOnMap(shopId) {
+    const entry = state.searchResults.find((r) => r.shop && r.shop.id === shopId);
+    const marker = state.shopMarkerById.get(shopId);
+    if (entry && entry.shop && state.map) {
+      state.map.setView([Number(entry.shop.lat), Number(entry.shop.lng)], Math.max(state.map.getZoom(), 14), {
+        animate: true
+      });
+    }
+    if (marker) {
+      marker.openPopup();
+    }
+    highlightSidebarCard(shopId);
+  }
+
+  function resetAllFilters() {
+    state.filters.q = '';
+    state.filters.category = '';
+    state.filters.sort = 'nearest';
+    state.filters.radiusKm = 50;
+
+    document.getElementById('searchInput').value = '';
+    document.getElementById('btnClearSearch').classList.add('hidden');
+    document.getElementById('sortSelect').value = 'nearest';
+    document.getElementById('radiusSlider').value = '50';
+    document.getElementById('radiusValueLabel').textContent = '50 km';
+    renderCategoryPills();
+    executeSearch({ fitMap: true });
+  }
+
+  // --------------------------------------------------------------------------
+  // Route Drawing (Shop -> Customer Delivery Location)
+  // --------------------------------------------------------------------------
+  function drawRouteOnMap(fromLat, fromLng, fromLabel, toLat, toLng, toLabel) {
+    if (!state.map || !state.layers.routeGroup) return;
+
+    state.layers.routeGroup.clearLayers();
+
+    const a = [Number(fromLat), Number(fromLng)];
+    const b = [Number(toLat), Number(toLng)];
+    const distKm = haversineKm(a[0], a[1], b[0], b[1]);
+
+    // Outer bold line
+    L.polyline([a, b], {
+      color: '#1d4ed8',
+      weight: 6,
+      opacity: 0.85
+    }).addTo(state.layers.routeGroup);
+
+    // Inner animated-look white dashed line
+    L.polyline([a, b], {
+      color: '#ffffff',
+      weight: 2.5,
+      dashArray: '8, 8',
+      opacity: 0.95
+    }).addTo(state.layers.routeGroup);
+
+    // Midpoint distance badge
+    const midLat = (a[0] + b[0]) / 2;
+    const midLng = (a[1] + b[1]) / 2;
+    const midIcon = L.divIcon({
+      className: 'custom-map-marker',
+      html: `<div class="pin-callout" style="background:#1d4ed8;">🚚 ${formatKm(distKm)}</div>`,
+      iconSize: [90, 24],
+      iconAnchor: [45, 12]
+    });
+    L.marker([midLat, midLng], { icon: midIcon, interactive: false }).addTo(state.layers.routeGroup);
+
+    state.map.fitBounds(L.latLngBounds([a, b]), { padding: [70, 70], maxZoom: 15 });
+
+    const banner = document.getElementById('mapRouteBanner');
+    const textEl = document.getElementById('routeBannerText');
+    const gmapsEl = document.getElementById('routeGoogleMapsLink');
+
+    textEl.textContent = `${fromLabel} → ${toLabel} (${formatKm(distKm)})`;
+    gmapsEl.href = buildGoogleDirectionsUrl(a[0], a[1], b[0], b[1]);
+    banner.classList.remove('hidden');
+  }
+
+  function clearRouteOnMap() {
+    if (state.layers.routeGroup) state.layers.routeGroup.clearLayers();
+    document.getElementById('mapRouteBanner').classList.add('hidden');
+  }
+
+  // --------------------------------------------------------------------------
+  // Shop Detail Drawer & Full Inventory Catalog (Bảng khai kê mặt hàng)
+  // --------------------------------------------------------------------------
+  async function openShopDetailDrawer(shopId) {
+    try {
+      const { lat, lng } = state.customerLoc;
+      const data = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}?lat=${lat}&lng=${lng}`);
+      const shop = data.shop;
+      const products = Array.isArray(data.products) ? data.products : shop.products || [];
+
+      state.activeDrawerShop = shop;
+      state.activeDrawerProducts = products;
+
+      const cat = getCategoryMeta(shop.category);
+
+      document.getElementById('drawerShopName').textContent = shop.shopName;
+      document.getElementById('drawerShopBadges').innerHTML = `
+        <span class="verified-badge">✓ Thành viên chính thức</span>
+        <span class="category-tag" style="background:${esc(cat.color)};margin-left:5px;">${esc(cat.icon)} ${esc(cat.name)}</span>
+      `;
+
+      document.getElementById('drawerShopMeta').innerHTML = `
+        <div class="shop-detail-grid">
+          <div><strong>👤 Chủ cơ sở:</strong> ${esc(shop.ownerName || 'Chủ shop')}</div>
+          <div><strong>📍 Khoảng cách tới bạn:</strong> <span style="color:#1d4ed8;font-weight:800;">${formatKm(shop.distanceKm)}</span> (Cách tâm Vinh Phú ${formatKm(shop.distanceFromCenterKm)})</div>
+          <div><strong>📞 Điện thoại:</strong> <a href="tel:${esc(shop.phone)}"><strong>${esc(shop.phone)}</strong></a></div>
+          <div><strong>✉️ Email:</strong> ${shop.email ? `<a href="mailto:${esc(shop.email)}">${esc(shop.email)}</a>` : 'Đang cập nhật'}</div>
+          <div><strong>🏠 Địa chỉ:</strong> ${esc(shop.address)}</div>
+          <div><strong>🕒 Giờ mở cửa:</strong> ${esc(shop.openHours || '06:30 - 21:00')}</div>
+          <div><strong>🚚 Chính sách giao:</strong> Bán kính ${shop.deliveryRadiusKm || 15}km · Cơ bản ${formatVnd(shop.baseShipFee)} (+${formatVnd(shop.shipFeePerKm)}/km)${shop.freeShipMinOrder ? ` · Freeship từ ${formatVnd(shop.freeShipMinOrder)}` : ''}</div>
+          <div><strong>🏦 Thanh toán VietQR:</strong> ${esc(shop.bankShortName || 'Ngân hàng')} (${esc(shop.bankAccountNo || 'Hỗ trợ COD/CK')})</div>
+        </div>
+        ${shop.description ? `<p class="text-muted mt-2">${esc(shop.description)}</p>` : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
+          <button type="button" class="btn btn-xs btn-outline" id="btnDrawerShowRoute">🗺️ Xem đường giao trên bản đồ</button>
+          <a class="btn btn-xs btn-outline" href="${buildGoogleMapsPinUrl(shop.lat, shop.lng)}" target="_blank" rel="noopener">Mở vị trí Google Maps ↗</a>
+          <a class="btn btn-xs btn-outline" href="tel:${esc(shop.phone)}">📞 Gọi điện trực tiếp</a>
+        </div>
+      `;
+
+      const routeBtn = document.getElementById('btnDrawerShowRoute');
+      if (routeBtn) {
+        routeBtn.addEventListener('click', () => {
+          closeModal('shopDrawerBackdrop');
+          drawRouteOnMap(
+            shop.lat,
+            shop.lng,
+            shop.shopName,
+            state.customerLoc.lat,
+            state.customerLoc.lng,
+            'Vị trí nhận hàng'
+          );
+        });
+      }
+
+      document.getElementById('drawerProductSearch').value = '';
+      renderDrawerProducts('');
+      updateDrawerCartFooter();
+      openModal('shopDrawerBackdrop');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function renderDrawerProducts(filterText) {
+    const container = document.getElementById('drawerProductList');
+    const shop = state.activeDrawerShop;
+    const q = String(filterText || '').trim().toLowerCase();
+
+    const items = state.activeDrawerProducts.filter((p) => {
+      if (!q) return true;
+      const hay = `${p.name} ${p.sku || ''} ${p.brand || ''} ${p.keywords || ''} ${p.spec || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    document.getElementById('drawerCatalogSubtitle').textContent = `Niêm yết công khai ${items.length} mặt hàng · Chọn đơn vị tính và số lượng để đặt giao`;
+
+    if (!items.length) {
+      container.innerHTML = `<div class="empty-state-compact">Không có mặt hàng nào khớp bộ lọc trong cửa hàng này.</div>`;
+      return;
+    }
+
+    container.innerHTML = items
+      .map((p) => {
+        const inStock = p.inStock !== false && (p.stockQty === undefined || Number(p.stockQty) > 0);
+        const unitOpts =
+          Array.isArray(p.unitOptions) && p.unitOptions.length > 0
+            ? p.unitOptions
+            : [{ unit: p.unit || 'Sản phẩm', price: p.price }];
+
+        const unitSelectHtml =
+          unitOpts.length > 1
+            ? `<select class="select-sm drawer-unit-select" data-unit-for="${esc(p.id)}">
+                ${unitOpts
+                  .map(
+                    (u) =>
+                      `<option value="${esc(u.unit)}" data-unit-price="${Number(u.price) || Number(p.price)}">
+                        ${esc(u.unit)} — ${formatVnd(u.price || p.price)}
+                      </option>`
+                  )
+                  .join('')}
+              </select>`
+            : `<span class="catalog-tag">ĐVT: <strong>${esc(p.unit || 'Sản phẩm')}</strong></span>`;
+
+        return `
+          <div class="catalog-item-card" data-drawer-prod="${esc(p.id)}">
+            <div class="catalog-item-main">
+              <div class="catalog-item-title">${esc(p.name)}</div>
+              <div class="catalog-item-tags">
+                ${p.sku ? `<span class="catalog-tag">SKU: ${esc(p.sku)}</span>` : ''}
+                ${p.brand ? `<span class="catalog-tag">Hãng: ${esc(p.brand)}</span>` : ''}
+                ${p.spec ? `<span class="catalog-tag">${esc(p.spec)}</span>` : ''}
+                ${
+                  p.wholesalePrice && p.wholesaleMinQty
+                    ? `<span class="catalog-tag wholesale-tag">Giá sỉ ≥ ${p.wholesaleMinQty} ${esc(p.unit)}: ${formatVnd(p.wholesalePrice)}</span>`
+                    : ''
+                }
+                <span class="stock-tag ${inStock ? 'in-stock' : 'out-stock'}">
+                  ${inStock ? `Tồn kho: ${p.stockQty ?? 'Sẵn hàng'}` : 'Hết hàng'}
+                </span>
+              </div>
+              ${p.deliveryNote ? `<div class="text-muted" style="margin-top:4px;">🚚 ${esc(p.deliveryNote)}</div>` : ''}
+            </div>
+
+            <div class="catalog-item-controls">
+              <div>
+                <span class="price-highlight" id="drawerPrice_${esc(p.id)}">${formatVnd(p.price)}</span>
+                <span class="price-unit" id="drawerUnitLbl_${esc(p.id)}">/ ${esc(p.unit || 'ĐV')}</span>
+              </div>
+              ${unitSelectHtml}
+              ${
+                inStock
+                  ? `<div class="catalog-buy-row">
+                      <div class="qty-stepper">
+                        <button type="button" data-qty-step="-1" data-target-qty="drawerQty_${esc(p.id)}">−</button>
+                        <input type="number" id="drawerQty_${esc(p.id)}" value="1" min="1" max="999" />
+                        <button type="button" data-qty-step="1" data-target-qty="drawerQty_${esc(p.id)}">+</button>
+                      </div>
+                      <button type="button" class="btn btn-sm btn-outline" data-drawer-add="${esc(p.id)}" data-shop-id="${esc(shop.id)}">+ Giỏ</button>
+                      <button type="button" class="btn btn-sm btn-accent" data-drawer-buy="${esc(p.id)}" data-shop-id="${esc(shop.id)}">Đặt ngay</button>
+                    </div>`
+                  : ''
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function updateDrawerCartFooter() {
+    const textEl = document.getElementById('drawerCartSummaryText');
+    const totalQty = state.cart.items.reduce((acc, it) => acc + it.quantity, 0);
+    if (!totalQty) {
+      textEl.textContent = 'Giỏ hàng chưa có sản phẩm nào';
+    } else {
+      const sub = computeCartSubtotal();
+      textEl.innerHTML = `Giỏ hàng (${esc(state.cart.shopSnapshot?.shopName || '')}): <strong>${totalQty} món · ${formatVnd(sub)}</strong>`;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Cart & Checkout Flow (3 Payment Methods + Dynamic VietQR)
+  // --------------------------------------------------------------------------
+  function resolveCartItemUnitPrice(item) {
+    let price = Number(item.basePrice) || 0;
+    if (Array.isArray(item.unitOptions) && item.selectedUnit) {
+      const opt = item.unitOptions.find(
+        (u) => String(u.unit || '').toLowerCase() === String(item.selectedUnit).toLowerCase()
+      );
+      if (opt && opt.price !== undefined) {
+        price = Number(opt.price);
+      }
+    }
+    if (
+      String(item.selectedUnit || '').toLowerCase() === String(item.unit || '').toLowerCase() &&
+      item.wholesalePrice &&
+      item.wholesaleMinQty &&
+      item.quantity >= Number(item.wholesaleMinQty)
+    ) {
+      price = Number(item.wholesalePrice);
+    }
+    return price;
+  }
+
+  function computeCartSubtotal() {
+    return state.cart.items.reduce((sum, item) => {
+      const unitPrice = resolveCartItemUnitPrice(item);
+      return sum + Math.round(unitPrice * item.quantity);
+    }, 0);
+  }
+
+  function addProductToCart(shop, product, quantity = 1, selectedUnit = null, opts = {}) {
+    if (!shop || !product) return false;
+
+    const cleanQty = Math.max(1, Math.round(Number(quantity) || 1));
+    const unitToUse = selectedUnit || product.unit || 'Sản phẩm';
+
+    // Single-shop order check (each order routes & generates VietQR directly for 1 shop)
+    if (state.cart.shopId && state.cart.shopId !== shop.id && state.cart.items.length > 0) {
+      if (!opts.forceSwitchShop) {
+        const ok = window.confirm(
+          `Giỏ hàng hiện đang có mặt hàng tại "${state.cart.shopSnapshot?.shopName || 'cửa hàng khác'}".\nMỗi đơn hàng thanh toán VietQR trực tiếp cho từng cửa hàng.\nBạn có muốn chuyển sang tạo đơn mới tại "${shop.shopName}" không?`
+        );
+        if (!ok) return false;
+      }
+      state.cart.items = [];
+    }
+
+    state.cart.shopId = shop.id;
+    state.cart.shopSnapshot = {
+      id: shop.id,
+      shopName: shop.shopName,
+      phone: shop.phone,
+      address: shop.address,
+      lat: Number(shop.lat),
+      lng: Number(shop.lng),
+      deliveryRadiusKm: shop.deliveryRadiusKm,
+      baseShipFee: shop.baseShipFee,
+      shipFeePerKm: shop.shipFeePerKm,
+      freeShipMinOrder: shop.freeShipMinOrder,
+      bankBin: shop.bankBin,
+      bankShortName: shop.bankShortName,
+      bankAccountNo: shop.bankAccountNo,
+      bankAccountName: shop.bankAccountName
+    };
+
+    const key = `${product.id}::${unitToUse.toLowerCase()}`;
+    const existing = state.cart.items.find((it) => it.key === key);
+
+    if (existing) {
+      existing.quantity += cleanQty;
+    } else {
+      state.cart.items.push({
+        key,
+        productId: product.id,
+        sku: product.sku || '',
+        name: product.name,
+        unit: product.unit || 'Sản phẩm',
+        selectedUnit: unitToUse,
+        basePrice: Number(product.price) || 0,
+        wholesalePrice: product.wholesalePrice ? Number(product.wholesalePrice) : null,
+        wholesaleMinQty: product.wholesaleMinQty ? Number(product.wholesaleMinQty) : null,
+        unitOptions:
+          Array.isArray(product.unitOptions) && product.unitOptions.length
+            ? product.unitOptions
+            : [{ unit: product.unit || 'Sản phẩm', price: Number(product.price) || 0 }],
+        quantity: cleanQty
+      });
+    }
+
+    persistAndRefreshCartBadges();
+    if (!opts.silent) {
+      showToast(`Đã thêm "${product.name}" (${cleanQty} ${unitToUse}) vào giỏ hàng`);
+    }
+    return true;
+  }
+
+  function persistAndRefreshCartBadges() {
+    saveJson(STORAGE_KEYS.CART, state.cart);
+    const totalQty = state.cart.items.reduce((acc, it) => acc + it.quantity, 0);
+    const subtotal = computeCartSubtotal();
+
+    document.getElementById('cartCountBadge').textContent = String(totalQty);
+    document.getElementById('cartBtnText').textContent = totalQty > 0 ? formatVnd(subtotal) : 'Giỏ hàng';
+    updateDrawerCartFooter();
+  }
+
+  async function quickShopProductAction(shopId, productId, openCheckoutImmediately) {
+    // Look up in current search results first, fallback to API fetch
+    let shop = null;
+    let product = null;
+
+    const entry = state.searchResults.find((r) => r.shop && r.shop.id === shopId);
+    if (entry) {
+      shop = entry.shop;
+      if (productId && Array.isArray(entry.matchedProducts)) {
+        product = entry.matchedProducts.find((p) => p.id === productId) || null;
+      }
+      if (!product && Array.isArray(entry.matchedProducts) && entry.matchedProducts.length > 0) {
+        product = entry.matchedProducts[0];
+      }
+    }
+
+    if (!shop || !product) {
+      try {
+        const detail = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}`);
+        shop = detail.shop;
+        const prods = Array.isArray(detail.products) ? detail.products : [];
+        product = productId ? prods.find((p) => p.id === productId) : prods[0];
+      } catch (err) {
+        showToast(err.message, 'error');
+        return;
+      }
+    }
+
+    if (!product) {
+      openShopDetailDrawer(shopId);
+      return;
+    }
+
+    const added = addProductToCart(shop, product, 1, product.unit, {
+      silent: openCheckoutImmediately
+    });
+
+    if (added && openCheckoutImmediately) {
+      closeModal('shopDrawerBackdrop');
+      openCheckoutModal();
+    }
+  }
+
+  function openCheckoutModal() {
+    document.getElementById('checkoutFormView').classList.remove('hidden');
+    document.getElementById('checkoutSuccessView').classList.add('hidden');
+    document.getElementById('checkoutErrorBox').classList.add('hidden');
+
+    // Pre-fill saved customer profile
+    const p = state.customerProfile || {};
+    if (p.name && !document.getElementById('custName').value) {
+      document.getElementById('custName').value = p.name;
+    }
+    if (p.phone && !document.getElementById('custPhone').value) {
+      document.getElementById('custPhone').value = p.phone;
+    }
+    if (p.email && !document.getElementById('custEmail').value) {
+      document.getElementById('custEmail').value = p.email;
+    }
+    if (p.address && !document.getElementById('custAddress').value) {
+      document.getElementById('custAddress').value = p.address;
+    }
+
+    updateCustomerLocationUI();
+    renderCheckoutCart();
+    openModal('checkoutModalBackdrop');
+  }
+
+  function renderCheckoutCart() {
+    const emptyEl = document.getElementById('emptyCartState');
+    const formEl = document.getElementById('checkoutForm');
+
+    if (!state.cart.items.length || !state.cart.shopSnapshot) {
+      emptyEl.classList.remove('hidden');
+      formEl.classList.add('hidden');
+      return;
+    }
+
+    emptyEl.classList.add('hidden');
+    formEl.classList.remove('hidden');
+
+    const shop = state.cart.shopSnapshot;
+    const distKm = haversineKm(state.customerLoc.lat, state.customerLoc.lng, shop.lat, shop.lng);
+    const subtotal = computeCartSubtotal();
+    const ship = computeShippingClient(shop, distKm, subtotal);
+    const totalAmount = subtotal + ship.shippingFee;
+
+    document.getElementById('checkoutShopBanner').innerHTML = `
+      <div><strong>🏪 Đặt mua tại:</strong> ${esc(shop.shopName)} · 📞 ${esc(shop.phone || '')}</div>
+      <div class="text-muted">${esc(shop.address || '')}</div>
+    `;
+
+    document.getElementById('checkoutItemsList').innerHTML = state.cart.items
+      .map((item, index) => {
+        const unitPrice = resolveCartItemUnitPrice(item);
+        const lineTotal = Math.round(unitPrice * item.quantity);
+        const isWholesale =
+          String(item.selectedUnit).toLowerCase() === String(item.unit).toLowerCase() &&
+          item.wholesalePrice &&
+          item.wholesaleMinQty &&
+          item.quantity >= item.wholesaleMinQty;
+
+        return `
+          <div class="cart-item-row">
+            <div class="cart-item-info">
+              <div class="cart-item-name">${esc(item.name)}</div>
+              <div class="cart-item-sub">
+                ${formatVnd(unitPrice)} / ${esc(item.selectedUnit)}
+                ${isWholesale ? '<span class="stock-tag in-stock">Đã áp dụng giá sỉ</span>' : ''}
+              </div>
+            </div>
+            <div class="qty-stepper">
+              <button type="button" data-cart-idx="${index}" data-cart-delta="-1">−</button>
+              <input type="number" value="${item.quantity}" min="1" readonly />
+              <button type="button" data-cart-idx="${index}" data-cart-delta="1">+</button>
+            </div>
+            <div style="text-align:right;min-width:85px;">
+              <strong>${formatVnd(lineTotal)}</strong><br/>
+              <button type="button" class="link-inline text-danger" style="font-size:11.5px;" data-cart-remove="${index}">Xóa</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    document.getElementById('checkoutSubtotal').textContent = formatVnd(subtotal);
+    document.getElementById('checkoutDistance').textContent = formatKm(ship.distanceKm);
+    document.getElementById('checkoutShipFee').textContent = ship.isFreeShip ? '0đ (Miễn phí)' : formatVnd(ship.shippingFee);
+    document.getElementById('checkoutTotalAmount').textContent = formatVnd(totalAmount);
+
+    const ruleNoteEl = document.getElementById('checkoutShipRuleNote');
+    if (ship.isFreeShip) {
+      ruleNoteEl.textContent = `✓ Đơn hàng đạt mức miễn phí vận chuyển (≥ ${formatVnd(ship.freeShipMinOrder)})`;
+    } else if (ship.freeShipMinOrder > 0) {
+      ruleNoteEl.textContent = `Mua thêm ${formatVnd(ship.freeShipMinOrder - subtotal)} để được miễn phí vận chuyển.`;
+    } else {
+      ruleNoteEl.textContent = '';
+    }
+
+    // Update VietQR bank preview hint inside VIETQR_NOW card
+    const selectedMethod = getSelectedPaymentMethod();
+    const hintEl = document.getElementById('checkoutVietqrHint');
+    if (shop.bankAccountNo) {
+      hintEl.innerHTML = `🏦 Chuyển khoản tới: <strong>${esc(shop.bankShortName || 'Ngân hàng')}</strong> · STK: <strong>${esc(shop.bankAccountNo)}</strong> (${esc(shop.bankAccountName || shop.shopName)}) · Số tiền: <strong>${formatVnd(totalAmount)}</strong>`;
+      hintEl.classList.toggle('hidden', selectedMethod !== 'VIETQR_NOW');
+    } else {
+      hintEl.classList.add('hidden');
+    }
+
+    const submitBtn = document.getElementById('btnSubmitOrder');
+    submitBtn.textContent =
+      selectedMethod === 'VIETQR_NOW'
+        ? `Đặt hàng & Tạo mã VietQR (${formatVnd(totalAmount)})`
+        : `Xác nhận Đặt giao hàng (${formatVnd(totalAmount)})`;
+  }
+
+  function getSelectedPaymentMethod() {
+    const checked = document.querySelector('input[name="paymentMethod"]:checked');
+    return checked ? checked.value : 'CASH_COD';
+  }
+
+  async function submitCheckoutOrder(ev) {
+    ev.preventDefault();
+    const errBox = document.getElementById('checkoutErrorBox');
+    errBox.classList.add('hidden');
+
+    if (!state.cart.shopId || !state.cart.items.length) return;
+
+    const customerName = document.getElementById('custName').value.trim();
+    const customerPhone = document.getElementById('custPhone').value.trim();
+    const customerEmail = document.getElementById('custEmail').value.trim();
+    const customerAddress = document.getElementById('custAddress').value.trim();
+    const note = document.getElementById('custNote').value.trim();
+    const paymentMethod = getSelectedPaymentMethod();
+
+    const submitBtn = document.getElementById('btnSubmitOrder');
+    submitBtn.disabled = true;
+    const prevText = submitBtn.textContent;
+    submitBtn.textContent = 'Đang xử lý đơn hàng...';
+
+    try {
+      const payload = {
+        shopId: state.cart.shopId,
+        customerName,
+        customerPhone,
+        customerEmail,
+        customerAddress,
+        customerLat: state.customerLoc.lat,
+        customerLng: state.customerLoc.lng,
+        note,
+        paymentMethod,
+        items: state.cart.items.map((it) => ({
+          productId: it.productId,
+          quantity: it.quantity,
+          selectedUnit: it.selectedUnit
+        }))
+      };
+
+      const res = await apiRequest('/api/orders', {
+        method: 'POST',
+        body: payload
+      });
+
+      const order = res.order || res;
+      if (res.vietqr && !order.vietqr) {
+        order.vietqr = res.vietqr;
+      }
+
+      // Persist customer profile & recent order
+      state.customerProfile = { name: customerName, phone: customerPhone, email: customerEmail, address: customerAddress };
+      saveJson(STORAGE_KEYS.CUSTOMER_PROFILE, state.customerProfile);
+      saveOrderToRecent(order);
+
+      // Clear cart
+      state.cart = { shopId: null, shopSnapshot: null, items: [] };
+      persistAndRefreshCartBadges();
+
+      // Draw delivery route on map & refresh inventory counts
+      if (order.shop) {
+        drawRouteOnMap(
+          order.shop.lat,
+          order.shop.lng,
+          order.shop.shopName,
+          order.customerLat,
+          order.customerLng,
+          order.customerName
+        );
+      }
+      executeSearch({ fitMap: false });
+
+      state.lastCreatedOrder = order;
+      renderOrderSuccessScreen(order);
+      showToast(`Đặt hàng thành công! Mã đơn: ${order.orderCode}`);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = prevText;
+    }
+  }
+
+  function buildVietQrBoxHtml(order, contextPrefix) {
+    const qr = order.vietqr || {};
+    const qrUrl = qr.qrImageUrl || qr.imageUrl;
+    const isPaid = order.paymentStatus === 'PAID';
+    const isMarked = order.paymentStatus === 'CUSTOMER_MARKED_PAID';
+
+    if (!qrUrl) {
+      return `<div class="alert alert-error">Cửa hàng chưa cấu hình số tài khoản ngân hàng tạo mã QR. Vui lòng liên hệ SĐT ${esc(order.shop?.phone || '')}.</div>`;
+    }
+
+    return `
+      <div class="vietqr-card">
+        <div class="vietqr-header-badge">⚡ MÃ THANH TOÁN ĐỘNG VIETQR (NAPAS 247)</div>
+        <div style="font-size:12.5px;color:#1e3a8a;">Mở ứng dụng Ngân hàng bất kỳ để quét — Tự động điền đúng số tiền & nội dung mã đơn</div>
+
+        <div class="vietqr-img-frame">
+          <img src="${esc(qrUrl)}" alt="Mã VietQR thanh toán đơn ${esc(order.orderCode)}" loading="eager" />
+        </div>
+
+        <div class="bank-details-table">
+          <div class="bank-detail-row">
+            <span>Ngân hàng:</span>
+            <strong>${esc(qr.bankShortName || qr.bankName)} (${esc(qr.bankBin)})</strong>
+          </div>
+          <div class="bank-detail-row">
+            <span>Chủ tài khoản:</span>
+            <strong>${esc(qr.accountName)}</strong>
+          </div>
+          <div class="bank-detail-row">
+            <span>Số tài khoản:</span>
+            <span>
+              <strong>${esc(qr.accountNo)}</strong>
+              <button type="button" class="btn btn-xs btn-outline" data-copy-val="${esc(qr.accountNo)}" data-copy-lbl="số tài khoản">Sao chép</button>
+            </span>
+          </div>
+          <div class="bank-detail-row">
+            <span>Số tiền chính xác:</span>
+            <span>
+              <strong style="color:#c2410c;font-size:15px;">${formatVnd(qr.amount || order.totalAmount)}</strong>
+              <button type="button" class="btn btn-xs btn-outline" data-copy-val="${esc(qr.amount || order.totalAmount)}" data-copy-lbl="số tiền">Sao chép</button>
+            </span>
+          </div>
+          <div class="bank-detail-row">
+            <span>Nội dung CK:</span>
+            <span>
+              <strong style="color:#1d4ed8;">${esc(qr.transferContent || order.orderCode)}</strong>
+              <button type="button" class="btn btn-xs btn-outline" data-copy-val="${esc(qr.transferContent || order.orderCode)}" data-copy-lbl="nội dung chuyển khoản">Sao chép</button>
+            </span>
+          </div>
+        </div>
+
+        <div id="${esc(contextPrefix)}_payStatusBox">
+          ${
+            isPaid
+              ? `<div class="alert alert-success">✓ Cửa hàng đã xác nhận nhận đủ thanh toán!</div>`
+              : isMarked
+                ? `<div class="alert alert-success">✓ Bạn đã báo chuyển khoản thành công. Cửa hàng đang đối soát & giao hàng!</div>`
+                : `<button type="button" class="btn btn-primary btn-lg btn-block" data-confirm-transfer="${esc(order.orderCode)}" data-context-prefix="${esc(contextPrefix)}">
+                    ✓ Tôi đã chuyển khoản xong
+                  </button>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderOrderSuccessScreen(order) {
+    document.getElementById('checkoutFormView').classList.add('hidden');
+    const container = document.getElementById('checkoutSuccessView');
+    container.classList.remove('hidden');
+
+    const showQrImmediately = order.paymentMethod === 'VIETQR_NOW';
+    const allowPreviewQr = order.paymentMethod === 'TRANSFER_ON_DELIVERY';
+
+    container.innerHTML = `
+      <div class="order-success-layout">
+        <div class="section-box">
+          <div class="verified-badge" style="margin-bottom:8px;">✓ ĐẶT HÀNG THÀNH CÔNG</div>
+          <h3 style="font-size:18px;margin-bottom:6px;">
+            Mã đơn hàng: <span style="color:#0f766e;">${esc(order.orderCode)}</span>
+            <button type="button" class="btn btn-xs btn-outline" data-copy-val="${esc(order.orderCode)}" data-copy-lbl="mã đơn hàng">Sao chép mã</button>
+          </h3>
+          <p class="text-muted">Cửa hàng <strong>${esc(order.shop?.shopName || '')}</strong> đã nhận được đơn hàng và tọa độ ghim của bạn.</p>
+
+          <div class="bank-details-table" style="margin-top:12px;">
+            <div class="bank-detail-row">
+              <span>Trạng thái đơn:</span>
+              <span class="status-badge status-${esc(order.status)}">${esc(STATUS_LABELS[order.status] || order.status)}</span>
+            </div>
+            <div class="bank-detail-row">
+              <span>Hình thức thanh toán:</span>
+              <strong>${esc(PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod)}</strong>
+            </div>
+            <div class="bank-detail-row">
+              <span>Trạng thái thanh toán:</span>
+              <span class="status-badge pay-${esc(order.paymentStatus)}">${esc(PAYMENT_STATUS_LABELS[order.paymentStatus] || order.paymentStatus)}</span>
+            </div>
+            <div class="bank-detail-row">
+              <span>Người nhận:</span>
+              <strong>${esc(order.customerName)} · ${esc(order.customerPhone)}</strong>
+            </div>
+            <div class="bank-detail-row">
+              <span>Địa chỉ giao:</span>
+              <span>${esc(order.customerAddress)} (${formatKm(order.distanceKm)})</span>
+            </div>
+          </div>
+
+          <div style="margin:12px 0;">
+            <strong>Chi tiết mặt hàng:</strong>
+            ${(order.items || [])
+              .map(
+                (it) => `
+                  <div style="display:flex;justify-content:space-between;font-size:13px;padding:4px 0;border-bottom:1px dashed #e2e8f0;">
+                    <span>${esc(it.name)} × ${it.quantity} ${esc(it.unit)}</span>
+                    <strong>${formatVnd(it.lineTotal)}</strong>
+                  </div>
+                `
+              )
+              .join('')}
+            <div style="display:flex;justify-content:space-between;font-size:13px;padding-top:6px;">
+              <span>Phí giao hàng (${formatKm(order.distanceKm)}):</span>
+              <strong>${formatVnd(order.shippingFee)}</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:16px;color:#ea580c;padding-top:4px;">
+              <strong>Tổng thanh toán:</strong>
+              <strong>${formatVnd(order.totalAmount)}</strong>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;">
+            <button type="button" class="btn btn-primary" id="btnSuccessViewMapRoute">🗺️ Xem lộ trình giao trên bản đồ</button>
+            <button type="button" class="btn btn-outline" id="btnSuccessOpenTracking">📋 Theo dõi trạng thái đơn</button>
+            <button type="button" class="btn btn-secondary" data-close-modal="checkoutModalBackdrop">Đóng</button>
+          </div>
+        </div>
+
+        <div>
+          ${
+            showQrImmediately
+              ? buildVietQrBoxHtml(order, 'successQr')
+              : allowPreviewQr
+                ? `<div class="section-box">
+                    <h3>📱 Thanh toán chuyển khoản sau khi nhận hàng</h3>
+                    <p class="text-muted mb-3">Khi nhân viên giao hàng tới nơi và bạn kiểm tra đủ hàng, bạn có thể mở mã VietQR bên dưới để quét thanh toán nhanh:</p>
+                    ${buildVietQrBoxHtml(order, 'deliveryQr')}
+                  </div>`
+                : `<div class="section-box">
+                    <h3>💵 Thanh toán tiền mặt khi nhận hàng (COD)</h3>
+                    <p class="text-muted">Vui lòng chuẩn bị số tiền <strong>${formatVnd(order.totalAmount)}</strong> để thanh toán khi nhận hàng từ cửa hàng <strong>${esc(order.shop?.shopName || '')}</strong>.</p>
+                    <p class="text-muted mt-2">📞 Liên hệ nhanh cửa hàng: <a href="tel:${esc(order.shop?.phone || '')}"><strong>${esc(order.shop?.phone || '')}</strong></a></p>
+                  </div>`
+          }
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btnSuccessViewMapRoute').addEventListener('click', () => {
+      closeModal('checkoutModalBackdrop');
+      if (order.shop) {
+        drawRouteOnMap(
+          order.shop.lat,
+          order.shop.lng,
+          order.shop.shopName,
+          order.customerLat,
+          order.customerLng,
+          order.customerName
+        );
+      }
+    });
+
+    document.getElementById('btnSuccessOpenTracking').addEventListener('click', () => {
+      closeModal('checkoutModalBackdrop');
+      openTrackingModal(order.orderCode);
+    });
+  }
+
+  async function confirmCustomerBankTransfer(orderCode) {
+    try {
+      const res = await apiRequest(`/api/orders/${encodeURIComponent(orderCode)}/confirm-transfer`, {
+        method: 'POST',
+        body: { transferNote: 'Khách hàng xác nhận đã chuyển khoản VietQR trên ứng dụng' }
+      });
+      const updated = res.order || res;
+      saveOrderToRecent(updated);
+      showToast('Đã gửi xác nhận chuyển khoản tới cửa hàng!');
+
+      if (state.lastCreatedOrder && state.lastCreatedOrder.orderCode === updated.orderCode) {
+        state.lastCreatedOrder = updated;
+        if (!document.getElementById('checkoutSuccessView').classList.contains('hidden')) {
+          renderOrderSuccessScreen(updated);
+        }
+      }
+      if (state.trackedOrder && state.trackedOrder.orderCode === updated.orderCode) {
+        state.trackedOrder = updated;
+        renderTrackedOrderDetail(updated);
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Order Tracking Drawer / Modal
+  // --------------------------------------------------------------------------
+  function saveOrderToRecent(order) {
+    if (!order || !order.orderCode) return;
+    const summary = {
+      orderCode: order.orderCode,
+      shopName: order.shop?.shopName || '',
+      totalAmount: order.totalAmount,
+      paymentMethod: order.paymentMethod,
+      status: order.status,
+      paymentStatus: order.paymentStatus,
+      createdAt: order.createdAt
+    };
+    state.recentOrders = [
+      summary,
+      ...state.recentOrders.filter((o) => o.orderCode !== order.orderCode)
+    ].slice(0, 12);
+    saveJson(STORAGE_KEYS.RECENT_ORDERS, state.recentOrders);
+    updateTrackedOrdersBadge();
+  }
+
+  function updateTrackedOrdersBadge() {
+    const badge = document.getElementById('trackedOrdersBadge');
+    if (!badge) return;
+    if (state.recentOrders.length > 0) {
+      badge.textContent = String(state.recentOrders.length);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+
+  function openTrackingModal(orderCodeToLoad = '') {
+    renderRecentOrdersChips();
+    openModal('trackingModalBackdrop');
+
+    const code = orderCodeToLoad || (state.recentOrders[0] ? state.recentOrders[0].orderCode : '');
+    if (code) {
+      document.getElementById('trackingCodeInput').value = code;
+      lookupOrderByCode(code);
+    }
+  }
+
+  function renderRecentOrdersChips() {
+    const section = document.getElementById('recentOrdersSection');
+    const chipsEl = document.getElementById('recentOrdersChips');
+    if (!state.recentOrders.length) {
+      section.classList.add('hidden');
+      return;
+    }
+    section.classList.remove('hidden');
+    chipsEl.innerHTML = state.recentOrders
+      .map(
+        (o) => `
+          <button type="button" class="chip" data-track-code="${esc(o.orderCode)}">
+            <strong>${esc(o.orderCode)}</strong> · ${formatVnd(o.totalAmount)} (${esc(STATUS_LABELS[o.status] || o.status)})
+          </button>
+        `
+      )
+      .join('');
+  }
+
+  async function lookupOrderByCode(orderCode) {
+    const clean = String(orderCode || '').trim();
+    if (!clean) return;
+    const box = document.getElementById('trackingResultContainer');
+    box.innerHTML = `<div class="empty-state-compact">Đang tải thông tin đơn hàng <strong>${esc(clean)}</strong>...</div>`;
+
+    try {
+      const res = await apiRequest(`/api/orders/${encodeURIComponent(clean)}`);
+      const order = res.order || res;
+      if (res.vietqr && !order.vietqr) order.vietqr = res.vietqr;
+      state.trackedOrder = order;
+      saveOrderToRecent(order);
+      renderRecentOrdersChips();
+      renderTrackedOrderDetail(order);
+    } catch (err) {
+      box.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderTrackedOrderDetail(order) {
+    const box = document.getElementById('trackingResultContainer');
+    const steps = ['PENDING', 'CONFIRMED', 'SHIPPING', 'COMPLETED'];
+    const currentIdx = steps.indexOf(order.status);
+
+    const timelineHtml =
+      order.status === 'CANCELLED'
+        ? `<div class="alert alert-error">Đơn hàng này đã bị hủy.</div>`
+        : `<div class="status-timeline">
+            ${steps
+              .map((st, i) => {
+                const cls = i < currentIdx ? 'done' : i === currentIdx ? 'current' : '';
+                return `<div class="timeline-step ${cls}">${i + 1}. ${esc(STATUS_LABELS[st])}</div>`;
+              })
+              .join('')}
+          </div>`;
+
+    const showQrSection =
+      (order.paymentMethod === 'VIETQR_NOW' || order.paymentMethod === 'TRANSFER_ON_DELIVERY') &&
+      order.status !== 'CANCELLED';
+
+    box.innerHTML = `
+      <div class="section-box" style="margin-bottom:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div>
+            <strong style="font-size:16px;">Mã đơn: ${esc(order.orderCode)}</strong>
+            <div class="text-muted">Đặt lúc: ${esc(formatDateTime(order.createdAt))}</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="status-badge status-${esc(order.status)}">${esc(STATUS_LABELS[order.status] || order.status)}</span>
+            <span class="status-badge pay-${esc(order.paymentStatus)}">${esc(PAYMENT_STATUS_LABELS[order.paymentStatus] || order.paymentStatus)}</span>
+          </div>
+        </div>
+
+        ${timelineHtml}
+
+        <div class="bank-details-table">
+          <div class="bank-detail-row">
+            <span>Cửa hàng:</span>
+            <strong>${esc(order.shop?.shopName || '')} (<a href="tel:${esc(order.shop?.phone || '')}">${esc(order.shop?.phone || '')}</a>)</strong>
+          </div>
+          <div class="bank-detail-row">
+            <span>Giao tới:</span>
+            <span>${esc(order.customerName)} · ${esc(order.customerAddress)} (${formatKm(order.distanceKm)})</span>
+          </div>
+          <div class="bank-detail-row">
+            <span>Thanh toán:</span>
+            <strong>${esc(PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod)}</strong>
+          </div>
+          <div class="bank-detail-row">
+            <span>Tổng tiền (gồm ship ${formatVnd(order.shippingFee)}):</span>
+            <strong style="color:#ea580c;font-size:15px;">${formatVnd(order.totalAmount)}</strong>
+          </div>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          ${(order.items || [])
+            .map(
+              (it) => `
+                <div style="display:flex;justify-content:space-between;font-size:12.5px;padding:3px 0;">
+                  <span>• ${esc(it.name)} × ${it.quantity} ${esc(it.unit)}</span>
+                  <strong>${formatVnd(it.lineTotal)}</strong>
+                </div>
+              `
+            )
+            .join('')}
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:${showQrSection ? '14px' : '0'};">
+          <button type="button" class="btn btn-sm btn-primary" id="btnTrackDrawRoute">🗺️ Xem đường giao trên bản đồ</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btnTrackRefresh">🔄 Cập nhật trạng thái mới nhất</button>
+        </div>
+
+        ${showQrSection ? buildVietQrBoxHtml(order, 'trackQr') : ''}
+      </div>
+    `;
+
+    document.getElementById('btnTrackDrawRoute').addEventListener('click', () => {
+      closeModal('trackingModalBackdrop');
+      if (order.shop) {
+        drawRouteOnMap(
+          order.shop.lat,
+          order.shop.lng,
+          order.shop.shopName,
+          order.customerLat,
+          order.customerLng,
+          order.customerName
+        );
+      }
+    });
+
+    document.getElementById('btnTrackRefresh').addEventListener('click', () => {
+      lookupOrderByCode(order.orderCode);
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Member Shop Portal ("Kênh Chủ Shop / Đăng ký Thành viên")
+  // --------------------------------------------------------------------------
+  function updateMerchantHeaderButton() {
+    const btn = document.getElementById('btnOpenMerchant');
+    const lbl = document.getElementById('merchantBtnLabel');
+    if (state.merchantShop) {
+      btn.classList.add('logged-in');
+      lbl.textContent = `Shop: ${state.merchantShop.shopName.slice(0, 18)}${state.merchantShop.shopName.length > 18 ? '…' : ''}`;
+    } else {
+      btn.classList.remove('logged-in');
+      lbl.textContent = 'Kênh Chủ Shop';
+    }
+  }
+
+  function openMerchantPortal(preferredAuthTab = null) {
+    if (state.merchantShop) {
+      document.getElementById('merchantGuestView').classList.add('hidden');
+      document.getElementById('merchantDashboardView').classList.remove('hidden');
+      renderMerchantDashboard();
+      loadMerchantOrders();
+    } else {
+      document.getElementById('merchantGuestView').classList.remove('hidden');
+      document.getElementById('merchantDashboardView').classList.add('hidden');
+      renderDemoCredentialButtons();
+      updateShopDistanceBadge('regLat', 'regLng', 'regDistanceValidation');
+      if (preferredAuthTab) {
+        switchAuthTab(preferredAuthTab);
+      }
+    }
+    openModal('merchantModalBackdrop');
+  }
+
+  function switchAuthTab(tabName) {
+    document.querySelectorAll('[data-auth-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-auth-tab') === tabName);
+    });
+    document.getElementById('authTabLogin').classList.toggle('hidden', tabName !== 'login');
+    document.getElementById('authTabRegister').classList.toggle('hidden', tabName !== 'register');
+  }
+
+  function switchDashTab(tabName) {
+    document.querySelectorAll('[data-dash-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-dash-tab') === tabName);
+    });
+    document.getElementById('dashTabProducts').classList.toggle('hidden', tabName !== 'products');
+    document.getElementById('dashTabOrders').classList.toggle('hidden', tabName !== 'orders');
+    document.getElementById('dashTabProfile').classList.toggle('hidden', tabName !== 'profile');
+
+    if (tabName === 'orders') {
+      loadMerchantOrders();
+    }
+  }
+
+  function renderDemoCredentialButtons() {
+    const container = document.getElementById('demoShopButtons');
+    const demos = Array.isArray(state.config.demoShops) && state.config.demoShops.length > 0
+      ? state.config.demoShops.slice(0, 4)
+      : state.searchResults.slice(0, 3).map((r) => ({
+          shopName: r.shop.shopName,
+          phone: r.shop.phone,
+          commune: r.shop.commune,
+          demoPassword: '123456'
+        }));
+
+    if (!demos.length) {
+      const def = state.config.demoCredentials || { login: '0905111222', password: '123456' };
+      container.innerHTML = `
+        <button type="button" class="btn btn-outline btn-block" data-demo-login="${esc(def.login)}" data-demo-pass="${esc(def.password)}">
+          🔑 Điền tài khoản Shop mẫu (${esc(def.login)} / ${esc(def.password)})
+        </button>
+      `;
+      return;
+    }
+
+    container.innerHTML = demos
+      .map(
+        (d, i) => `
+          <button
+            type="button"
+            class="btn ${i === 0 ? 'btn-primary' : 'btn-outline'} btn-block"
+            style="justify-content:flex-start;text-align:left;"
+            data-demo-login="${esc(d.phone)}"
+            data-demo-pass="${esc(d.demoPassword || '123456')}"
+          >
+            🔑 Điền mẫu #${i + 1}: ${esc(d.shopName)} (${esc(d.phone)})
+          </button>
+        `
+      )
+      .join('');
+  }
+
+  function updateShopDistanceBadge(latInputId, lngInputId, badgeId) {
+    const lat = Number(document.getElementById(latInputId).value);
+    const lng = Number(document.getElementById(lngInputId).value);
+    const badge = document.getElementById(badgeId);
+    const maxKm = state.config.maxRadiusKm || 50;
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      badge.className = 'distance-validation-badge invalid';
+      badge.textContent = '✗ Tọa độ chưa hợp lệ. Hãy nhấn "Chấm chọn vị trí Shop trên bản đồ".';
+      return false;
+    }
+
+    const dist = haversineKm(state.config.center.lat, state.config.center.lng, lat, lng);
+    if (dist > maxKm) {
+      badge.className = 'distance-validation-badge invalid';
+      badge.textContent = `✗ Cách tâm Vinh Phú, Bình Trung ${formatKm(dist)} — Vượt quá bán kính cho phép (${maxKm}km)!`;
+      return false;
+    }
+
+    badge.className = 'distance-validation-badge valid';
+    badge.textContent = `✓ Cách tâm Vinh Phú, Bình Trung: ${formatKm(dist)} (Hợp lệ trong phạm vi ≤ ${maxKm}km)`;
+    return true;
+  }
+
+  async function restoreMerchantSession() {
+    if (!state.merchantToken) return;
+    try {
+      const data = await apiRequest('/api/auth/me', { auth: true });
+      state.merchantShop = data.shop;
+      updateMerchantHeaderButton();
+    } catch (_) {
+      state.merchantToken = '';
+      state.merchantShop = null;
+      localStorage.removeItem(STORAGE_KEYS.MERCHANT_TOKEN);
+      updateMerchantHeaderButton();
+    }
+  }
+
+  async function handleMerchantLogin(ev) {
+    ev.preventDefault();
+    const errBox = document.getElementById('loginErrorBox');
+    errBox.classList.add('hidden');
+
+    const login = document.getElementById('loginIdentifier').value.trim();
+    const password = document.getElementById('loginPassword').value;
+
+    try {
+      const data = await apiRequest('/api/auth/login', {
+        method: 'POST',
+        body: { login, password }
+      });
+      state.merchantToken = data.token;
+      state.merchantShop = data.shop;
+      localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
+      updateMerchantHeaderButton();
+
+      document.getElementById('merchantGuestView').classList.add('hidden');
+      document.getElementById('merchantDashboardView').classList.remove('hidden');
+      renderMerchantDashboard();
+      loadMerchantOrders();
+      showToast(`Xin chào chủ shop "${data.shop.shopName}"!`);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    }
+  }
+
+  async function handleMerchantRegister(ev) {
+    ev.preventDefault();
+    const errBox = document.getElementById('registerErrorBox');
+    errBox.classList.add('hidden');
+
+    if (!updateShopDistanceBadge('regLat', 'regLng', 'regDistanceValidation')) {
+      errBox.textContent = `Vị trí cửa hàng phải nằm trong phạm vi ≤ ${state.config.maxRadiusKm}km tính từ tâm Vinh Phú, Bình Trung.`;
+      errBox.classList.remove('hidden');
+      return;
+    }
+
+    const bankBin = document.getElementById('regBankBin').value;
+    const bankObj = state.config.banks.find((b) => b.bin === bankBin);
+
+    const payload = {
+      shopName: document.getElementById('regShopName').value.trim(),
+      ownerName: document.getElementById('regOwnerName').value.trim(),
+      category: document.getElementById('regCategory').value,
+      phone: document.getElementById('regPhone').value.trim(),
+      email: document.getElementById('regEmail').value.trim(),
+      password: document.getElementById('regPassword').value,
+      businessCode: document.getElementById('regBusinessCode').value.trim(),
+      commune: document.getElementById('regCommune').value.trim(),
+      openHours: document.getElementById('regOpenHours').value.trim(),
+      address: document.getElementById('regAddress').value.trim(),
+      landmark: document.getElementById('regLandmark')?.value.trim() || '',
+      description: document.getElementById('regDescription').value.trim(),
+      lat: Number(document.getElementById('regLat').value),
+      lng: Number(document.getElementById('regLng').value),
+      deliveryRadiusKm: Number(document.getElementById('regDeliveryRadius').value) || 15,
+      baseShipFee: Number(document.getElementById('regBaseShipFee').value) || 10000,
+      shipFeePerKm: Number(document.getElementById('regShipFeePerKm').value) || 3000,
+      freeShipMinOrder: Number(document.getElementById('regFreeShipMin').value) || 300000,
+      bankBin,
+      bankShortName: bankObj ? bankObj.shortName : '',
+      bankAccountNo: document.getElementById('regBankAccountNo').value.trim(),
+      bankAccountName: document.getElementById('regBankAccountName').value.trim()
+    };
+
+    try {
+      const data = await apiRequest('/api/auth/register', {
+        method: 'POST',
+        body: payload
+      });
+
+      state.merchantToken = data.token;
+      state.merchantShop = data.shop;
+      localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
+      updateMerchantHeaderButton();
+
+      // Refresh public map pins immediately so new member shop is visible!
+      await executeSearch({ fitMap: false });
+
+      document.getElementById('merchantGuestView').classList.add('hidden');
+      document.getElementById('merchantDashboardView').classList.remove('hidden');
+      switchDashTab('products');
+      renderMerchantDashboard();
+      loadMerchantOrders();
+
+      // Open Add Product form automatically for a brand-new registered shop
+      openProductForm(null);
+      showToast(`Đăng ký thành công! Cửa hàng "${data.shop.shopName}" đã được ghim lên bản đồ.`);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    }
+  }
+
+  function handleMerchantLogout() {
+    state.merchantToken = '';
+    state.merchantShop = null;
+    state.merchantOrders = [];
+    localStorage.removeItem(STORAGE_KEYS.MERCHANT_TOKEN);
+    updateMerchantHeaderButton();
+    document.getElementById('merchantDashboardView').classList.add('hidden');
+    document.getElementById('merchantGuestView').classList.remove('hidden');
+    renderDemoCredentialButtons();
+    showToast('Đã đăng xuất khỏi Kênh Chủ Shop.');
+  }
+
+  function renderMerchantDashboard() {
+    const shop = state.merchantShop;
+    if (!shop) return;
+
+    const cat = getCategoryMeta(shop.category);
+    const distCenter = haversineKm(state.config.center.lat, state.config.center.lng, shop.lat, shop.lng);
+
+    document.getElementById('dashShopTitle').textContent = `${cat.icon} ${shop.shopName}`;
+    const vStatus = shop.verificationStatus || 'approved';
+    const pillEl = document.querySelector('.merchant-verified-pill');
+    if (pillEl) {
+      if (vStatus === 'pending') {
+        pillEl.textContent = '⏳ Chờ Admin duyệt lên bản đồ';
+        pillEl.style.background = '#fef3c7';
+        pillEl.style.color = '#92400e';
+      } else if (vStatus === 'suspended' || vStatus === 'rejected') {
+        pillEl.textContent = vStatus === 'suspended' ? '⏸️ Đang tạm khóa' : '❌ Hồ sơ bị từ chối';
+        pillEl.style.background = '#fee2e2';
+        pillEl.style.color = '#991b1b';
+      } else {
+        pillEl.textContent = '✓ Thành viên đã duyệt';
+        pillEl.style.background = '';
+        pillEl.style.color = '';
+      }
+    }
+    document.getElementById('dashShopMeta').textContent = `${shop.address}${shop.landmark ? ` (${shop.landmark})` : ''} · Tọa độ: ${Number(shop.lat).toFixed(5)}, ${Number(shop.lng).toFixed(5)} (Cách Vinh Phú ${formatKm(distCenter)}) · VietQR: ${shop.bankShortName} ${shop.bankAccountNo}`;
+
+    const products = Array.isArray(shop.products) ? shop.products : [];
+    document.getElementById('dashProductCount').textContent = String(products.length);
+
+    renderMerchantInventoryTable(products);
+    populateMerchantProfileForm(shop);
+    if (typeof window.__vpRenderCustomCats === 'function') window.__vpRenderCustomCats();
+  }
+
+  // --- Merchant Inventory Catalog CRUD ---
+  function renderMerchantInventoryTable(products) {
+    const wrap = document.getElementById('dashProductsList');
+    if (!products.length) {
+      wrap.innerHTML = `
+        <div class="empty-state-compact" style="margin:12px;">
+          Cửa hàng của bạn chưa khai kê mặt hàng nào. Hãy nhấn <strong>"+ Khai kê mặt hàng mới"</strong> để người dân trong bán kính 30km tìm thấy ngay trên bản đồ!
+        </div>
+      `;
+      return;
+    }
+
+    wrap.innerHTML = `
+      <table class="inventory-table">
+        <thead>
+          <tr>
+            <th>Mã / Tên mặt hàng</th>
+            <th>Đơn vị tính</th>
+            <th>Giá bán lẻ / Giá sỉ</th>
+            <th>Tồn kho</th>
+            <th>Từ khóa tìm kiếm</th>
+            <th style="text-align:right;">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${products
+            .map((p) => {
+              const inStock = p.inStock !== false && Number(p.stockQty) > 0;
+              const unitList = Array.isArray(p.unitOptions)
+                ? p.unitOptions.map((u) => `${u.unit} (${formatVnd(u.price)})`).join(', ')
+                : p.unit;
+              return `
+                <tr>
+                  <td>
+                    <strong>${esc(p.name)}</strong>
+                    <div class="text-muted">SKU: ${esc(p.sku || '—')}${p.brand ? ` · Hãng: ${esc(p.brand)}` : ''}${p.spec ? ` · ${esc(p.spec)}` : ''}</div>
+                  </td>
+                  <td>
+                    <strong>${esc(p.unit)}</strong>
+                    <div class="text-muted" style="font-size:11.5px;">${esc(unitList)}</div>
+                  </td>
+                  <td>
+                    <strong style="color:#c2410c;">${formatVnd(p.price)}</strong>
+                    ${
+                      p.wholesalePrice
+                        ? `<div class="text-muted">Sỉ ≥ ${p.wholesaleMinQty || 5}: <strong>${formatVnd(p.wholesalePrice)}</strong></div>`
+                        : ''
+                    }
+                  </td>
+                  <td>
+                    <button type="button" class="stock-tag ${inStock ? 'in-stock' : 'out-stock'}" data-toggle-stock="${esc(p.id)}" title="Bấm để bật/tắt còn hàng 1 chạm" style="cursor:pointer;border:none;">
+                      ${inStock ? `✓ Còn ${p.stockQty}` : '✕ Hết hàng'}
+                    </button>
+                  </td>
+                  <td style="max-width:210px;font-size:12px;color:#475569;">${esc(p.keywords || '')}</td>
+                  <td style="text-align:right;white-space:nowrap;">
+                    <button type="button" class="btn btn-xs btn-outline" data-edit-prod="${esc(p.id)}">Sửa</button>
+                    <button type="button" class="btn btn-xs btn-secondary text-danger" data-del-prod="${esc(p.id)}">Xóa</button>
+                  </td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function openProductForm(product = null) {
+    const form = document.getElementById('productCrudForm');
+    const heading = document.getElementById('productFormHeading');
+    document.getElementById('productFormError').classList.add('hidden');
+    form.classList.remove('hidden');
+
+    if (product) {
+      heading.textContent = `Chỉnh sửa mặt hàng: ${product.name}`;
+      document.getElementById('prodIdInput').value = product.id;
+      document.getElementById('prodName').value = product.name || '';
+      document.getElementById('prodSku').value = product.sku || '';
+      document.getElementById('prodBrand').value = product.brand || '';
+      document.getElementById('prodCategory').value = product.category || state.merchantShop?.category || '';
+      document.getElementById('prodUnit').value = product.unit || '';
+      document.getElementById('prodUnitOptions').value = Array.isArray(product.unitOptions)
+        ? product.unitOptions.map((u) => `${u.unit}:${u.price}`).join(', ')
+        : '';
+      document.getElementById('prodPrice').value = product.price ?? '';
+      document.getElementById('prodWholesalePrice').value = product.wholesalePrice ?? '';
+      document.getElementById('prodWholesaleMinQty').value = product.wholesaleMinQty ?? '';
+      document.getElementById('prodStockQty').value = product.stockQty ?? 50;
+      document.getElementById('prodKeywords').value = product.keywords || '';
+      document.getElementById('prodSpec').value = product.spec || '';
+      document.getElementById('prodDeliveryNote').value = product.deliveryNote || '';
+      document.getElementById('prodInStock').checked = product.inStock !== false;
+    } else {
+      heading.textContent = 'Thêm mặt hàng mới vào Bảng khai kê';
+      form.reset();
+      document.getElementById('prodIdInput').value = '';
+      document.getElementById('prodCategory').value = state.merchantShop?.category || 'tap_hoa';
+      document.getElementById('prodStockQty').value = '50';
+      document.getElementById('prodInStock').checked = true;
+    }
+    document.getElementById('prodName').focus();
+  }
+
+  async function handleSaveProduct(ev) {
+    ev.preventDefault();
+    const errBox = document.getElementById('productFormError');
+    errBox.classList.add('hidden');
+
+    const prodId = document.getElementById('prodIdInput').value.trim();
+    const payload = {
+      name: document.getElementById('prodName').value.trim(),
+      sku: document.getElementById('prodSku').value.trim(),
+      brand: document.getElementById('prodBrand').value.trim(),
+      category: document.getElementById('prodCategory').value.trim(),
+      unit: document.getElementById('prodUnit').value.trim(),
+      unitOptions: document.getElementById('prodUnitOptions').value.trim(),
+      price: Number(document.getElementById('prodPrice').value),
+      wholesalePrice: document.getElementById('prodWholesalePrice').value.trim()
+        ? Number(document.getElementById('prodWholesalePrice').value)
+        : null,
+      wholesaleMinQty: document.getElementById('prodWholesaleMinQty').value.trim()
+        ? Number(document.getElementById('prodWholesaleMinQty').value)
+        : null,
+      stockQty: Number(document.getElementById('prodStockQty').value) || 0,
+      keywords: document.getElementById('prodKeywords').value.trim(),
+      spec: document.getElementById('prodSpec').value.trim(),
+      deliveryNote: document.getElementById('prodDeliveryNote').value.trim(),
+      inStock: document.getElementById('prodInStock').checked
+    };
+
+    try {
+      const res = prodId
+        ? await apiRequest(`/api/shops/me/products/${encodeURIComponent(prodId)}`, {
+            method: 'PUT',
+            auth: true,
+            body: payload
+          })
+        : await apiRequest('/api/shops/me/products', {
+            method: 'POST',
+            auth: true,
+            body: payload
+          });
+
+      if (res.shop) {
+        state.merchantShop = res.shop;
+      } else {
+        const me = await apiRequest('/api/auth/me', { auth: true });
+        state.merchantShop = me.shop;
+      }
+
+      document.getElementById('productCrudForm').classList.add('hidden');
+      renderMerchantDashboard();
+      await executeSearch({ fitMap: false });
+      showToast(prodId ? 'Đã cập nhật mặt hàng thành công!' : 'Đã thêm mặt hàng mới lên bản đồ!');
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    }
+  }
+
+  async function handleDeleteProduct(productId) {
+    const prod = (state.merchantShop?.products || []).find((p) => p.id === productId);
+    if (!window.confirm(`Bạn có chắc muốn xóa mặt hàng "${prod ? prod.name : productId}" khỏi bảng khai kê?`)) {
+      return;
+    }
+
+    try {
+      const res = await apiRequest(`/api/shops/me/products/${encodeURIComponent(productId)}`, {
+        method: 'DELETE',
+        auth: true
+      });
+      if (res.shop) {
+        state.merchantShop = res.shop;
+      } else {
+        const me = await apiRequest('/api/auth/me', { auth: true });
+        state.merchantShop = me.shop;
+      }
+      renderMerchantDashboard();
+      await executeSearch({ fitMap: false });
+      showToast('Đã xóa mặt hàng khỏi bảng khai kê.');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  // --- Merchant Orders & Delivery Management ---
+  async function loadMerchantOrders() {
+    if (!state.merchantToken) return;
+    try {
+      const res = await apiRequest('/api/shops/me/orders', { auth: true });
+      state.merchantOrders = Array.isArray(res.orders) ? res.orders : [];
+      document.getElementById('dashOrderCount').textContent = String(state.merchantOrders.length);
+      renderMerchantOrdersList();
+    } catch (err) {
+      document.getElementById('dashOrdersList').innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderMerchantOrdersList() {
+    const container = document.getElementById('dashOrdersList');
+    const filter = state.merchantOrderFilter;
+    const list =
+      filter === 'ALL'
+        ? state.merchantOrders
+        : state.merchantOrders.filter((o) => o.status === filter);
+
+    if (!list.length) {
+      container.innerHTML = `<div class="empty-state-compact">Chưa có đơn hàng nào ở mục này.</div>`;
+      return;
+    }
+
+    container.innerHTML = list
+      .map((order) => {
+        const actionBtns = [];
+        if (order.status === 'PENDING') {
+          actionBtns.push(
+            `<button type="button" class="btn btn-sm btn-primary" data-order-id="${esc(order.id)}" data-next-status="CONFIRMED">✓ Xác nhận đơn</button>`
+          );
+          actionBtns.push(
+            `<button type="button" class="btn btn-sm btn-secondary text-danger" data-order-id="${esc(order.id)}" data-next-status="CANCELLED">Hủy đơn</button>`
+          );
+        } else if (order.status === 'CONFIRMED') {
+          actionBtns.push(
+            `<button type="button" class="btn btn-sm btn-accent" data-order-id="${esc(order.id)}" data-next-status="SHIPPING">🚚 Bắt đầu giao hàng</button>`
+          );
+        } else if (order.status === 'SHIPPING') {
+          actionBtns.push(
+            `<button type="button" class="btn btn-sm btn-primary" data-order-id="${esc(order.id)}" data-next-status="COMPLETED">🏁 Hoàn tất giao hàng</button>`
+          );
+        }
+
+        if (order.paymentStatus !== 'PAID' && order.status !== 'CANCELLED') {
+          actionBtns.push(
+            `<button type="button" class="btn btn-sm btn-outline" data-order-id="${esc(order.id)}" data-next-pay="PAID">
+              💰 Xác nhận đã thu tiền / Nhận CK
+            </button>`
+          );
+        }
+
+        actionBtns.push(
+          `<button type="button" class="btn btn-sm btn-outline" data-merchant-route="${esc(order.id)}">
+            🗺️ Xem đường giao trên bản đồ
+          </button>`
+        );
+
+        return `
+          <div class="merchant-order-card">
+            <div class="merchant-order-header">
+              <div>
+                <strong style="font-size:15px;">Mã đơn: ${esc(order.orderCode)}</strong>
+                <span class="text-muted" style="margin-left:8px;">${esc(formatDateTime(order.createdAt))}</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <span class="status-badge status-${esc(order.status)}">${esc(STATUS_LABELS[order.status] || order.status)}</span>
+                <span class="status-badge pay-${esc(order.paymentStatus)}">${esc(PAYMENT_STATUS_LABELS[order.paymentStatus] || order.paymentStatus)}</span>
+              </div>
+            </div>
+
+            <div class="shop-detail-grid" style="margin:10px 0;">
+              <div><strong>👤 Khách hàng:</strong> ${esc(order.customerName)} · <a href="tel:${esc(order.customerPhone)}"><strong>${esc(order.customerPhone)}</strong></a></div>
+              <div><strong>💳 Thanh toán:</strong> ${esc(PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod)}</div>
+              <div><strong>📍 Địa chỉ nhận:</strong> ${esc(order.customerAddress)} (Cách shop <strong>${formatKm(order.distanceKm)}</strong>)</div>
+              <div><strong>💵 Tổng thu:</strong> <strong style="color:#c2410c;font-size:15px;">${formatVnd(order.totalAmount)}</strong> (Hàng: ${formatVnd(order.subtotal)} + Ship: ${formatVnd(order.shippingFee)})</div>
+            </div>
+
+            ${order.note ? `<div class="text-muted mb-3">📝 Ghi chú khách: <em>${esc(order.note)}</em></div>` : ''}
+
+            <div style="background:#f8fafc;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12.5px;">
+              ${(order.items || [])
+                .map(
+                  (it) =>
+                    `<div style="display:flex;justify-content:space-between;padding:2px 0;">
+                      <span>• ${esc(it.name)} × <strong>${it.quantity} ${esc(it.unit)}</strong></span>
+                      <strong>${formatVnd(it.lineTotal)}</strong>
+                    </div>`
+                )
+                .join('')}
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              ${actionBtns.join('')}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  async function updateMerchantOrderStatus(orderId, patchBody) {
+    try {
+      await apiRequest(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+        method: 'PATCH',
+        auth: true,
+        body: patchBody
+      });
+      await loadMerchantOrders();
+      showToast('Đã cập nhật trạng thái đơn hàng!');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  // --- Merchant Profile & Map Pin Update ---
+  function populateMerchantProfileForm(shop) {
+    document.getElementById('profShopName').value = shop.shopName || '';
+    document.getElementById('profOwnerName').value = shop.ownerName || '';
+    document.getElementById('profCategory').value = shop.category || 'tap_hoa';
+    document.getElementById('profPhone').value = shop.phone || '';
+    document.getElementById('profEmail').value = shop.email || '';
+    document.getElementById('profCommune').value = shop.commune || '';
+    document.getElementById('profOpenHours').value = shop.openHours || '';
+    document.getElementById('profAddress').value = shop.address || '';
+    document.getElementById('profDescription').value = shop.description || '';
+    document.getElementById('profLat').value = shop.lat ?? '';
+    document.getElementById('profLng').value = shop.lng ?? '';
+    document.getElementById('profDeliveryRadius').value = shop.deliveryRadiusKm ?? 15;
+    document.getElementById('profBaseShipFee').value = shop.baseShipFee ?? 10000;
+    document.getElementById('profShipFeePerKm').value = shop.shipFeePerKm ?? 3000;
+    document.getElementById('profFreeShipMin').value = shop.freeShipMinOrder ?? 300000;
+    document.getElementById('profBankBin').value = shop.bankBin || '970436';
+    document.getElementById('profBankAccountNo').value = shop.bankAccountNo || '';
+    document.getElementById('profBankAccountName').value = shop.bankAccountName || '';
+
+    updateShopDistanceBadge('profLat', 'profLng', 'profDistanceValidation');
+  }
+
+  async function handleSaveMerchantProfile(ev) {
+    ev.preventDefault();
+    const box = document.getElementById('profileStatusBox');
+    box.classList.add('hidden');
+
+    if (!updateShopDistanceBadge('profLat', 'profLng', 'profDistanceValidation')) {
+      box.className = 'alert alert-error';
+      box.textContent = `Tọa độ ghim vượt quá bán kính ${state.config.maxRadiusKm}km từ tâm Vinh Phú, Bình Trung.`;
+      box.classList.remove('hidden');
+      return;
+    }
+
+    const bankBin = document.getElementById('profBankBin').value;
+    const bankObj = state.config.banks.find((b) => b.bin === bankBin);
+
+    const payload = {
+      shopName: document.getElementById('profShopName').value.trim(),
+      ownerName: document.getElementById('profOwnerName').value.trim(),
+      category: document.getElementById('profCategory').value,
+      phone: document.getElementById('profPhone').value.trim(),
+      email: document.getElementById('profEmail').value.trim(),
+      commune: document.getElementById('profCommune').value.trim(),
+      openHours: document.getElementById('profOpenHours').value.trim(),
+      address: document.getElementById('profAddress').value.trim(),
+      description: document.getElementById('profDescription').value.trim(),
+      lat: Number(document.getElementById('profLat').value),
+      lng: Number(document.getElementById('profLng').value),
+      deliveryRadiusKm: Number(document.getElementById('profDeliveryRadius').value) || 15,
+      baseShipFee: Number(document.getElementById('profBaseShipFee').value) || 0,
+      shipFeePerKm: Number(document.getElementById('profShipFeePerKm').value) || 0,
+      freeShipMinOrder: Number(document.getElementById('profFreeShipMin').value) || 0,
+      bankBin,
+      bankShortName: bankObj ? bankObj.shortName : '',
+      bankAccountNo: document.getElementById('profBankAccountNo').value.trim(),
+      bankAccountName: document.getElementById('profBankAccountName').value.trim()
+    };
+
+    try {
+      const res = await apiRequest('/api/shops/me', {
+        method: 'PUT',
+        auth: true,
+        body: payload
+      });
+      state.merchantShop = res.shop;
+      updateMerchantHeaderButton();
+      renderMerchantDashboard();
+      await executeSearch({ fitMap: false });
+
+      box.className = 'alert alert-success';
+      box.textContent = '✓ Đã lưu hồ sơ cửa hàng, vị trí ghim bản đồ và tài khoản VietQR!';
+      box.classList.remove('hidden');
+      showToast('Đã cập nhật hồ sơ & vị trí cửa hàng trên bản đồ!');
+    } catch (err) {
+      box.className = 'alert alert-error';
+      box.textContent = err.message;
+      box.classList.remove('hidden');
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // UI Population from Platform Config
+  // --------------------------------------------------------------------------
+  function renderCategoryPills() {
+    const pillsEl = document.getElementById('categoryPills');
+    const activeCat = state.filters.category;
+
+    const allPill = `
+      <button type="button" class="cat-pill ${activeCat === '' ? 'active' : ''}" data-cat-filter="">
+        Tất cả ngành hàng
+      </button>
+    `;
+
+    const catPills = state.config.categories
+      .map(
+        (c) => `
+          <button type="button" class="cat-pill ${activeCat === c.id ? 'active' : ''}" data-cat-filter="${esc(c.id)}">
+            <span class="cat-dot" style="background:${esc(c.color)}"></span>
+            <span>${esc(c.shortName || c.name)}</span>
+          </button>
+        `
+      )
+      .join('');
+
+    pillsEl.innerHTML = allPill + catPills;
+
+    // Map Legend Categories
+    const legendCatsEl = document.getElementById('legendCategories');
+    if (legendCatsEl) {
+      legendCatsEl.innerHTML = state.config.categories
+        .map(
+          (c) => `
+            <div class="legend-item clickable" data-legend-cat="${esc(c.id)}" title="Lọc theo ${esc(c.name)}">
+              <span class="legend-swatch" style="background:${esc(c.color)}"></span>
+              <span>${esc(c.icon)} ${esc(c.shortName || c.name)}</span>
+            </div>
+          `
+        )
+        .join('');
+    }
+  }
+
+  function populateSelectOptions() {
+    const catOptions = state.config.categories
+      .map((c) => `<option value="${esc(c.id)}">${esc(c.icon)} ${esc(c.name)}</option>`)
+      .join('');
+    document.getElementById('regCategory').innerHTML = catOptions;
+    document.getElementById('profCategory').innerHTML = catOptions;
+
+    const bankOptions = state.config.banks
+      .map((b) => `<option value="${esc(b.bin)}">${esc(b.shortName)} (${esc(b.bin)}) — ${esc(b.name)}</option>`)
+      .join('');
+    document.getElementById('regBankBin').innerHTML = bankOptions;
+    document.getElementById('profBankBin').innerHTML = bankOptions;
+  }
+
+  // --------------------------------------------------------------------------
+  // Event Listeners Binding
+  // --------------------------------------------------------------------------
+  function bindEvents() {
+    // Global popup bridge functions for Leaflet popup buttons
+    window.__vpOpenShop = (shopId) => openShopDetailDrawer(shopId);
+    window.__vpBuyShop = (shopId, prodId) => quickShopProductAction(shopId, prodId || '', true);
+    window.__vpDrawRoute = (shopId) => {
+      const entry = state.searchResults.find((r) => r.shop && r.shop.id === shopId);
+      if (entry && entry.shop) {
+        drawRouteOnMap(
+          entry.shop.lat,
+          entry.shop.lng,
+          entry.shop.shopName,
+          state.customerLoc.lat,
+          state.customerLoc.lng,
+          'Vị trí nhận hàng'
+        );
+      }
+    };
+
+    // Brand Home -> Fly back to Vinh Phú 30km hub
+    const flyToHub = () => {
+      if (!state.map) return;
+      state.map.setView([state.config.center.lat, state.config.center.lng], 12, { animate: true });
+      if (state.layers.centerMarker) state.layers.centerMarker.openPopup();
+    };
+    document.getElementById('brandHomeBtn').addEventListener('click', flyToHub);
+    document.getElementById('btnResetCenter').addEventListener('click', flyToHub);
+
+    // Map Base Layer Switcher
+    document.getElementById('btnLayerStreet').addEventListener('click', () => switchBaseLayer('street'));
+    document.getElementById('btnLayerSatellite').addEventListener('click', () => switchBaseLayer('satellite'));
+
+    // Legend Toggle & Legend Category Filter
+    document.getElementById('btnToggleLegend').addEventListener('click', () => {
+      const body = document.getElementById('legendBody');
+      const hidden = body.classList.toggle('hidden');
+      document.getElementById('legendChevron').textContent = hidden ? '▸' : '▾';
+    });
+    document.getElementById('legendCategories').addEventListener('click', (ev) => {
+      const item = ev.target.closest('[data-legend-cat]');
+      if (!item) return;
+      const cat = item.getAttribute('data-legend-cat');
+      state.filters.category = state.filters.category === cat ? '' : cat;
+      renderCategoryPills();
+      executeSearch({ fitMap: true });
+    });
+
+    // Customer Delivery Pin Controls (Header, Map, Mobile, Checkout)
+    const triggerPickCustomer = () => {
+      startCoordinatePicker('customer', state.customerLoc, null);
+    };
+    document.getElementById('btnPickCustomerMap').addEventListener('click', triggerPickCustomer);
+    document.getElementById('btnMapPickCustomer').addEventListener('click', triggerPickCustomer);
+    document.getElementById('btnMobilePickMap').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      triggerPickCustomer();
+    });
+    document.getElementById('btnCheckoutPickMap').addEventListener('click', () => {
+      startCoordinatePicker('checkout_customer', state.customerLoc, 'checkoutModalBackdrop');
+    });
+
+    const triggerCustomerGps = () => {
+      locateViaGps((lat, lng) => {
+        setCustomerLocation(lat, lng, { announce: true, refreshSearch: true, pan: true });
+      });
+    };
+    document.getElementById('btnCustomerGps').addEventListener('click', triggerCustomerGps);
+    document.getElementById('btnMobileGps').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      triggerCustomerGps();
+    });
+    document.getElementById('btnCheckoutGps').addEventListener('click', triggerCustomerGps);
+
+    // Coordinate Picker Confirm / Cancel
+    document.getElementById('btnConfirmPickedCoord').addEventListener('click', confirmCoordinatePicker);
+    document.getElementById('btnCancelPickedCoord').addEventListener('click', () => stopCoordinatePicker(true));
+
+    // Route Banner Close
+    document.getElementById('btnClearRoute').addEventListener('click', clearRouteOnMap);
+
+    // Mobile Sheet Toggle & FAB
+    document.getElementById('mobileSheetToggle').addEventListener('click', () => {
+      const sb = document.getElementById('sidebarPanel');
+      sb.classList.remove('sheet-minimized');
+      sb.classList.toggle('sheet-expanded');
+    });
+    document.getElementById('btnMobileToggleView').addEventListener('click', () => {
+      const sb = document.getElementById('sidebarPanel');
+      const isMin = sb.classList.toggle('sheet-minimized');
+      sb.classList.remove('sheet-expanded');
+      document.getElementById('mobileToggleViewText').textContent = isMin
+        ? '📋 Xem danh sách Shop'
+        : '🗺️ Xem toàn bản đồ';
+    });
+
+    // Search Input, Clear, Form Submit & Quick Chips
+    const searchInput = document.getElementById('searchInput');
+    const clearBtn = document.getElementById('btnClearSearch');
+    const debouncedSearch = debounce(() => {
+      state.filters.q = searchInput.value;
+      executeSearch({ fitMap: state.filters.q.trim().length > 0 });
+    }, 220);
+
+    searchInput.addEventListener('input', () => {
+      clearBtn.classList.toggle('hidden', !searchInput.value);
+      debouncedSearch();
+    });
+
+    clearBtn.addEventListener('click', () => {
+      searchInput.value = '';
+      clearBtn.classList.add('hidden');
+      state.filters.q = '';
+      executeSearch({ fitMap: false });
+    });
+
+    document.getElementById('searchForm').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      state.filters.q = searchInput.value;
+      executeSearch({ fitMap: true });
+    });
+
+    // Voice Search (vi-VN)
+    const voiceBtn = document.getElementById('btnVoiceSearch');
+    if (voiceBtn) {
+      voiceBtn.addEventListener('click', () => {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) {
+          showToast('Trình duyệt chưa hỗ trợ tìm kiếm giọng nói.', 'error');
+          return;
+        }
+        const recog = new SR();
+        recog.lang = 'vi-VN';
+        recog.interimResults = false;
+        voiceBtn.textContent = '🔴';
+        recog.onresult = (event) => {
+          const text = event.results[0][0].transcript || '';
+          searchInput.value = text;
+          clearBtn.classList.toggle('hidden', !text);
+          state.filters.q = text;
+          executeSearch({ fitMap: true });
+        };
+        recog.onerror = () => showToast('Không nhận được giọng nói, hãy thử lại.', 'error');
+        recog.onend = () => { voiceBtn.textContent = '🎤'; };
+        recog.start();
+      });
+    }
+
+    // 1-Tap Stock Toggle on Merchant Inventory Table
+    document.getElementById('dashProductsList').addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-toggle-stock]');
+      if (!btn || !state.merchantToken) return;
+      const pid = btn.getAttribute('data-toggle-stock');
+      try {
+        await apiRequest(`/api/shops/me/products/${encodeURIComponent(pid)}/toggle-stock`, {
+          method: 'PATCH',
+          auth: true
+        });
+        const me = await apiRequest('/api/shops/me', { auth: true });
+        state.merchantShop = me.shop;
+        renderMerchantDashboard();
+        executeSearch({ fitMap: false });
+        showToast('Đã đổi trạng thái còn/hết hàng!');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    // Standard 115-item Catalog Template Picker & Custom Shop Categories
+    let cachedTemplates = [];
+    const tplBox = document.getElementById('templatePickerBox');
+    const tplList = document.getElementById('templatePickerList');
+    const tplSearch = document.getElementById('templateSearchInput');
+    const tplCatFilter = document.getElementById('templateCategoryFilter');
+    const customCatBox = document.getElementById('customCategoriesBox');
+    const customCatParent = document.getElementById('customCatParent');
+    const customCatList = document.getElementById('customCategoriesList');
+
+    async function renderTemplatePicker() {
+      if (!cachedTemplates.length) {
+        const res = await apiRequest('/api/catalog-templates');
+        cachedTemplates = res.templates || [];
+        if (tplCatFilter && tplCatFilter.options.length <= 1) {
+          (state.config.categories || []).forEach((c) => {
+            const opt = document.createElement('option');
+            opt.value = c.id;
+            opt.textContent = `${c.icon} ${c.shortName}`;
+            tplCatFilter.appendChild(opt);
+          });
+        }
+      }
+      const q = (tplSearch?.value || '').trim().toLowerCase();
+      const cat = tplCatFilter?.value || 'all';
+      const filtered = cachedTemplates.filter((t) => {
+        if (cat !== 'all' && t.category !== cat) return false;
+        if (q && !`${t.name} ${t.aliases} ${t.rawCategory}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      tplList.innerHTML = filtered.slice(0, 40).map((t) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
+          <div>
+            <strong>${esc(t.name)}</strong>
+            <div class="text-muted" style="font-size:12px;">${esc(t.rawCategory)} · ĐVT: <strong>${esc(t.baseUnit)}</strong>${t.packUnits.length > 1 ? ` · Quy đổi: ${t.packUnits.map((u) => u.unit).join(', ')}` : ''}</div>
+          </div>
+          <button type="button" class="btn btn-xs btn-primary" data-pick-tpl="${esc(t.id)}">+ Chọn & Điền giá</button>
+        </div>
+      `).join('') || '<p class="text-muted">Không có mẫu chuẩn khớp từ khóa.</p>';
+    }
+
+    window.__vpRenderCustomCats = function() {
+      if (!customCatParent || !customCatList || !state.merchantShop) return;
+      if (customCatParent.options.length === 0) {
+        (state.config.categories || []).forEach((c) => {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          opt.textContent = `${c.icon} ${c.shortName}`;
+          customCatParent.appendChild(opt);
+        });
+      }
+      const cats = state.merchantShop.customCategories || [];
+      customCatList.innerHTML = cats.length
+        ? cats.map((c) => `
+            <span class="chip" style="display:inline-flex;align-items:center;gap:6px;">
+              🏷️ ${esc(c.name)} <small style="opacity:.7">(${esc(c.parentCategoryId)})</small>
+              <button type="button" data-del-ccat="${esc(c.id)}" style="border:none;background:none;cursor:pointer;color:#dc2626;font-weight:700;">×</button>
+            </span>
+          `).join('')
+        : '<span class="text-muted" style="font-size:12px;">Chưa có danh mục riêng nào. Tạp hóa có thể tạo thêm danh mục riêng ở trên!</span>';
+    };
+
+    document.getElementById('btnToggleTemplatePicker')?.addEventListener('click', () => {
+      tplBox?.classList.toggle('hidden');
+      if (tplBox && !tplBox.classList.contains('hidden')) renderTemplatePicker();
+    });
+    document.getElementById('btnCloseTemplatePicker')?.addEventListener('click', () => tplBox?.classList.add('hidden'));
+    tplSearch?.addEventListener('input', renderTemplatePicker);
+    tplCatFilter?.addEventListener('change', renderTemplatePicker);
+    tplList?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-pick-tpl]');
+      if (!btn) return;
+      const tpl = cachedTemplates.find((t) => t.id === btn.getAttribute('data-pick-tpl'));
+      if (!tpl) return;
+      const priceStr = prompt(`Nhập giá bán lẻ thực tế cho "${tpl.name}" (VNĐ / ${tpl.baseUnit}):`, '20000');
+      if (priceStr === null) return;
+      const price = Number(priceStr);
+      if (!Number.isFinite(price) || price < 0) {
+        showToast('Giá bán không hợp lệ.', 'error');
+        return;
+      }
+      try {
+        const res = await apiRequest('/api/shops/me/products/from-template', {
+          method: 'POST',
+          auth: true,
+          body: { templateId: tpl.id, price }
+        });
+        state.merchantShop = res.shop;
+        renderMerchantDashboard();
+        executeSearch({ fitMap: false });
+        showToast(`Đã đăng "${tpl.name}" vào bảng giá shop!`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('btnToggleCustomCatBox')?.addEventListener('click', () => {
+      customCatBox?.classList.toggle('hidden');
+      window.__vpRenderCustomCats();
+    });
+    document.getElementById('btnCloseCustomCatBox')?.addEventListener('click', () => customCatBox?.classList.add('hidden'));
+    document.getElementById('customCategoryForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const name = document.getElementById('customCatName').value.trim();
+      const parentCategoryId = customCatParent.value;
+      if (!name) return;
+      try {
+        const res = await apiRequest('/api/shops/me/categories', {
+          method: 'POST',
+          auth: true,
+          body: { name, parentCategoryId }
+        });
+        state.merchantShop.customCategories = res.customCategories;
+        document.getElementById('customCatName').value = '';
+        window.__vpRenderCustomCats();
+        showToast(`Đã tạo danh mục riêng "${name}"!`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    customCatList?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-del-ccat]');
+      if (!btn) return;
+      try {
+        const res = await apiRequest(`/api/shops/me/categories/${encodeURIComponent(btn.getAttribute('data-del-ccat'))}`, {
+          method: 'DELETE',
+          auth: true
+        });
+        state.merchantShop.customCategories = res.customCategories;
+        window.__vpRenderCustomCats();
+        showToast('Đã xóa danh mục riêng.');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('quickChips').addEventListener('click', (ev) => {
+      const chip = ev.target.closest('[data-query]');
+      if (!chip) return;
+      const q = chip.getAttribute('data-query');
+      if (state.filters.q.toLowerCase() === q.toLowerCase()) {
+        searchInput.value = '';
+        clearBtn.classList.add('hidden');
+        state.filters.q = '';
+        executeSearch({ fitMap: false });
+      } else {
+        searchInput.value = q;
+        clearBtn.classList.remove('hidden');
+        state.filters.q = q;
+        executeSearch({ fitMap: true });
+      }
+    });
+
+    // Category Filter Pills
+    document.getElementById('categoryPills').addEventListener('click', (ev) => {
+      const pill = ev.target.closest('[data-cat-filter]');
+      if (!pill) return;
+      state.filters.category = pill.getAttribute('data-cat-filter') || '';
+      renderCategoryPills();
+      executeSearch({ fitMap: true });
+    });
+
+    // Sort & Radius Controls
+    document.getElementById('sortSelect').addEventListener('change', (ev) => {
+      state.filters.sort = ev.target.value;
+      executeSearch({ fitMap: false });
+    });
+
+    const radiusSlider = document.getElementById('radiusSlider');
+    const debouncedRadius = debounce(() => executeSearch({ fitMap: false }), 160);
+    radiusSlider.addEventListener('input', () => {
+      state.filters.radiusKm = Number(radiusSlider.value) || 30;
+      document.getElementById('radiusValueLabel').textContent = `${state.filters.radiusKm} km`;
+      debouncedRadius();
+    });
+
+    document.getElementById('btnFitBounds').addEventListener('click', fitMapToResults);
+
+    // Results List Delegated Actions
+    document.getElementById('resultsList').addEventListener('click', (ev) => {
+      const actionEl = ev.target.closest('[data-action]');
+      if (!actionEl) return;
+      const action = actionEl.getAttribute('data-action');
+      const shopId = actionEl.getAttribute('data-shop-id');
+      const prodId = actionEl.getAttribute('data-product-id');
+
+      if (action === 'focus-shop') {
+        focusShopOnMap(shopId);
+      } else if (action === 'open-shop') {
+        focusShopOnMap(shopId);
+        openShopDetailDrawer(shopId);
+      } else if (action === 'quick-add') {
+        quickShopProductAction(shopId, prodId, false);
+      } else if (action === 'quick-buy' || action === 'buy-now-shop') {
+        quickShopProductAction(shopId, prodId, true);
+      } else if (action === 'draw-route') {
+        window.__vpDrawRoute(shopId);
+      } else if (action === 'tag-search') {
+        const tag = actionEl.getAttribute('data-tag') || '';
+        searchInput.value = tag;
+        clearBtn.classList.remove('hidden');
+        state.filters.q = tag;
+        executeSearch({ fitMap: true });
+      }
+    });
+
+    // Shop Drawer Product Filter & Add/Buy Actions
+    document.getElementById('drawerProductSearch').addEventListener('input', (ev) => {
+      renderDrawerProducts(ev.target.value);
+    });
+
+    document.getElementById('drawerProductList').addEventListener('change', (ev) => {
+      const sel = ev.target.closest('.drawer-unit-select');
+      if (!sel) return;
+      const prodId = sel.getAttribute('data-unit-for');
+      const opt = sel.options[sel.selectedIndex];
+      const uPrice = Number(opt.getAttribute('data-unit-price')) || 0;
+      const priceEl = document.getElementById(`drawerPrice_${prodId}`);
+      const unitEl = document.getElementById(`drawerUnitLbl_${prodId}`);
+      if (priceEl) priceEl.textContent = formatVnd(uPrice);
+      if (unitEl) unitEl.textContent = `/ ${sel.value}`;
+    });
+
+    document.getElementById('drawerProductList').addEventListener('click', (ev) => {
+      const stepBtn = ev.target.closest('[data-qty-step]');
+      if (stepBtn) {
+        const delta = Number(stepBtn.getAttribute('data-qty-step'));
+        const input = document.getElementById(stepBtn.getAttribute('data-target-qty'));
+        if (input) {
+          input.value = String(Math.max(1, (Number(input.value) || 1) + delta));
+        }
+        return;
+      }
+
+      const addBtn = ev.target.closest('[data-drawer-add]');
+      const buyBtn = ev.target.closest('[data-drawer-buy]');
+      const targetBtn = addBtn || buyBtn;
+      if (!targetBtn || !state.activeDrawerShop) return;
+
+      const prodId = targetBtn.getAttribute(addBtn ? 'data-drawer-add' : 'data-drawer-buy');
+      const prod = state.activeDrawerProducts.find((p) => p.id === prodId);
+      if (!prod) return;
+
+      const qtyInput = document.getElementById(`drawerQty_${prodId}`);
+      const qty = qtyInput ? Math.max(1, Number(qtyInput.value) || 1) : 1;
+      const unitSel = document.querySelector(`.drawer-unit-select[data-unit-for="${CSS.escape(prodId)}"]`);
+      const selectedUnit = unitSel ? unitSel.value : prod.unit;
+
+      const ok = addProductToCart(state.activeDrawerShop, prod, qty, selectedUnit, {
+        silent: Boolean(buyBtn)
+      });
+      if (ok && buyBtn) {
+        closeModal('shopDrawerBackdrop');
+        openCheckoutModal();
+      }
+    });
+
+    document.getElementById('btnDrawerProceedCheckout').addEventListener('click', () => {
+      closeModal('shopDrawerBackdrop');
+      openCheckoutModal();
+    });
+
+    // Topbar Modal Triggers
+    document.getElementById('btnOpenCart').addEventListener('click', openCheckoutModal);
+    document.getElementById('btnOpenTracking').addEventListener('click', () => openTrackingModal());
+    document.getElementById('btnOpenMerchant').addEventListener('click', () => openMerchantPortal());
+    document.getElementById('btnBannerRegister').addEventListener('click', () => openMerchantPortal('register'));
+
+    // Checkout Cart Actions & Payment Method Radio Cards
+    document.getElementById('btnClearCart').addEventListener('click', () => {
+      state.cart = { shopId: null, shopSnapshot: null, items: [] };
+      persistAndRefreshCartBadges();
+      renderCheckoutCart();
+    });
+
+    document.getElementById('checkoutItemsList').addEventListener('click', (ev) => {
+      const stepBtn = ev.target.closest('[data-cart-delta]');
+      if (stepBtn) {
+        const idx = Number(stepBtn.getAttribute('data-cart-idx'));
+        const delta = Number(stepBtn.getAttribute('data-cart-delta'));
+        const item = state.cart.items[idx];
+        if (item) {
+          item.quantity += delta;
+          if (item.quantity <= 0) state.cart.items.splice(idx, 1);
+          if (!state.cart.items.length) {
+            state.cart.shopId = null;
+            state.cart.shopSnapshot = null;
+          }
+          persistAndRefreshCartBadges();
+          renderCheckoutCart();
+        }
+        return;
+      }
+
+      const rmBtn = ev.target.closest('[data-cart-remove]');
+      if (rmBtn) {
+        const idx = Number(rmBtn.getAttribute('data-cart-remove'));
+        state.cart.items.splice(idx, 1);
+        if (!state.cart.items.length) {
+          state.cart.shopId = null;
+          state.cart.shopSnapshot = null;
+        }
+        persistAndRefreshCartBadges();
+        renderCheckoutCart();
+      }
+    });
+
+    document.querySelectorAll('input[name="paymentMethod"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        document.querySelectorAll('.payment-card').forEach((card) => {
+          card.classList.toggle('selected', card.getAttribute('data-payment-card') === radio.value);
+        });
+        renderCheckoutCart();
+      });
+    });
+
+    document.getElementById('checkoutForm').addEventListener('submit', submitCheckoutOrder);
+
+    // Order Tracking Modal Events
+    document.getElementById('trackingSearchForm').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      lookupOrderByCode(document.getElementById('trackingCodeInput').value);
+    });
+
+    document.getElementById('recentOrdersChips').addEventListener('click', (ev) => {
+      const chip = ev.target.closest('[data-track-code]');
+      if (!chip) return;
+      const code = chip.getAttribute('data-track-code');
+      document.getElementById('trackingCodeInput').value = code;
+      lookupOrderByCode(code);
+    });
+
+    // Merchant Portal Events
+    document.querySelectorAll('[data-auth-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchAuthTab(btn.getAttribute('data-auth-tab')));
+    });
+
+    document.querySelectorAll('[data-dash-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchDashTab(btn.getAttribute('data-dash-tab')));
+    });
+
+    document.getElementById('demoShopButtons').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-demo-login]');
+      if (!btn) return;
+      document.getElementById('loginIdentifier').value = btn.getAttribute('data-demo-login');
+      document.getElementById('loginPassword').value = btn.getAttribute('data-demo-pass') || '123456';
+      showToast('Đã điền tài khoản mẫu! Nhấn "Đăng nhập Quản lý Shop" để vào ngay.');
+    });
+
+    document.getElementById('merchantLoginForm').addEventListener('submit', handleMerchantLogin);
+    document.getElementById('merchantRegisterForm').addEventListener('submit', handleMerchantRegister);
+    document.getElementById('btnMerchantLogout').addEventListener('click', handleMerchantLogout);
+
+    document.getElementById('btnDashFocusMap').addEventListener('click', () => {
+      if (!state.merchantShop) return;
+      closeModal('merchantModalBackdrop');
+      focusShopOnMap(state.merchantShop.id);
+    });
+
+    // Registration & Profile Map Coordinate Pickers
+    document.getElementById('btnRegPickOnMap').addEventListener('click', () => {
+      const lat = Number(document.getElementById('regLat').value) || state.config.center.lat;
+      const lng = Number(document.getElementById('regLng').value) || state.config.center.lng;
+      startCoordinatePicker('reg_shop', { lat, lng }, 'merchantModalBackdrop');
+    });
+
+    document.getElementById('btnRegUseGps').addEventListener('click', () => {
+      locateViaGps((lat, lng) => {
+        document.getElementById('regLat').value = lat.toFixed(6);
+        document.getElementById('regLng').value = lng.toFixed(6);
+        updateShopDistanceBadge('regLat', 'regLng', 'regDistanceValidation');
+      });
+    });
+
+    ['regLat', 'regLng'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', () => {
+        updateShopDistanceBadge('regLat', 'regLng', 'regDistanceValidation');
+      });
+    });
+
+    document.getElementById('btnProfPickOnMap').addEventListener('click', () => {
+      const lat = Number(document.getElementById('profLat').value) || state.config.center.lat;
+      const lng = Number(document.getElementById('profLng').value) || state.config.center.lng;
+      startCoordinatePicker('prof_shop', { lat, lng }, 'merchantModalBackdrop');
+    });
+
+    ['profLat', 'profLng'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', () => {
+        updateShopDistanceBadge('profLat', 'profLng', 'profDistanceValidation');
+      });
+    });
+
+    document.getElementById('merchantProfileForm').addEventListener('submit', handleSaveMerchantProfile);
+
+    // Product CRUD Form Events
+    document.getElementById('btnToggleAddProduct').addEventListener('click', () => openProductForm(null));
+    document.getElementById('btnCancelProductForm').addEventListener('click', () => {
+      document.getElementById('productCrudForm').classList.add('hidden');
+    });
+    document.getElementById('btnResetProductForm').addEventListener('click', () => {
+      document.getElementById('productCrudForm').classList.add('hidden');
+    });
+    document.getElementById('productCrudForm').addEventListener('submit', handleSaveProduct);
+
+    document.getElementById('dashProductsList').addEventListener('click', (ev) => {
+      const editBtn = ev.target.closest('[data-edit-prod]');
+      if (editBtn) {
+        const id = editBtn.getAttribute('data-edit-prod');
+        const prod = (state.merchantShop?.products || []).find((p) => p.id === id);
+        if (prod) openProductForm(prod);
+        return;
+      }
+      const delBtn = ev.target.closest('[data-del-prod]');
+      if (delBtn) {
+        handleDeleteProduct(delBtn.getAttribute('data-del-prod'));
+      }
+    });
+
+    // Merchant Orders Filter & Status Actions
+    document.getElementById('btnRefreshShopOrders').addEventListener('click', loadMerchantOrders);
+
+    document.getElementById('shopOrderFilterPills').addEventListener('click', (ev) => {
+      const pill = ev.target.closest('[data-order-filter]');
+      if (!pill) return;
+      state.merchantOrderFilter = pill.getAttribute('data-order-filter');
+      document.querySelectorAll('#shopOrderFilterPills .chip').forEach((c) => {
+        c.classList.toggle('active', c.getAttribute('data-order-filter') === state.merchantOrderFilter);
+      });
+      renderMerchantOrdersList();
+    });
+
+    document.getElementById('dashOrdersList').addEventListener('click', (ev) => {
+      const statusBtn = ev.target.closest('[data-next-status]');
+      if (statusBtn) {
+        updateMerchantOrderStatus(statusBtn.getAttribute('data-order-id'), {
+          status: statusBtn.getAttribute('data-next-status')
+        });
+        return;
+      }
+
+      const payBtn = ev.target.closest('[data-next-pay]');
+      if (payBtn) {
+        updateMerchantOrderStatus(payBtn.getAttribute('data-order-id'), {
+          paymentStatus: payBtn.getAttribute('data-next-pay')
+        });
+        return;
+      }
+
+      const routeBtn = ev.target.closest('[data-merchant-route]');
+      if (routeBtn && state.merchantShop) {
+        const ord = state.merchantOrders.find((o) => o.id === routeBtn.getAttribute('data-merchant-route'));
+        if (ord) {
+          closeModal('merchantModalBackdrop');
+          drawRouteOnMap(
+            state.merchantShop.lat,
+            state.merchantShop.lng,
+            state.merchantShop.shopName,
+            ord.customerLat,
+            ord.customerLng,
+            `Khách: ${ord.customerName} (${ord.orderCode})`
+          );
+        }
+      }
+    });
+
+    // Global Modal Close, Copy & VietQR Transfer Confirmation Delegation
+    document.body.addEventListener('click', (ev) => {
+      const closeBtn = ev.target.closest('[data-close-modal]');
+      if (closeBtn) {
+        closeModal(closeBtn.getAttribute('data-close-modal'));
+        return;
+      }
+
+      if (ev.target.classList.contains('modal-backdrop')) {
+        ev.target.classList.add('hidden');
+        return;
+      }
+
+      const copyBtn = ev.target.closest('[data-copy-val]');
+      if (copyBtn) {
+        copyText(copyBtn.getAttribute('data-copy-val'), copyBtn.getAttribute('data-copy-lbl') || 'nội dung');
+        return;
+      }
+
+      const confirmTransferBtn = ev.target.closest('[data-confirm-transfer]');
+      if (confirmTransferBtn) {
+        confirmCustomerBankTransfer(confirmTransferBtn.getAttribute('data-confirm-transfer'));
+      }
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        if (state.pickerMode) {
+          stopCoordinatePicker(true);
+        } else {
+          closeAllModals();
+        }
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Bootstrap Application
+  // --------------------------------------------------------------------------
+  async function bootstrap() {
+    try {
+      const cfg = await apiRequest('/api/config');
+      if (cfg && cfg.center) state.config.center = cfg.center;
+      if (cfg && cfg.maxRadiusKm) state.config.maxRadiusKm = cfg.maxRadiusKm;
+      if (cfg && Array.isArray(cfg.categories) && cfg.categories.length) state.config.categories = cfg.categories;
+      if (cfg && Array.isArray(cfg.banks) && cfg.banks.length) state.config.banks = cfg.banks;
+      if (cfg && cfg.demoCredentials) state.config.demoCredentials = cfg.demoCredentials;
+      if (cfg && Array.isArray(cfg.demoShops)) state.config.demoShops = cfg.demoShops;
+    } catch (_) {
+      // Uses built-in Vinh Phú fallback config if /api/config hasn't responded yet
+    }
+
+    renderCategoryPills();
+    populateSelectOptions();
+    initMap();
+    updateCustomerLocationUI();
+    persistAndRefreshCartBadges();
+    updateTrackedOrdersBadge();
+    bindEvents();
+
+    await Promise.all([executeSearch({ fitMap: false }), restoreMerchantSession()]);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrap);
+  } else {
+    bootstrap();
+  }
+})();

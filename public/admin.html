@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Trang Quản Trị Admin — Bản Đồ Bán Hàng Vĩnh Phú (50km)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #0f766e;
+      --primary-dark: #115e59;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --info: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Be Vietnam Pro', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .topbar {
+      background: #0f172a;
+      color: #fff;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .topbar h1 { margin: 0; font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .topbar a, .topbar button {
+      background: rgba(255,255,255,0.12);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 7px 14px;
+      border-radius: 8px;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .topbar a:hover, .topbar button:hover { background: rgba(255,255,255,0.22); }
+    .container { max-width: 1360px; margin: 24px auto; padding: 0 20px 48px; }
+    .login-card {
+      max-width: 420px;
+      margin: 72px auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+    .login-card h2 { margin: 0 0 8px; font-size: 20px; }
+    .login-card p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+    .form-group { margin-bottom: 14px; }
+    .form-group label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; }
+    .form-group input, .form-group select {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+      font-family: inherit;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      font-size: 13px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-ok { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+    .btn-warn { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+    .btn-danger { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
+    .btn-outline { background: #fff; color: var(--text); border-color: var(--border); }
+    .btn-xs { padding: 5px 10px; font-size: 12px; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .kpi-value { font-size: 26px; font-weight: 800; margin-top: 4px; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .panel-header h2 { margin: 0; font-size: 16px; }
+    .filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .filters input, .filters select {
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: #f8fafc; font-weight: 700; color: #334155; white-space: nowrap; }
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge-pending { background: #fef3c7; color: #92400e; }
+    .badge-approved { background: #dcfce7; color: #166534; }
+    .badge-rejected { background: #fee2e2; color: #991b1b; }
+    .badge-suspended { background: #e2e8f0; color: #334155; }
+    .sub-line { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .actions-col { display: flex; gap: 6px; flex-wrap: wrap; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+    .hidden { display: none !important; }
+    .error-box { background: #fee2e2; color: #991b1b; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(15,23,42,0.55);
+      display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 99;
+    }
+    .modal-box {
+      background: #fff; border-radius: 16px; max-width: 720px; width: 100%;
+      max-height: 90vh; overflow-y: auto; padding: 24px;
+    }
+    .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; font-size: 13px; }
+    .detail-item { background: #f8fafc; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); }
+    .detail-item strong { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; margin-bottom: 3px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1>🛡️ Quản Trị Admin — Bản Đồ Bán Hàng Vĩnh Phú (Vùng 50km)</h1>
+    <div style="display:flex;gap:10px;align-items:center;">
+      <a href="/">← Quay lại Bản đồ Bán hàng</a>
+      <button type="button" id="btnAdminLogout" class="hidden">Đăng xuất Admin</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- LOGIN VIEW -->
+    <section id="adminLoginView" class="login-card">
+      <h2>Đăng nhập Quản trị viên</h2>
+      <p>Xem toàn bộ thông tin hồ sơ đăng ký của các shop, duyệt hiển thị lên bản đồ và kiểm soát nhật ký thay đổi VietQR.</p>
+      <div id="loginError" class="error-box hidden"></div>
+      <form id="adminLoginForm">
+        <div class="form-group">
+          <label for="adminUser">Tài khoản Admin</label>
+          <input type="text" id="adminUser" value="admin" required />
+        </div>
+        <div class="form-group">
+          <label for="adminPass">Mật khẩu</label>
+          <input type="password" id="adminPass" value="admin123" required />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;padding:11px;">Đăng nhập Trang Quản trị</button>
+      </form>
+      <p style="margin-top:12px;font-size:12px;color:#64748b;">Mặc định demo: <strong>admin</strong> / <strong>admin123</strong></p>
+    </section>
+
+    <!-- DASHBOARD VIEW -->
+    <section id="adminDashboardView" class="hidden">
+      <div class="kpi-grid" id="kpiGrid"></div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>📋 Danh sách Hồ sơ Đăng ký các Shop thành viên</h2>
+          <div class="filters">
+            <input type="search" id="shopSearchInput" placeholder="Tìm tên shop, chủ shop, SĐT, email, mã hộ KD..." style="min-width:260px;" />
+            <select id="shopStatusFilter">
+              <option value="all">Tất cả trạng thái</option>
+              <option value="pending">⏳ Chờ duyệt (Pending)</option>
+              <option value="approved">✅ Đã duyệt (Approved)</option>
+              <option value="suspended">⏸️ Tạm khóa (Suspended)</option>
+              <option value="rejected">❌ Từ chối (Rejected)</option>
+            </select>
+            <button type="button" class="btn btn-outline" id="btnRefreshAdmin">🔄 Làm mới</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Cửa hàng & Ngành</th>
+                <th>Chủ shop & Liên hệ</th>
+                <th>Địa chỉ & Tọa độ (50km)</th>
+                <th>Tài khoản VietQR</th>
+                <th>SP / Đơn</th>
+                <th>Trạng thái</th>
+                <th>Thao tác duyệt</th>
+              </tr>
+            </thead>
+            <tbody id="adminShopsTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>🔍 Từ khóa khách tìm chưa có shop bán</h2>
+          </div>
+          <div id="searchMissesList"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2>📜 Nhật ký thay đổi nhạy cảm & Duyệt hồ sơ</h2>
+          </div>
+          <div id="auditLogsList"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- SHOP DETAIL MODAL -->
+  <div id="shopDetailModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 id="detailModalTitle" style="margin:0;">Chi tiết Hồ sơ Đăng ký Shop</h3>
+        <button type="button" class="btn btn-outline btn-xs" id="btnCloseDetailModal">Đóng ×</button>
+      </div>
+      <div id="detailModalBody" class="detail-grid"></div>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN_KEY = 'vinhphu_admin_token';
+    let adminToken = localStorage.getItem(TOKEN_KEY) || '';
+    let currentShops = [];
+
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    const fmtMoney = (n) => new Intl.NumberFormat('vi-VN').format(Number(n) || 0) + 'đ';
+
+    async function adminFetch(url, opts = {}) {
+      const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      if (adminToken) headers.Authorization = 'Bearer ' + adminToken;
+      const res = await fetch(url, { ...opts, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Lỗi máy chủ (' + res.status + ')');
+      return data;
+    }
+
+    function statusBadge(status) {
+      const map = {
+        pending: ['badge-pending', '⏳ Chờ duyệt'],
+        approved: ['badge-approved', '✅ Đã duyệt'],
+        rejected: ['badge-rejected', '❌ Từ chối'],
+        suspended: ['badge-suspended', '⏸️ Tạm khóa']
+      };
+      const [cls, label] = map[status] || ['badge-approved', status];
+      return `<span class="badge ${cls}">${label}</span>`;
+    }
+
+    async function loadAdminData() {
+      const status = document.getElementById('shopStatusFilter').value;
+      const q = document.getElementById('shopSearchInput').value.trim();
+      const params = new URLSearchParams();
+      if (status && status !== 'all') params.set('status', status);
+      if (q) params.set('q', q);
+
+      const [statsRes, shopsRes] = await Promise.all([
+        adminFetch('/api/admin/stats'),
+        adminFetch('/api/admin/shops?' + params.toString())
+      ]);
+
+      currentShops = shopsRes.shops || [];
+      const c = statsRes.counts;
+      document.getElementById('kpiGrid').innerHTML = `
+        <div class="kpi-card"><div class="kpi-label">Tổng Shop đăng ký</div><div class="kpi-value">${c.totalShops}</div></div>
+        <div class="kpi-card"><div class="kpi-label">⏳ Chờ duyệt</div><div class="kpi-value" style="color:var(--warn)">${c.pendingShops}</div></div>
+        <div class="kpi-card"><div class="kpi-label">✅ Đang hiện bản đồ</div><div class="kpi-value" style="color:var(--ok)">${c.approvedShops}</div></div>
+        <div class="kpi-card"><div class="kpi-label">📦 Tổng mặt hàng</div><div class="kpi-value">${c.totalProducts}</div></div>
+        <div class="kpi-card"><div class="kpi-label">🧾 Tổng đơn hàng</div><div class="kpi-value">${c.totalOrders}</div></div>
+        <div class="kpi-card"><div class="kpi-label">📋 Mẫu chuẩn CSV</div><div class="kpi-value" style="color:var(--info)">${c.catalogTemplatesCount}</div></div>
+      `;
+
+      const tbody = document.getElementById('adminShopsTbody');
+      if (!currentShops.length) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px;">Không có hồ sơ shop nào khớp bộ lọc.</td></tr>';
+      } else {
+        tbody.innerHTML = currentShops.map((s) => `
+          <tr>
+            <td>
+              <strong>${esc(s.shopName)}</strong>
+              <div class="sub-line">${esc(s.categoryIcon)} ${esc(s.categoryName)} · Mã hộ KD: <strong>${esc(s.businessCode || 'Chưa khai')}</strong></div>
+              <div class="sub-line">Giờ mở: ${esc(s.openHours || '—')}</div>
+            </td>
+            <td>
+              <strong>${esc(s.ownerName)}</strong>
+              <div class="sub-line">📞 ${esc(s.phone)}</div>
+              <div class="sub-line">✉️ ${esc(s.email || '—')}</div>
+            </td>
+            <td>
+              <div>${esc(s.address)}</div>
+              <div class="sub-line">📍 Mốc: ${esc(s.landmark || '—')}</div>
+              <div class="sub-line">Cách tâm Vinh Phú: <strong>${s.distanceFromCenterKm} km</strong> · <a href="${esc(s.googleMapsUrl)}" target="_blank">Xem bản đồ ↗</a></div>
+            </td>
+            <td>
+              <strong>${esc(s.bankShortName || '—')}</strong>
+              <div class="sub-line">STK: ${esc(s.bankAccountNo || 'Chưa cài')}</div>
+              <div class="sub-line">${esc(s.bankAccountName || '')}</div>
+            </td>
+            <td>
+              <strong>${s.productCount}</strong> SP<br/>
+              <span class="sub-line">${s.orderCount} đơn</span>
+            </td>
+            <td>
+              ${statusBadge(s.verificationStatus)}
+              ${s.verificationNote ? `<div class="sub-line">${esc(s.verificationNote)}</div>` : ''}
+            </td>
+            <td>
+              <div class="actions-col">
+                <button type="button" class="btn btn-outline btn-xs" onclick="openShopDetail('${esc(s.id)}')">Chi tiết</button>
+                ${s.verificationStatus !== 'approved' ? `<button type="button" class="btn btn-ok btn-xs" onclick="setShopStatus('${esc(s.id)}','approved')">Duyệt</button>` : ''}
+                ${s.verificationStatus !== 'suspended' ? `<button type="button" class="btn btn-warn btn-xs" onclick="setShopStatus('${esc(s.id)}','suspended')">Tạm khóa</button>` : ''}
+                ${s.verificationStatus !== 'rejected' ? `<button type="button" class="btn btn-danger btn-xs" onclick="setShopStatus('${esc(s.id)}','rejected')">Từ chối</button>` : ''}
+              </div>
+            </td>
+          </tr>
+        `).join('');
+      }
+
+      const misses = statsRes.searchMisses || [];
+      document.getElementById('searchMissesList').innerHTML = misses.length
+        ? misses.map((m) => `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px;"><span>"${esc(m.query)}"</span><strong>${m.count} lượt</strong></div>`).join('')
+        : '<p style="color:var(--muted);font-size:13px;">Chưa có từ khóa nào bị hụt kết quả.</p>';
+
+      const logs = statsRes.auditLogs || [];
+      document.getElementById('auditLogsList').innerHTML = logs.length
+        ? logs.slice(0, 15).map((l) => `<div style="padding:7px 0;border-bottom:1px solid var(--border);font-size:12px;"><strong>${esc(l.action)}</strong> · ${esc(l.shopName)}<div class="sub-line">${esc(l.detail)} (${new Date(l.at).toLocaleString('vi-VN')})</div></div>`).join('')
+        : '<p style="color:var(--muted);font-size:13px;">Chưa có nhật ký thay đổi.</p>';
+    }
+
+    window.setShopStatus = async function(shopId, status) {
+      const reason = status === 'rejected' || status === 'suspended'
+        ? (prompt('Nhập lý do (có thể để trống):') || '')
+        : 'Admin xác nhận hợp lệ';
+      try {
+        await adminFetch('/api/admin/shops/' + encodeURIComponent(shopId) + '/verification', {
+          method: 'PATCH',
+          body: JSON.stringify({ verificationStatus: status, reason })
+        });
+        await loadAdminData();
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+
+    window.openShopDetail = function(shopId) {
+      const s = currentShops.find((x) => x.id === shopId);
+      if (!s) return;
+      document.getElementById('detailModalTitle').textContent = 'Hồ sơ: ' + s.shopName;
+      document.getElementById('detailModalBody').innerHTML = `
+        <div class="detail-item"><strong>Tên cửa hàng</strong>${esc(s.shopName)}</div>
+        <div class="detail-item"><strong>Chủ sở hữu</strong>${esc(s.ownerName)}</div>
+        <div class="detail-item"><strong>Số điện thoại</strong>${esc(s.phone)}</div>
+        <div class="detail-item"><strong>Email</strong>${esc(s.email || '—')}</div>
+        <div class="detail-item"><strong>Mã hộ kinh doanh / GPKD</strong>${esc(s.businessCode || 'Chưa cung cấp')}</div>
+        <div class="detail-item"><strong>Ngành hàng chuẩn</strong>${esc(s.categoryIcon)} ${esc(s.categoryName)}</div>
+        <div class="detail-item"><strong>Địa chỉ chi tiết</strong>${esc(s.address)}</div>
+        <div class="detail-item"><strong>Mốc chỉ đường (Landmark)</strong>${esc(s.landmark || '—')}</div>
+        <div class="detail-item"><strong>Tọa độ GPS</strong>${s.lat}, ${s.lng} (${s.distanceFromCenterKm} km từ tâm)</div>
+        <div class="detail-item"><strong>Giao hàng</strong>Bán kính ${s.deliveryRadiusKm} km · Mở cửa ${fmtMoney(s.baseShipFee)} + ${fmtMoney(s.shipFeePerKm)}/km</div>
+        <div class="detail-item"><strong>Ngân hàng VietQR</strong>${esc(s.bankShortName)} (${esc(s.bankBin)}) · STK ${esc(s.bankAccountNo)}</div>
+        <div class="detail-item"><strong>Chủ tài khoản</strong>${esc(s.bankAccountName)}</div>
+      `;
+      document.getElementById('shopDetailModal').classList.remove('hidden');
+    };
+
+    function showDashboard() {
+      document.getElementById('adminLoginView').classList.add('hidden');
+      document.getElementById('adminDashboardView').classList.remove('hidden');
+      document.getElementById('btnAdminLogout').classList.remove('hidden');
+      loadAdminData().catch((err) => {
+        adminToken = '';
+        localStorage.removeItem(TOKEN_KEY);
+        showLogin(err.message);
+      });
+    }
+
+    function showLogin(msg = '') {
+      document.getElementById('adminDashboardView').classList.add('hidden');
+      document.getElementById('btnAdminLogout').classList.add('hidden');
+      document.getElementById('adminLoginView').classList.remove('hidden');
+      const box = document.getElementById('loginError');
+      if (msg) { box.textContent = msg; box.classList.remove('hidden'); }
+      else { box.classList.add('hidden'); }
+    }
+
+    document.getElementById('adminLoginForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try {
+        const res = await adminFetch('/api/admin/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: document.getElementById('adminUser').value.trim(),
+            password: document.getElementById('adminPass').value
+          })
+        });
+        adminToken = res.token;
+        localStorage.setItem(TOKEN_KEY, adminToken);
+        showDashboard();
+      } catch (err) {
+        showLogin(err.message);
+      }
+    });
+
+    document.getElementById('btnAdminLogout').addEventListener('click', () => {
+      adminToken = '';
+      localStorage.removeItem(TOKEN_KEY);
+      showLogin();
+    });
+    document.getElementById('btnRefreshAdmin').addEventListener('click', loadAdminData);
+    document.getElementById('shopStatusFilter').addEventListener('change', loadAdminData);
+    document.getElementById('shopSearchInput').addEventListener('input', () => {
+      clearTimeout(window.__admTimer);
+      window.__admTimer = setTimeout(loadAdminData, 250);
+    });
+    document.getElementById('btnCloseDetailModal').addEventListener('click', () => {
+      document.getElementById('shopDetailModal').classList.add('hidden');
+    });
+
+    if (adminToken) showDashboard();
+  </script>
+</body>
+</html>
