@@ -70,8 +70,61 @@ function totals(errand) {
   };
 }
 
+// Structural check of the whole file (not just magic bytes): PNG chunk walk to IEND with CRC,
+// JPEG SOI..EOI with valid segments up to SOS, WebP RIFF size matching the payload
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function validImage(buf) {
+  if (!buf || buf.length < 24) return false;
+  if (buf.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    let off = 8;
+    let first = true;
+    let hasData = false;
+    while (off + 12 <= buf.length) {
+      const len = buf.readUInt32BE(off);
+      const type = buf.slice(off + 4, off + 8).toString('latin1');
+      if (off + 12 + len > buf.length) return false;
+      if (first && (type !== 'IHDR' || len !== 13)) return false;
+      if (first && (buf.readUInt32BE(off + 8) === 0 || buf.readUInt32BE(off + 12) === 0)) return false;
+      if (crc32(buf.slice(off + 4, off + 8 + len)) !== buf.readUInt32BE(off + 8 + len)) return false;
+      if (type === 'IDAT') hasData = true;
+      if (type === 'IEND') return hasData;
+      first = false;
+      off += 12 + len;
+    }
+    return false;
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    if (buf[buf.length - 2] !== 0xff || buf[buf.length - 1] !== 0xd9) return false;
+    let off = 2;
+    let hasFrame = false;
+    while (off + 4 <= buf.length) {
+      if (buf[off] !== 0xff) return false;
+      const marker = buf[off + 1];
+      if (marker === 0xda) return hasFrame;
+      const len = buf.readUInt16BE(off + 2);
+      if (len < 2 || off + 2 + len > buf.length) return false;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) hasFrame = true;
+      off += 2 + len;
+    }
+    return false;
+  }
+  if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') {
+    return buf.readUInt32LE(4) + 8 === buf.length + (buf.length % 2) && /^VP8[ LX]$/.test(buf.slice(12, 16).toString('latin1'));
+  }
+  return false;
+}
+
 function publicErrand(e, { forShop = false } = {}) {
-  const { trackingToken, receiptImage, ...rest } = e;
+  const { trackingToken, receiptImage, idempotencyKey, idempotencyKeyHash, ...rest } = e;
   const out = { ...rest, ...totals(e), hasReceiptImage: Boolean(receiptImage) };
   if (!forShop) {
     delete out.customerPhone;
@@ -349,10 +402,21 @@ module.exports = function registerV45Routes(app, deps) {
     const st = errandSettings(shop);
     const customerName = clean(b.customerName, 80);
     const customerPhone = normalizePhone(b.customerPhone);
+    // The key is a client-generated secret that is never returned by any API; replay only works shortly after creation
     const idempotencyKey = clean(b.idempotencyKey, 80);
+    if (idempotencyKey && idempotencyKey.length < 16) {
+      return res.status(400).json({ error: 'Mã chống gửi trùng không hợp lệ.', code: 'ERRAND_IDEMPOTENCY_INVALID' });
+    }
     if (idempotencyKey) {
-      const dup = (db.errands || []).find((e) => e.idempotencyKey === idempotencyKey && e.customerPhone === customerPhone);
-      if (dup) return res.status(200).json({ errand: publicErrand(dup), trackingToken: dup.trackingToken, duplicate: true });
+      const keyHash = crypto.createHash('sha256').update(idempotencyKey).digest('hex');
+      const dup = (db.errands || []).find((e) => e.idempotencyKeyHash === keyHash);
+      if (dup) {
+        const fresh = Date.now() - new Date(dup.createdAt).getTime() < 10 * 60 * 1000;
+        if (!fresh || dup.customerPhone !== customerPhone) {
+          return res.status(409).json({ error: 'Yêu cầu này đã được gửi trước đó.', code: 'ERRAND_DUPLICATE' });
+        }
+        return res.status(200).json({ errand: publicErrand(dup), trackingToken: dup.trackingToken, duplicate: true });
+      }
     }
     const address = clean(b.address, 250);
     if (!customerName || !PHONE_RE.test(customerPhone) || !address) {
@@ -431,7 +495,7 @@ module.exports = function registerV45Routes(app, deps) {
       deliverAt,
       budget,
       goodsCap: cap,
-      idempotencyKey: idempotencyKey || null,
+      idempotencyKeyHash: idempotencyKey ? crypto.createHash('sha256').update(idempotencyKey).digest('hex') : null,
       items,
       paymentMethod,
       paymentStatus: 'UNPAID',
@@ -464,8 +528,8 @@ module.exports = function registerV45Routes(app, deps) {
     if (Number(req.body && req.body.quoteVersion) !== Number(e.quoteVersion)) {
       return res.status(409).json({ error: 'Báo giá vừa được shop cập nhật, vui lòng xem lại.', code: 'ERRAND_QUOTE_CHANGED' });
     }
-    const capNow = Number(e.goodsCap) || 0;
-    if (capNow && totals(e).quotedGoods > capNow) {
+    const capNow = Number(e.goodsCap);
+    if (e.goodsCap != null && totals(e).quotedGoods > capNow) {
       return res.status(400).json({ error: `Báo giá vượt hạn mức tiền hàng ${capNow.toLocaleString('vi-VN')}đ của dịch vụ.`, code: 'ERRAND_QUOTE_OVER_LIMIT' });
     }
     e.acceptedQuote = {
@@ -536,8 +600,8 @@ module.exports = function registerV45Routes(app, deps) {
     const badSub = nextItems.find((it) => it.substitute && RESTRICTED_RE.test(fold(it.substitute)));
     if (badSub) return res.status(400).json({ error: `Món thay thế "${badSub.substitute}" thuộc nhóm không nhận mua hộ.`, code: 'ERRAND_RESTRICTED_ITEM' });
     const quotedGoods = nextItems.reduce((sum, it) => sum + (it.available ? it.quotedUnitPrice * it.quantity : 0), 0);
-    const cap = Number(e.goodsCap) || 0;
-    if (cap && quotedGoods > cap) {
+    const cap = Number(e.goodsCap);
+    if (e.goodsCap != null && quotedGoods > cap) {
       return res.status(400).json({ error: `Tiền hàng báo giá ${Math.round(quotedGoods).toLocaleString('vi-VN')}đ vượt hạn mức ${cap.toLocaleString('vi-VN')}đ cho đơn này.`, code: 'ERRAND_QUOTE_OVER_LIMIT' });
     }
     const serviceFee = b.serviceFee !== undefined ? money(b.serviceFee, 500000) : e.serviceFee;
@@ -607,11 +671,7 @@ module.exports = function registerV45Routes(app, deps) {
       if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(img) || img.length > 900000) {
         return res.status(400).json({ error: 'Ảnh hóa đơn phải là JPG/PNG/WebP, tối đa ~650KB.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
       }
-      const head = Buffer.from(img.slice(img.indexOf(',') + 1, img.indexOf(',') + 25), 'base64');
-      const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
-      const isPng = head.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-      const isWebp = head.slice(0, 4).toString('latin1') === 'RIFF' && head.slice(8, 12).toString('latin1') === 'WEBP';
-      if (!isJpeg && !isPng && !isWebp) {
+      if (!validImage(Buffer.from(img.slice(img.indexOf(',') + 1), 'base64'))) {
         return res.status(400).json({ error: 'Ảnh hóa đơn không đúng định dạng JPG/PNG/WebP.', code: 'ERRAND_RECEIPT_IMAGE_INVALID' });
       }
       receiptImage = img;
@@ -667,6 +727,7 @@ module.exports = function registerV45Routes(app, deps) {
   app.get('/api/shops/me/errands/:id/receipt-image', requireMemberShop, (req, res) => {
     const e = shopErrand(req, res);
     if (!e) return;
+    res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
     res.json({ receiptImage: e.receiptImage || null });
   });
 
@@ -685,6 +746,7 @@ module.exports = function registerV45Routes(app, deps) {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
     if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
     res.json({ receiptImage: e.receiptImage || null });
   });
 };

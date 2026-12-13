@@ -210,6 +210,7 @@
   let errandIdem = null;
   let currentErrand = null;
   const lastErrandStatus = {};
+  const lastErrandSeq = {};
   let errandShops = [];
   let selectedErrandShop = null;
   function itemRow(it = {}) {
@@ -272,7 +273,7 @@
       .filter((x) => x.name);
     const shopEl = document.querySelector('input[name="errShop"]:checked');
     const l = loc() || {};
-    if (!errandIdem) errandIdem = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    if (!errandIdem) errandIdem = window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
     const body = {
       idempotencyKey: errandIdem,
       shopId: shopEl ? shopEl.value : '',
@@ -647,14 +648,18 @@
 
   // Customer-side notifications for personal-shopping requests (polling every 20s)
   async function pollErrands() {
-    const list = loadLs(ERR_KEY, []).slice(0, 5);
+    const list = loadLs(ERR_KEY, []).slice(0, 15);
     for (const entry of list) {
       const prev = lastErrandStatus[entry.code];
       if (prev === 'COMPLETED' || prev === 'CANCELLED' || prev === 'REJECTED') continue;
+      const prevSeq = lastErrandSeq[entry.code];
       try {
         const d = await api(`/api/errands/${encodeURIComponent(entry.code)}/notifications`, { headers: { 'x-tracking-token': entry.token } });
-        if (prev && d.status !== prev && d.notifications[0]) A().showToast(`🛒 ${d.notifications[0].title}`, 'success');
-        const changed = prev && d.status !== prev;
+        const top = d.notifications[0];
+        const topSeq = top ? Number(top.seq) || 0 : 0;
+        const changed = prevSeq !== undefined && topSeq > prevSeq;
+        if (changed) A().showToast(`🛒 ${top.title}`, 'success');
+        lastErrandSeq[entry.code] = topSeq;
         lastErrandStatus[entry.code] = d.status;
         if (changed && currentErrand === entry.code && !$('errandModalBackdrop').classList.contains('hidden')) showMyErrand(entry.code);
       } catch (_) {
