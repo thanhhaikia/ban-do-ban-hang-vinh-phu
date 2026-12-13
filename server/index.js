@@ -250,6 +250,140 @@ function createRateLimiter(maxRequests, windowMs) {
 const adminLoginLimiter = createRateLimiter(30, 15 * 60 * 1000);
 const orderLookupLimiter = createRateLimiter(120, 15 * 60 * 1000);
 
+// ----------------------------------------------------------------------------
+// Shopee-style Real-time Notification Hub (SSE + Atomic db.json persistence)
+// ----------------------------------------------------------------------------
+const sseClients = new Map(); // channelKey ('SHOP:<id>' | 'CUSTOMER:<orderCode>') -> Set<res>
+
+function registerSseClient(channelKey, res) {
+  if (!sseClients.has(channelKey)) sseClients.set(channelKey, new Set());
+  sseClients.get(channelKey).add(res);
+}
+
+function unregisterSseClient(channelKey, res) {
+  const set = sseClients.get(channelKey);
+  if (!set) return;
+  set.delete(res);
+  if (set.size === 0) sseClients.delete(channelKey);
+}
+
+function broadcastNotification(channelKey, notif) {
+  const set = sseClients.get(channelKey);
+  if (!set || set.size === 0) return;
+  const payload = `id: ${notif.id}\nevent: notification\ndata: ${JSON.stringify(notif)}\n\n`;
+  for (const res of set) {
+    try {
+      res.write(payload);
+    } catch (_) {
+      unregisterSseClient(channelKey, res);
+    }
+  }
+}
+
+function createNotification(db, { recipientType, recipientId, orderId, orderCode, type, title, message, eventKey }) {
+  db.notifications = Array.isArray(db.notifications) ? db.notifications : [];
+  if (eventKey) {
+    const dup = db.notifications.find((n) => n.eventKey === eventKey);
+    if (dup) return dup;
+  }
+  const now = new Date().toISOString();
+  const notif = {
+    id: generateId('ntf'),
+    seq: db.notifications.length + 1,
+    recipientType,
+    recipientId,
+    orderId: orderId || '',
+    orderCode: orderCode || '',
+    type,
+    title: String(title || '').trim(),
+    message: String(message || '').trim(),
+    isRead: false,
+    readAt: null,
+    eventKey: eventKey || null,
+    createdAt: now
+  };
+  db.notifications.unshift(notif);
+  if (db.notifications.length > 500) {
+    db.notifications = db.notifications.slice(0, 500);
+  }
+  return notif;
+}
+
+function normalizeZaloPhone(rawZalo, fallbackPhone = '') {
+  const src = String(rawZalo !== undefined && rawZalo !== null && String(rawZalo).trim() !== '' ? rawZalo : fallbackPhone).trim();
+  if (!src) return { ok: true, value: '' };
+  const cleaned = normalizePhone(src);
+  if (!/^\d{9,11}$/.test(cleaned)) {
+    return { ok: false, error: 'Số Zalo không hợp lệ (cần 9–11 chữ số, ví dụ 0905111222).' };
+  }
+  return { ok: true, value: cleaned };
+}
+
+function parseShippingPolicyInput(body, existing = null) {
+  const rawMode =
+    body.shippingMode !== undefined && String(body.shippingMode).trim() !== ''
+      ? String(body.shippingMode).trim().toUpperCase()
+      : existing && existing.shippingMode
+        ? String(existing.shippingMode).toUpperCase()
+        : 'PAID';
+  if (rawMode !== 'FREE' && rawMode !== 'PAID') {
+    return { ok: false, error: 'Chế độ phí ship không hợp lệ (chỉ chấp nhận FREE hoặc PAID).' };
+  }
+  const freeShipMinOrder =
+    body.freeShipMinOrder !== undefined && body.freeShipMinOrder !== ''
+      ? Math.max(0, Math.round(Number(body.freeShipMinOrder) || 0))
+      : existing && Number.isFinite(Number(existing.freeShipMinOrder))
+        ? Number(existing.freeShipMinOrder)
+        : 300000;
+
+  if (rawMode === 'FREE') {
+    return {
+      ok: true,
+      shippingMode: 'FREE',
+      shippingFee: 0,
+      baseShipFee: 0,
+      shipFeePerKm: 0,
+      freeShipMinOrder: 0
+    };
+  }
+
+  const hasExplicitShippingFee = body.shippingFee !== undefined && body.shippingFee !== '';
+  const explicitFee = hasExplicitShippingFee
+    ? Math.round(Number(body.shippingFee))
+    : existing && Number.isFinite(Number(existing.shippingFee))
+      ? Number(existing.shippingFee)
+      : 0;
+  if (hasExplicitShippingFee && (!Number.isFinite(explicitFee) || explicitFee <= 0)) {
+    return { ok: false, error: 'Khi chọn "Có phí ship", vui lòng nhập số tiền phí ship lớn hơn 0đ.' };
+  }
+
+  const baseShipFee =
+    body.baseShipFee !== undefined && body.baseShipFee !== ''
+      ? Math.max(0, Math.round(Number(body.baseShipFee) || 0))
+      : explicitFee > 0
+        ? explicitFee
+        : existing && Number.isFinite(Number(existing.baseShipFee))
+          ? Number(existing.baseShipFee)
+          : 10000;
+  const shipFeePerKm =
+    body.shipFeePerKm !== undefined && body.shipFeePerKm !== ''
+      ? Math.max(0, Math.round(Number(body.shipFeePerKm) || 0))
+      : explicitFee > 0
+        ? 0
+        : existing && Number.isFinite(Number(existing.shipFeePerKm))
+          ? Number(existing.shipFeePerKm)
+          : 3000;
+
+  return {
+    ok: true,
+    shippingMode: 'PAID',
+    shippingFee: explicitFee > 0 ? explicitFee : baseShipFee,
+    baseShipFee,
+    shipFeePerKm,
+    freeShipMinOrder
+  };
+}
+
 function computeOrderFingerprint({
   customerPhone,
   customerName,
@@ -416,6 +550,15 @@ app.post('/api/auth/register', (req, res) => {
     }
   }
 
+  const zaloCheck = normalizeZaloPhone(body.zaloPhone, phone);
+  if (!zaloCheck.ok) {
+    return res.status(400).json({ error: zaloCheck.error });
+  }
+  const shipPolicy = parseShippingPolicyInput(body, null);
+  if (!shipPolicy.ok) {
+    return res.status(400).json({ error: shipPolicy.error });
+  }
+
   const validCat = findCategory(body.category);
   const category = validCat ? validCat.id : String(body.category || 'tap_hoa').trim() || 'tap_hoa';
   const ownerName = String(body.ownerName || `Chủ shop ${shopName}`).trim();
@@ -426,15 +569,18 @@ app.post('/api/auth/register', (req, res) => {
     id: generateId('shop'),
     ownerName,
     phone,
+    zaloPhone: zaloCheck.value,
+    showPhone: body.showPhone !== false,
+    showZalo: body.showZalo !== false,
     email,
     passwordHash: hashPassword(password),
     shopName,
     businessCode: String(body.businessCode || '').trim(),
     category,
     description: String(body.description || '').trim(),
-    address: String(body.address || `${body.commune || 'Thăng Bình'}, Quảng Nam`).trim(),
+    address: String(body.address || `${body.commune || 'Xã Thăng Điền'}, TP. Đà Nẵng`).trim(),
     landmark: String(body.landmark || '').trim(),
-    commune: String(body.commune || 'Xã Bình Trung').trim(),
+    commune: String(body.commune || 'Xã Thăng Điền').trim(),
     lat: geoCheck.lat,
     lng: geoCheck.lng,
     openHours: String(body.openHours || '06:30 - 21:00').trim(),
@@ -442,18 +588,11 @@ app.post('/api/auth/register', (req, res) => {
       body.deliveryRadiusKm !== undefined && body.deliveryRadiusKm !== ''
         ? Math.min(MAX_RADIUS_KM, Math.max(1, Number(body.deliveryRadiusKm) || 15))
         : 15,
-    baseShipFee:
-      body.baseShipFee !== undefined && body.baseShipFee !== ''
-        ? Math.max(0, Math.round(Number(body.baseShipFee) || 0))
-        : 10000,
-    shipFeePerKm:
-      body.shipFeePerKm !== undefined && body.shipFeePerKm !== ''
-        ? Math.max(0, Math.round(Number(body.shipFeePerKm) || 0))
-        : 3000,
-    freeShipMinOrder:
-      body.freeShipMinOrder !== undefined && body.freeShipMinOrder !== ''
-        ? Math.max(0, Math.round(Number(body.freeShipMinOrder) || 0))
-        : 300000,
+    shippingMode: shipPolicy.shippingMode,
+    shippingFee: shipPolicy.shippingFee,
+    baseShipFee: shipPolicy.baseShipFee,
+    shipFeePerKm: shipPolicy.shipFeePerKm,
+    freeShipMinOrder: shipPolicy.freeShipMinOrder,
     ...bankFields,
     customCategories: [],
     isMember: true,
@@ -545,7 +684,7 @@ app.get('/api/shops/me', requireMemberShop, (req, res) => {
   res.json({ shop: formattedShop });
 });
 
-app.put('/api/shops/me', requireMemberShop, (req, res) => {
+function handleUpdateMyShop(req, res) {
   const db = req.db;
   const shop = req.shop;
   const body = req.body || {};
@@ -631,17 +770,39 @@ app.put('/api/shops/me', requireMemberShop, (req, res) => {
     shop.category = validCat ? validCat.id : String(body.category).trim();
   }
 
+  if (body.zaloPhone !== undefined) {
+    const zaloCheck = normalizeZaloPhone(body.zaloPhone, shop.phone);
+    if (!zaloCheck.ok) {
+      return res.status(400).json({ error: zaloCheck.error });
+    }
+    shop.zaloPhone = zaloCheck.value;
+  }
+  if (body.showPhone !== undefined) {
+    shop.showPhone = Boolean(body.showPhone);
+  }
+  if (body.showZalo !== undefined) {
+    shop.showZalo = Boolean(body.showZalo);
+  }
+
   if (body.deliveryRadiusKm !== undefined && body.deliveryRadiusKm !== '') {
     shop.deliveryRadiusKm = Math.min(MAX_RADIUS_KM, Math.max(1, Number(body.deliveryRadiusKm) || 15));
   }
-  if (body.baseShipFee !== undefined && body.baseShipFee !== '') {
-    shop.baseShipFee = Math.max(0, Math.round(Number(body.baseShipFee) || 0));
-  }
-  if (body.shipFeePerKm !== undefined && body.shipFeePerKm !== '') {
-    shop.shipFeePerKm = Math.max(0, Math.round(Number(body.shipFeePerKm) || 0));
-  }
-  if (body.freeShipMinOrder !== undefined && body.freeShipMinOrder !== '') {
-    shop.freeShipMinOrder = Math.max(0, Math.round(Number(body.freeShipMinOrder) || 0));
+  if (
+    body.shippingMode !== undefined ||
+    body.shippingFee !== undefined ||
+    body.baseShipFee !== undefined ||
+    body.shipFeePerKm !== undefined ||
+    body.freeShipMinOrder !== undefined
+  ) {
+    const shipPolicy = parseShippingPolicyInput(body, shop);
+    if (!shipPolicy.ok) {
+      return res.status(400).json({ error: shipPolicy.error });
+    }
+    shop.shippingMode = shipPolicy.shippingMode;
+    shop.shippingFee = shipPolicy.shippingFee;
+    shop.baseShipFee = shipPolicy.baseShipFee;
+    shop.shipFeePerKm = shipPolicy.shipFeePerKm;
+    shop.freeShipMinOrder = shipPolicy.freeShipMinOrder;
   }
 
   if (body.password && String(body.password).length >= 4) {
@@ -660,7 +821,8 @@ app.put('/api/shops/me', requireMemberShop, (req, res) => {
       nextBank.bankBin !== (shop.bankBin || '') ||
       nextBank.bankShortName !== (shop.bankShortName || '') ||
       nextBank.bankAccountName !== (shop.bankAccountName || '');
-    if (bankChanged && shop.verificationStatus === 'approved') {
+    // Every bank change after registration requires explicit Admin approval regardless of shop status
+    if (bankChanged) {
       shop.pendingBankChange = {
         ...nextBank,
         requestedAt: new Date().toISOString()
@@ -668,13 +830,6 @@ app.put('/api/shops/me', requireMemberShop, (req, res) => {
       sensitiveChanges.push(
         `Yêu cầu đổi STK VietQR (chờ Admin duyệt): ${maskBankAccount(prevBankNo)} → ${maskBankAccount(nextBank.bankAccountNo)}`
       );
-    } else {
-      Object.assign(shop, nextBank);
-      if (bankChanged) {
-        sensitiveChanges.push(
-          `STK VietQR: ${maskBankAccount(prevBankNo)} → ${maskBankAccount(shop.bankAccountNo)}`
-        );
-      }
     }
   }
   if (shop.phone !== prevPhone) {
@@ -698,7 +853,10 @@ app.put('/api/shops/me', requireMemberShop, (req, res) => {
     includeInactiveProducts: true
   });
   return res.json({ shop: formattedShop });
-});
+}
+
+app.put('/api/shops/me', requireMemberShop, handleUpdateMyShop);
+app.patch('/api/shops/me', requireMemberShop, handleUpdateMyShop);
 
 // Explicit guard if someone attempts direct unauthenticated POST /api/shops
 app.post('/api/shops', (req, res) => {
@@ -1455,7 +1613,12 @@ app.post('/api/orders', (req, res) => {
       unitPrice,
       price: unitPrice,
       appliedWholesale,
-      lineTotal
+      lineTotal,
+      warrantyMonths: Number(product.warrantyMonths) || 0,
+      warrantyTerms: String(product.warrantyTerms || ''),
+      returnPolicyType: String(product.returnPolicyType || 'NONE'),
+      returnDays: Number(product.returnDays) || 0,
+      returnPolicyText: String(product.returnPolicyText || '')
     });
   }
 
@@ -1469,14 +1632,18 @@ app.post('/api/orders', (req, res) => {
   const paymentMeta = PAYMENT_METHODS.find((m) => m.id === paymentMethod);
   const vietqr = buildVietQr(shop, totalAmount, orderCode);
 
+  const shopZalo = String(shop.zaloPhone || shop.phone || '').replace(/[^\d]/g, '');
   const shopSummary = {
     id: shop.id,
     shopName: shop.shopName,
     ownerName: shop.ownerName,
     phone: shop.phone,
+    zaloPhone: shopZalo,
+    zaloUrl: shopZalo ? `https://zalo.me/${shopZalo}` : '',
     email: shop.email,
     address: shop.address,
     commune: shop.commune,
+    shippingMode: shipping.shippingMode,
     lat: shop.lat,
     lng: shop.lng,
     bankBin: shop.bankBin,
@@ -1517,6 +1684,7 @@ app.post('/api/orders', (req, res) => {
     distanceKm: shipping.distanceKm,
     canDeliverToCustomer: shipping.canDeliverToCustomer,
     isFreeShip: shipping.isFreeShip,
+    shippingMode: shipping.shippingMode,
     shippingFee,
     totalAmount,
     paymentMethod,
@@ -1553,7 +1721,18 @@ app.post('/api/orders', (req, res) => {
   }
 
   db.orders.push(order);
+  const shopNotif = createNotification(db, {
+    recipientType: 'SHOP',
+    recipientId: shop.id,
+    orderId: order.id,
+    orderCode: order.orderCode,
+    type: 'ORDER_CREATED',
+    title: `Đơn hàng mới #${order.orderCode}`,
+    message: `Khách ${customerName} vừa đặt ${orderItems.length} mặt hàng · Tổng ${totalAmount.toLocaleString('vi-VN')}đ (${shippingFee === 0 ? 'Freeship' : `Ship ${shippingFee.toLocaleString('vi-VN')}đ`}). Bấm để xác nhận tiếp nhận.`,
+    eventKey: `ORDER_CREATED:${order.id}`
+  });
   saveDb(db);
+  broadcastNotification(`SHOP:${shop.id}`, shopNotif);
 
   const safeCreated = sanitizeOrderForTracking(order);
   return res.status(201).json({
@@ -1654,7 +1833,18 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
           : '') || 'Khách hàng xác nhận đã chuyển khoản VietQR',
       at: now
     });
+    const paidClaimNotif = createNotification(db, {
+      recipientType: 'SHOP',
+      recipientId: order.shopId,
+      orderId: order.id,
+      orderCode: order.orderCode,
+      type: 'CUSTOMER_PAID_CLAIM',
+      title: `Khách báo đã chuyển khoản #${order.orderCode}`,
+      message: `Khách ${order.customerName} xác nhận đã chuyển ${order.totalAmount.toLocaleString('vi-VN')}đ qua VietQR. Vui lòng kiểm tra tài khoản và xác nhận.`,
+      eventKey: `CUSTOMER_PAID_CLAIM:${order.id}:${now}`
+    });
     saveDb(db);
+    broadcastNotification(`SHOP:${order.shopId}`, paidClaimNotif);
   }
 
   return res.json({ order: sanitizeOrderForTracking(order) });
@@ -1764,7 +1954,56 @@ function handleUpdateOrderStatus(req, res) {
         : `Chủ shop cập nhật: ${order.status} / ${order.paymentStatus}`,
       at: now
     });
+    const STATUS_NOTIF_META = {
+      CONFIRMED: {
+        type: 'ORDER_CONFIRMED',
+        title: `Shop đã tiếp nhận đơn #${order.orderCode}`,
+        message: `${shop.shopName} đã xác nhận tiếp nhận và đang chuẩn bị hàng cho bạn.`
+      },
+      SHIPPING: {
+        type: 'ORDER_SHIPPING',
+        title: `Đơn #${order.orderCode} đang được giao`,
+        message: `${shop.shopName} đã xuất hàng và đang giao đến địa chỉ của bạn.`
+      },
+      COMPLETED: {
+        type: 'ORDER_COMPLETED',
+        title: `Đơn #${order.orderCode} đã hoàn tất`,
+        message: `Cảm ơn bạn đã mua hàng tại ${shop.shopName}!`
+      },
+      CANCELLED: {
+        type: 'ORDER_CANCELLED',
+        title: `Đơn #${order.orderCode} đã bị hủy`,
+        message: body.note ? String(body.note).trim() : `${shop.shopName} đã hủy đơn hàng.`
+      }
+    };
+    let custNotif = null;
+    if (nextStatusToApply && STATUS_NOTIF_META[nextStatusToApply]) {
+      const meta = STATUS_NOTIF_META[nextStatusToApply];
+      custNotif = createNotification(db, {
+        recipientType: 'CUSTOMER',
+        recipientId: order.orderCode,
+        orderId: order.id,
+        orderCode: order.orderCode,
+        type: meta.type,
+        title: meta.title,
+        message: meta.message,
+        eventKey: `${meta.type}:${order.id}:${order.statusHistory.length}`
+      });
+    } else if (nextPayStatusToApply === 'PAID') {
+      custNotif = createNotification(db, {
+        recipientType: 'CUSTOMER',
+        recipientId: order.orderCode,
+        orderId: order.id,
+        orderCode: order.orderCode,
+        type: 'PAYMENT_CONFIRMED',
+        title: `Đã xác nhận thanh toán đơn #${order.orderCode}`,
+        message: `${shop.shopName} đã xác nhận nhận đủ ${order.totalAmount.toLocaleString('vi-VN')}đ.`
+      });
+    }
     saveDb(db);
+    if (custNotif) {
+      broadcastNotification(`CUSTOMER:${order.orderCode}`, custNotif);
+    }
   }
 
   return res.json({ order: sanitizeOrderForTracking(order) });
@@ -1772,6 +2011,144 @@ function handleUpdateOrderStatus(req, res) {
 
 app.patch('/api/orders/:id/status', requireMemberShop, handleUpdateOrderStatus);
 app.put('/api/orders/:id/status', requireMemberShop, handleUpdateOrderStatus);
+
+// ============================================================================
+// 5B. Shopee-style Order Notifications (Shop & Customer, Polling + SSE)
+// ============================================================================
+function hasStrictTrackingToken(req, order) {
+  const token = String(
+    req.query.token ||
+      req.headers['x-tracking-token'] ||
+      (req.body && req.body.trackingToken) ||
+      ''
+  ).trim();
+  return Boolean(token && order.trackingToken && safeEqualStr(token, order.trackingToken));
+}
+
+app.get('/api/shops/me/notifications', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const list = (db.notifications || []).filter(
+    (n) => n.recipientType === 'SHOP' && n.recipientId === req.shop.id
+  );
+  const unreadCount = list.filter((n) => !n.isRead).length;
+  return res.json({ notifications: list.slice(0, 50), unreadCount });
+});
+
+app.patch('/api/shops/me/notifications/:id/read', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const notif = (db.notifications || []).find(
+    (n) => n.id === req.params.id && n.recipientType === 'SHOP' && n.recipientId === req.shop.id
+  );
+  if (!notif) {
+    return res.status(404).json({ error: 'Không tìm thấy thông báo.' });
+  }
+  notif.isRead = true;
+  notif.readAt = notif.readAt || new Date().toISOString();
+  saveDb(db);
+  return res.json({ notification: notif });
+});
+
+app.patch('/api/shops/me/notifications/read-all', requireMemberShop, (req, res) => {
+  const db = req.db;
+  const now = new Date().toISOString();
+  let updated = 0;
+  for (const n of db.notifications || []) {
+    if (n.recipientType === 'SHOP' && n.recipientId === req.shop.id && !n.isRead) {
+      n.isRead = true;
+      n.readAt = now;
+      updated++;
+    }
+  }
+  if (updated > 0) saveDb(db);
+  return res.json({ ok: true, updated });
+});
+
+app.get('/api/orders/:orderCode/notifications', orderLookupLimiter, (req, res) => {
+  const db = loadDb();
+  const order = findOrderByCodeOrId(db, req.params.orderCode);
+  if (!order) {
+    return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+  }
+  if (!hasStrictTrackingToken(req, order)) {
+    return res.status(403).json({
+      error: 'Cần mã trackingToken hợp lệ của đơn hàng để xem thông báo tiến trình.',
+      code: 'TRACKING_TOKEN_REQUIRED'
+    });
+  }
+  const list = (db.notifications || []).filter(
+    (n) => n.recipientType === 'CUSTOMER' && n.recipientId === order.orderCode
+  );
+  const unreadCount = list.filter((n) => !n.isRead).length;
+  return res.json({
+    orderCode: order.orderCode,
+    status: order.status,
+    paymentStatus: order.paymentStatus,
+    notifications: list.slice(0, 30),
+    unreadCount
+  });
+});
+
+app.patch('/api/orders/:orderCode/notifications/:id/read', orderLookupLimiter, (req, res) => {
+  const db = loadDb();
+  const order = findOrderByCodeOrId(db, req.params.orderCode);
+  if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+  if (!hasStrictTrackingToken(req, order)) {
+    return res.status(403).json({ error: 'Thiếu trackingToken hợp lệ.', code: 'TRACKING_TOKEN_REQUIRED' });
+  }
+  const notif = (db.notifications || []).find(
+    (n) => n.id === req.params.id && n.recipientType === 'CUSTOMER' && n.recipientId === order.orderCode
+  );
+  if (!notif) return res.status(404).json({ error: 'Không tìm thấy thông báo.' });
+  notif.isRead = true;
+  notif.readAt = notif.readAt || new Date().toISOString();
+  saveDb(db);
+  return res.json({ notification: notif });
+});
+
+app.get('/api/notifications/stream', (req, res) => {
+  const db = loadDb();
+  let channelKey = null;
+
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const payload = verifyToken(token, getAuthSecret());
+    if (payload && payload.shopId && payload.shopId !== '__ADMIN__') {
+      const shop = db.shops.find((s) => s.id === payload.shopId && s.active !== false);
+      if (shop) channelKey = `SHOP:${shop.id}`;
+    }
+  } else if (req.query.orderCode) {
+    const order = findOrderByCodeOrId(db, req.query.orderCode);
+    if (order && hasStrictTrackingToken(req, order)) {
+      channelKey = `CUSTOMER:${order.orderCode}`;
+    }
+  }
+
+  if (!channelKey) {
+    return res.status(403).json({ error: 'Chưa xác thực kênh thông báo.', code: 'NOTIFICATION_AUTH_REQUIRED' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, channel: channelKey })}\n\n`);
+
+  registerSseClient(channelKey, res);
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': heartbeat\n\n');
+    } catch (_) {
+      clearInterval(heartbeat);
+      unregisterSseClient(channelKey, res);
+    }
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    unregisterSseClient(channelKey, res);
+  });
+});
 
 // ============================================================================
 // 6. Admin Portal APIs (Shop Registration Verification, Audit Logs, Stats)

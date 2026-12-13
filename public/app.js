@@ -206,20 +206,49 @@
 
   function computeShippingClient(shop, distanceKm, subtotal) {
     if (!shop) {
-      return { distanceKm: 0, shippingFee: 0, estimatedShipFee: 0, isFreeShip: false, canDeliver: true };
+      return {
+        shippingMode: 'PAID',
+        distanceKm: 0,
+        shippingFee: 0,
+        estimatedShipFee: 0,
+        isFreeShip: false,
+        canDeliver: true
+      };
     }
     const dist = Math.max(0, Number(distanceKm) || 0);
     const deliveryRadiusKm = Number(shop.deliveryRadiusKm) > 0 ? Number(shop.deliveryRadiusKm) : 15;
+    const rawMode = String(shop.shippingMode || '').trim().toUpperCase();
+    const explicitFee = Number(shop.shippingFee);
     const baseShipFee = Math.max(0, Number(shop.baseShipFee) || 0);
     const shipFeePerKm = Math.max(0, Number(shop.shipFeePerKm) || 0);
     const freeShipMinOrder = Math.max(0, Number(shop.freeShipMinOrder) || 0);
 
-    const extraKm = Math.max(0, dist - 1.5);
-    const estimatedShipFee = Math.round((baseShipFee + extraKm * shipFeePerKm) / 1000) * 1000;
-    const isFreeShip = freeShipMinOrder > 0 && Number(subtotal) >= freeShipMinOrder;
-    const shippingFee = isFreeShip ? 0 : estimatedShipFee;
+    const shippingMode =
+      rawMode === 'FREE' || rawMode === 'PAID'
+        ? rawMode
+        : Number.isFinite(explicitFee) && explicitFee === 0 && baseShipFee === 0 && shipFeePerKm === 0
+          ? 'FREE'
+          : 'PAID';
+
+    let estimatedShipFee = 0;
+    if (shippingMode === 'FREE') {
+      estimatedShipFee = 0;
+    } else if (Number.isFinite(explicitFee) && explicitFee > 0) {
+      estimatedShipFee = Math.round(explicitFee / 1000) * 1000;
+    } else {
+      const extraKm = dist <= 1.5 ? 0 : Math.ceil(dist - 1.5);
+      estimatedShipFee = Math.round((baseShipFee + extraKm * shipFeePerKm) / 1000) * 1000;
+    }
+
+    let isFreeShip = shippingMode === 'FREE' || estimatedShipFee === 0;
+    let shippingFee = isFreeShip ? 0 : estimatedShipFee;
+    if (freeShipMinOrder > 0 && Number(subtotal) >= freeShipMinOrder) {
+      isFreeShip = true;
+      shippingFee = 0;
+    }
 
     return {
+      shippingMode,
       distanceKm: Math.round(dist * 100) / 100,
       deliveryRadiusKm,
       canDeliver: dist <= deliveryRadiusKm,
@@ -228,6 +257,170 @@
       isFreeShip,
       freeShipMinOrder
     };
+  }
+
+  function renderContactButtonsHtml(shop) {
+    if (!shop) return '';
+    const phone = shop.showPhone !== false ? String(shop.phone || '').trim() : '';
+    const zaloPhone = String(shop.zaloPhone || shop.phone || '').replace(/[^\d]/g, '');
+    const zaloUrl =
+      shop.showZalo !== false && zaloPhone
+        ? shop.zaloUrl || `https://zalo.me/${zaloPhone}`
+        : '';
+    return `
+      <span class="contact-actions">
+        ${phone ? `<a class="btn-call" href="tel:${esc(phone)}" title="Gọi trực tiếp ${esc(phone)}">📞 Gọi ${esc(phone)}</a>` : ''}
+        ${zaloUrl ? `<a class="btn-zalo" href="${esc(zaloUrl)}" target="_blank" rel="noopener" title="Nhắn Zalo shop">💬 Zalo</a>` : ''}
+      </span>
+    `;
+  }
+
+  function renderShippingBadgeHtml(shop, estimatedFee) {
+    const mode = String(shop?.shippingMode || '').toUpperCase();
+    const fee = Number(estimatedFee !== undefined ? estimatedFee : shop?.shippingFee || 0);
+    if (mode === 'FREE' || fee === 0) {
+      return `<span class="ship-badge-free">🚚 Miễn phí ship</span>`;
+    }
+    return `<span class="ship-badge-paid">🚚 Phí ship: ${formatVnd(fee)}${shop?.freeShipMinOrder ? ` (Freeship ≥ ${formatVnd(shop.freeShipMinOrder)})` : ''}</span>`;
+  }
+
+  function renderPolicyBadgesHtml(p) {
+    if (!p) return '';
+    const parts = [];
+    const wMonths = Number(p.warrantyMonths) || 0;
+    if (wMonths > 0) {
+      parts.push(
+        `<span class="policy-pill warranty" title="${esc(p.warrantyTerms || '')}">🛡️ Bảo hành ${wMonths} tháng</span>`
+      );
+    }
+    const rType = String(p.returnPolicyType || 'NONE').toUpperCase();
+    const rDays = Number(p.returnDays) || 0;
+    if (rType !== 'NONE' && rDays > 0) {
+      const label = rType === 'EXCHANGE' ? `Đổi trả ${rDays} ngày` : `Đổi trả ${rDays} ngày nếu lỗi`;
+      parts.push(
+        `<span class="policy-pill returns" title="${esc(p.returnPolicyText || '')}">🔄 ${esc(label)}</span>`
+      );
+    } else if (p.returnPolicyText) {
+      parts.push(`<span class="policy-pill returns">🔄 ${esc(p.returnPolicyText)}</span>`);
+    }
+    return parts.length ? `<div class="policy-badges">${parts.join('')}</div>` : '';
+  }
+
+  let shopNotifTimer = null;
+  let customerTrackTimer = null;
+  let lastShopNotifId = null;
+  let lastCustNotifId = null;
+
+  function playNotifChime() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1175, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.36);
+    } catch (_) {}
+  }
+
+  async function pollShopNotifications(isInitial = false) {
+    if (!state.merchantToken) return;
+    try {
+      const data = await apiRequest('/api/shops/me/notifications', { auth: true });
+      const list = Array.isArray(data.notifications) ? data.notifications : [];
+      const unread = Number(data.unreadCount) || 0;
+      const badge = document.getElementById('shopNotifBadge');
+      if (badge) {
+        badge.textContent = unread > 99 ? '99+' : String(unread);
+        badge.classList.toggle('hidden', unread <= 0);
+      }
+      renderShopNotificationsDropdown(list);
+      const newest = list[0];
+      if (newest && lastShopNotifId && newest.id !== lastShopNotifId && !newest.isRead) {
+        playNotifChime();
+        showToast(`🔔 ${newest.title}`, 'success');
+        loadMerchantOrders();
+      }
+      if (newest) lastShopNotifId = newest.id;
+      else if (isInitial) lastShopNotifId = '__empty__';
+    } catch (_) {}
+  }
+
+  function renderShopNotificationsDropdown(list) {
+    const el = document.getElementById('shopNotifList');
+    if (!el) return;
+    if (!list.length) {
+      el.innerHTML = `<div class="notif-empty">Chưa có thông báo đơn hàng nào.</div>`;
+      return;
+    }
+    el.innerHTML = list
+      .map(
+        (n) => `
+          <div class="notif-item ${n.isRead ? '' : 'unread'}" data-shop-notif-id="${esc(n.id)}" data-order-code="${esc(n.orderCode || '')}">
+            <div class="notif-item-title">${n.isRead ? '' : '🔴 '}${esc(n.title)}</div>
+            <div class="notif-item-msg">${esc(n.message)}</div>
+            <div class="notif-item-time">${esc(formatDateTime(n.createdAt))}</div>
+          </div>
+        `
+      )
+      .join('');
+  }
+
+  function startShopNotifPolling() {
+    stopShopNotifPolling();
+    pollShopNotifications(true);
+    shopNotifTimer = setInterval(() => pollShopNotifications(false), 8000);
+  }
+
+  function stopShopNotifPolling() {
+    if (shopNotifTimer) {
+      clearInterval(shopNotifTimer);
+      shopNotifTimer = null;
+    }
+    lastShopNotifId = null;
+  }
+
+  function stopCustomerOrderPolling() {
+    if (customerTrackTimer) {
+      clearInterval(customerTrackTimer);
+      customerTrackTimer = null;
+    }
+  }
+
+  function startCustomerOrderPolling(orderCode, trackingToken) {
+    stopCustomerOrderPolling();
+    if (!orderCode || !trackingToken) return;
+    lastCustNotifId = null;
+    const poll = async () => {
+      const backdrop = document.getElementById('trackingModalBackdrop');
+      if (!backdrop || backdrop.classList.contains('hidden')) {
+        stopCustomerOrderPolling();
+        return;
+      }
+      try {
+        const res = await apiRequest(
+          `/api/orders/${encodeURIComponent(orderCode)}/notifications?token=${encodeURIComponent(trackingToken)}`
+        );
+        const list = Array.isArray(res.notifications) ? res.notifications : [];
+        const newest = list[0];
+        if (newest && lastCustNotifId && newest.id !== lastCustNotifId) {
+          playNotifChime();
+          showToast(`🔔 ${newest.title}`, 'success');
+          lookupOrderByCode(orderCode, { silent: true });
+        }
+        if (newest) lastCustNotifId = newest.id;
+        else if (!lastCustNotifId) lastCustNotifId = '__empty__';
+      } catch (_) {}
+    };
+    poll();
+    customerTrackTimer = setInterval(poll, 8000);
   }
 
   function getCategoryMeta(catId) {
@@ -1093,9 +1286,9 @@
             : `#${idx + 1}`;
 
         const topProduct = matched[0] || null;
-        const shipBadge = entry.canDeliverToCustomer
-          ? `🚚 Giao tận nơi (~${formatVnd(entry.estimatedShipFee)})`
-          : `🏪 Bán kính giao của shop: ${shop.deliveryRadiusKm || 10}km`;
+        const shipBadgeHtml = entry.canDeliverToCustomer
+          ? renderShippingBadgeHtml(shop, entry.estimatedShipFee)
+          : `<span class="ship-badge-paid">🏪 Bán kính giao: ${shop.deliveryRadiusKm || 15}km</span>`;
 
         // Matched products block
         let productsHtml = '';
@@ -1120,9 +1313,11 @@
                           ${p.spec ? `<span>· ${esc(p.spec)}</span>` : ''}
                           ${wholesaleText}
                         </div>
+                        ${renderPolicyBadgesHtml(p)}
                       </div>
                       <div class="matched-prod-right">
                         <div>
+                          <span class="text-muted" style="font-size:11px;">Đơn giá:</span>
                           <span class="price-highlight">${formatVnd(p.price)}</span>
                           <span class="price-unit">/ ${esc(p.unit || 'ĐV')}</span>
                         </div>
@@ -1192,10 +1387,10 @@
               </div>
               <div class="shop-meta-item">
                 <span>🕒</span>
-                <span>Mở cửa: <strong>${esc(shop.openHours || '06:30 - 21:00')}</strong> · ${esc(shipBadge)}</span>
+                <span>Mở cửa: <strong>${esc(shop.openHours || '06:30 - 21:00')}</strong> · ${shipBadgeHtml}</span>
               </div>
               <div class="shop-contact-bar">
-                ${shop.phone ? `<a class="contact-link" href="tel:${esc(shop.phone)}">📞 ${esc(shop.phone)}</a>` : ''}
+                ${renderContactButtonsHtml(shop)}
                 ${shop.email ? `<a class="contact-link" href="mailto:${esc(shop.email)}">✉️ ${esc(shop.email)}</a>` : ''}
                 <a class="contact-link" href="${buildGoogleMapsPinUrl(shop.lat, shop.lng)}" target="_blank" rel="noopener">🗺️ Google Maps ↗</a>
               </div>
@@ -1467,18 +1662,17 @@
         <div class="shop-detail-grid">
           <div><strong>👤 Chủ cơ sở:</strong> ${esc(shop.ownerName || 'Chủ shop')}</div>
           <div><strong>📍 Khoảng cách tới bạn:</strong> <span style="color:#1d4ed8;font-weight:800;">${formatKm(shop.distanceKm)}</span> (Cách tâm Xã Thăng Điền ${formatKm(shop.distanceFromCenterKm)})</div>
-          <div><strong>📞 Điện thoại:</strong> <a href="tel:${esc(shop.phone)}"><strong>${esc(shop.phone)}</strong></a></div>
+          <div><strong>📞 Liên hệ shop:</strong> ${renderContactButtonsHtml(shop)}</div>
           <div><strong>✉️ Email:</strong> ${shop.email ? `<a href="mailto:${esc(shop.email)}">${esc(shop.email)}</a>` : 'Đang cập nhật'}</div>
           <div><strong>🏠 Địa chỉ:</strong> ${esc(shop.address)}</div>
           <div><strong>🕒 Giờ mở cửa:</strong> ${esc(shop.openHours || '06:30 - 21:00')}</div>
-          <div><strong>🚚 Chính sách giao:</strong> Bán kính ${shop.deliveryRadiusKm || 15}km · Cơ bản ${formatVnd(shop.baseShipFee)} (+${formatVnd(shop.shipFeePerKm)}/km)${shop.freeShipMinOrder ? ` · Freeship từ ${formatVnd(shop.freeShipMinOrder)}` : ''}</div>
+          <div><strong>🚚 Chính sách giao:</strong> Bán kính ${shop.deliveryRadiusKm || 15}km · ${renderShippingBadgeHtml(shop, shop.shippingFee)}</div>
           <div><strong>🏦 Thanh toán VietQR:</strong> ${esc(shop.bankShortName || 'Ngân hàng')} (${esc(shop.bankAccountNo || 'Hỗ trợ COD/CK')})</div>
         </div>
         ${shop.description ? `<p class="text-muted mt-2">${esc(shop.description)}</p>` : ''}
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
           <button type="button" class="btn btn-xs btn-outline" id="btnDrawerShowRoute">🗺️ Xem đường giao trên bản đồ</button>
           <a class="btn btn-xs btn-outline" href="${buildGoogleMapsPinUrl(shop.lat, shop.lng)}" target="_blank" rel="noopener">Mở vị trí Google Maps ↗</a>
-          <a class="btn btn-xs btn-outline" href="tel:${esc(shop.phone)}">📞 Gọi điện trực tiếp</a>
         </div>
       `;
 
@@ -1563,11 +1757,13 @@
                   ${inStock ? `Tồn kho: ${p.stockQty ?? 'Sẵn hàng'}` : 'Hết hàng'}
                 </span>
               </div>
+              ${renderPolicyBadgesHtml(p)}
               ${p.deliveryNote ? `<div class="text-muted" style="margin-top:4px;">🚚 ${esc(p.deliveryNote)}</div>` : ''}
             </div>
 
             <div class="catalog-item-controls">
               <div>
+                <span class="text-muted" style="font-size:11px;">Đơn giá:</span>
                 <span class="price-highlight" id="drawerPrice_${esc(p.id)}">${formatVnd(p.price)}</span>
                 <span class="price-unit" id="drawerUnitLbl_${esc(p.id)}">/ ${esc(p.unit || 'ĐV')}</span>
               </div>
@@ -2239,11 +2435,13 @@
       .join('');
   }
 
-  async function lookupOrderByCode(orderCode) {
+  async function lookupOrderByCode(orderCode, opts = {}) {
     const clean = String(orderCode || '').trim();
     if (!clean) return;
     const box = document.getElementById('trackingResultContainer');
-    box.innerHTML = `<div class="empty-state-compact">Đang tải thông tin đơn hàng <strong>${esc(clean)}</strong>...</div>`;
+    if (!opts.silent) {
+      box.innerHTML = `<div class="empty-state-compact">Đang tải thông tin đơn hàng <strong>${esc(clean)}</strong>...</div>`;
+    }
 
     try {
       const recent = (state.recentOrders || []).find((o) => o.orderCode === clean);
@@ -2258,24 +2456,45 @@
       saveOrderToRecent(order);
       renderRecentOrdersChips();
       renderTrackedOrderDetail(order);
+      if (recent && recent.trackingToken && !opts.silent) {
+        startCustomerOrderPolling(order.orderCode, recent.trackingToken);
+      }
     } catch (err) {
-      box.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+      if (!opts.silent) {
+        box.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+      }
     }
   }
 
   function renderTrackedOrderDetail(order) {
     const box = document.getElementById('trackingResultContainer');
-    const steps = ['PENDING', 'CONFIRMED', 'SHIPPING', 'COMPLETED'];
-    const currentIdx = steps.indexOf(order.status);
+    const stepDefs = [
+      { key: 'PENDING', icon: '1', label: 'Đã đặt hàng' },
+      { key: 'CONFIRMED', icon: '2', label: 'Shop xác nhận' },
+      { key: 'SHIPPING', icon: '3', label: 'Đang giao hàng' },
+      { key: 'COMPLETED', icon: '4', label: 'Hoàn tất' }
+    ];
+    const currentIdx = stepDefs.findIndex((s) => s.key === order.status);
+    const historyMap = {};
+    (order.statusHistory || []).forEach((h) => {
+      if (h.status && !historyMap[h.status]) historyMap[h.status] = h.at;
+    });
 
     const timelineHtml =
       order.status === 'CANCELLED'
-        ? `<div class="alert alert-error">Đơn hàng này đã bị hủy.</div>`
-        : `<div class="status-timeline">
-            ${steps
+        ? `<div class="order-cancelled-banner">❌ Đơn hàng này đã bị hủy.</div>`
+        : `<div class="order-stepper">
+            ${stepDefs
               .map((st, i) => {
-                const cls = i < currentIdx ? 'done' : i === currentIdx ? 'current' : '';
-                return `<div class="timeline-step ${cls}">${i + 1}. ${esc(STATUS_LABELS[st])}</div>`;
+                const cls = i < currentIdx ? 'done' : i === currentIdx ? 'active' : '';
+                const t = historyMap[st.key] ? formatDateTime(historyMap[st.key]) : '';
+                return `
+                  <div class="order-step ${cls}">
+                    <div class="order-step-dot">${i < currentIdx ? '✓' : st.icon}</div>
+                    <div class="order-step-label">${esc(st.label)}</div>
+                    ${t ? `<div class="order-step-time">${esc(t)}</div>` : ''}
+                  </div>
+                `;
               })
               .join('')}
           </div>`;
@@ -2289,7 +2508,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <div>
             <strong style="font-size:16px;">Mã đơn: ${esc(order.orderCode)}</strong>
-            <div class="text-muted">Đặt lúc: ${esc(formatDateTime(order.createdAt))}</div>
+            <div class="text-muted">Đặt lúc: ${esc(formatDateTime(order.createdAt))} · Tự động cập nhật trạng thái kiểu Shopee</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <span class="status-badge status-${esc(order.status)}">${esc(STATUS_LABELS[order.status] || order.status)}</span>
@@ -2302,7 +2521,7 @@
         <div class="bank-details-table">
           <div class="bank-detail-row">
             <span>Cửa hàng:</span>
-            <strong>${esc(order.shop?.shopName || '')} (<a href="tel:${esc(order.shop?.phone || '')}">${esc(order.shop?.phone || '')}</a>)</strong>
+            <span><strong>${esc(order.shop?.shopName || '')}</strong> ${renderContactButtonsHtml(order.shop)}</span>
           </div>
           <div class="bank-detail-row">
             <span>Giao tới:</span>
@@ -2313,7 +2532,11 @@
             <strong>${esc(PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod)}</strong>
           </div>
           <div class="bank-detail-row">
-            <span>Tổng tiền (gồm ship ${formatVnd(order.shippingFee)}):</span>
+            <span>Phí giao hàng:</span>
+            <strong>${order.shippingFee === 0 ? 'Miễn phí (0đ)' : formatVnd(order.shippingFee)}</strong>
+          </div>
+          <div class="bank-detail-row">
+            <span>Tổng thanh toán:</span>
             <strong style="color:#ea580c;font-size:15px;">${formatVnd(order.totalAmount)}</strong>
           </div>
         </div>
@@ -2528,6 +2751,7 @@
       ownerName: document.getElementById('regOwnerName').value.trim(),
       category: document.getElementById('regCategory').value,
       phone: document.getElementById('regPhone').value.trim(),
+      zaloPhone: document.getElementById('regZaloPhone')?.value.trim() || '',
       email: document.getElementById('regEmail').value.trim(),
       password: document.getElementById('regPassword').value,
       businessCode: document.getElementById('regBusinessCode').value.trim(),
@@ -2539,6 +2763,11 @@
       lat: Number(document.getElementById('regLat').value),
       lng: Number(document.getElementById('regLng').value),
       deliveryRadiusKm: Number(document.getElementById('regDeliveryRadius').value) || 15,
+      shippingMode: document.getElementById('regShippingMode')?.value || 'PAID',
+      shippingFee:
+        document.getElementById('regShippingMode')?.value === 'FREE'
+          ? 0
+          : Number(document.getElementById('regShippingFee')?.value) || 0,
       baseShipFee: Number(document.getElementById('regBaseShipFee').value) || 10000,
       shipFeePerKm: Number(document.getElementById('regShipFeePerKm').value) || 3000,
       freeShipMinOrder: Number(document.getElementById('regFreeShipMin').value) || 300000,
@@ -2578,6 +2807,7 @@
   }
 
   function handleMerchantLogout() {
+    stopShopNotifPolling();
     state.merchantToken = '';
     state.merchantShop = null;
     state.merchantOrders = [];
@@ -2592,6 +2822,7 @@
   function renderMerchantDashboard() {
     const shop = state.merchantShop;
     if (!shop) return;
+    startShopNotifPolling();
 
     const cat = getCategoryMeta(shop.category);
     const distCenter = haversineKm(state.config.center.lat, state.config.center.lng, shop.lat, shop.lng);
@@ -2716,6 +2947,13 @@
       document.getElementById('prodKeywords').value = product.keywords || '';
       document.getElementById('prodSpec').value = product.spec || '';
       document.getElementById('prodDeliveryNote').value = product.deliveryNote || '';
+      if (document.getElementById('prodWarrantyMonths')) {
+        document.getElementById('prodWarrantyMonths').value = Number(product.warrantyMonths) || 0;
+        document.getElementById('prodWarrantyTerms').value = product.warrantyTerms || '';
+        document.getElementById('prodReturnPolicyType').value = product.returnPolicyType || 'NONE';
+        document.getElementById('prodReturnDays').value = Number(product.returnDays) || 0;
+        document.getElementById('prodReturnPolicyText').value = product.returnPolicyText || '';
+      }
       document.getElementById('prodInStock').checked = product.inStock !== false;
     } else {
       heading.textContent = 'Thêm mặt hàng mới vào Bảng khai kê';
@@ -2752,6 +2990,11 @@
       keywords: document.getElementById('prodKeywords').value.trim(),
       spec: document.getElementById('prodSpec').value.trim(),
       deliveryNote: document.getElementById('prodDeliveryNote').value.trim(),
+      warrantyMonths: Number(document.getElementById('prodWarrantyMonths')?.value) || 0,
+      warrantyTerms: document.getElementById('prodWarrantyTerms')?.value.trim() || '',
+      returnPolicyType: document.getElementById('prodReturnPolicyType')?.value || 'NONE',
+      returnDays: Number(document.getElementById('prodReturnDays')?.value) || 0,
+      returnPolicyText: document.getElementById('prodReturnPolicyText')?.value.trim() || '',
       inStock: document.getElementById('prodInStock').checked
     };
 
@@ -2933,6 +3176,9 @@
     document.getElementById('profOwnerName').value = shop.ownerName || '';
     document.getElementById('profCategory').value = shop.category || 'tap_hoa';
     document.getElementById('profPhone').value = shop.phone || '';
+    if (document.getElementById('profZaloPhone')) {
+      document.getElementById('profZaloPhone').value = shop.zaloPhone || shop.phone || '';
+    }
     document.getElementById('profEmail').value = shop.email || '';
     document.getElementById('profCommune').value = shop.commune || '';
     document.getElementById('profOpenHours').value = shop.openHours || '';
@@ -2941,6 +3187,14 @@
     document.getElementById('profLat').value = shop.lat ?? '';
     document.getElementById('profLng').value = shop.lng ?? '';
     document.getElementById('profDeliveryRadius').value = shop.deliveryRadiusKm ?? 15;
+    if (document.getElementById('profShippingMode')) {
+      const sMode = String(shop.shippingMode || 'PAID').toUpperCase();
+      document.getElementById('profShippingMode').value = sMode === 'FREE' ? 'FREE' : 'PAID';
+      document.getElementById('profShippingFee').value =
+        sMode === 'FREE' ? 0 : shop.shippingFee ?? shop.baseShipFee ?? 10000;
+      const grp = document.getElementById('profShippingFeeGroup');
+      if (grp) grp.style.opacity = sMode === 'FREE' ? '0.45' : '1';
+    }
     document.getElementById('profBaseShipFee').value = shop.baseShipFee ?? 10000;
     document.getElementById('profShipFeePerKm').value = shop.shipFeePerKm ?? 3000;
     document.getElementById('profFreeShipMin').value = shop.freeShipMinOrder ?? 300000;
@@ -2971,6 +3225,7 @@
       ownerName: document.getElementById('profOwnerName').value.trim(),
       category: document.getElementById('profCategory').value,
       phone: document.getElementById('profPhone').value.trim(),
+      zaloPhone: document.getElementById('profZaloPhone')?.value.trim() || '',
       email: document.getElementById('profEmail').value.trim(),
       commune: document.getElementById('profCommune').value.trim(),
       openHours: document.getElementById('profOpenHours').value.trim(),
@@ -2979,6 +3234,11 @@
       lat: Number(document.getElementById('profLat').value),
       lng: Number(document.getElementById('profLng').value),
       deliveryRadiusKm: Number(document.getElementById('profDeliveryRadius').value) || 15,
+      shippingMode: document.getElementById('profShippingMode')?.value || 'PAID',
+      shippingFee:
+        document.getElementById('profShippingMode')?.value === 'FREE'
+          ? 0
+          : Number(document.getElementById('profShippingFee')?.value) || 0,
       baseShipFee: Number(document.getElementById('profBaseShipFee').value) || 0,
       shipFeePerKm: Number(document.getElementById('profShipFeePerKm').value) || 0,
       freeShipMinOrder: Number(document.getElementById('profFreeShipMin').value) || 0,
@@ -3591,9 +3851,76 @@
       const btn = ev.target.closest('[data-demo-login]');
       if (!btn) return;
       document.getElementById('loginIdentifier').value = btn.getAttribute('data-demo-login');
-      document.getElementById('loginPassword').value = btn.getAttribute('data-demo-pass') || '123456';
-      showToast('Đã điền tài khoản mẫu! Nhấn "Đăng nhập Quản lý Shop" để vào ngay.');
+      const passEl = document.getElementById('loginPassword');
+      passEl.value = btn.getAttribute('data-demo-pass') || '';
+      passEl.focus();
+      showToast('Đã điền SĐT cửa hàng mẫu! Nhập mật khẩu của bạn rồi bấm Đăng nhập.');
     });
+
+    // V4.3: Shipping Mode toggles (FREE hides/dims fee input)
+    const bindShipModeToggle = (modeId, feeId, groupId) => {
+      const modeEl = document.getElementById(modeId);
+      const feeEl = document.getElementById(feeId);
+      const grpEl = document.getElementById(groupId);
+      if (!modeEl || !feeEl) return;
+      const sync = () => {
+        const isFree = modeEl.value === 'FREE';
+        feeEl.disabled = isFree;
+        if (isFree) feeEl.value = 0;
+        if (grpEl) grpEl.style.opacity = isFree ? '0.45' : '1';
+      };
+      modeEl.addEventListener('change', sync);
+      sync();
+    };
+    bindShipModeToggle('regShippingMode', 'regShippingFee', 'regShippingFeeGroup');
+    bindShipModeToggle('profShippingMode', 'profShippingFee', 'profShippingFeeGroup');
+
+    // V4.3: Shopee-style Shop Notification Bell events
+    const bellBtn = document.getElementById('btnShopNotifBell');
+    const bellDrop = document.getElementById('shopNotifDropdown');
+    if (bellBtn && bellDrop) {
+      bellBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        bellDrop.classList.toggle('hidden');
+        if (!bellDrop.classList.contains('hidden')) {
+          pollShopNotifications(false);
+        }
+      });
+      document.addEventListener('click', (ev) => {
+        if (!bellDrop.classList.contains('hidden') && !bellDrop.contains(ev.target) && ev.target !== bellBtn) {
+          bellDrop.classList.add('hidden');
+        }
+      });
+    }
+    const readAllBtn = document.getElementById('btnShopNotifReadAll');
+    if (readAllBtn) {
+      readAllBtn.addEventListener('click', async () => {
+        try {
+          await apiRequest('/api/shops/me/notifications/read-all', { method: 'PATCH', auth: true });
+          pollShopNotifications(false);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    }
+    const notifListEl = document.getElementById('shopNotifList');
+    if (notifListEl) {
+      notifListEl.addEventListener('click', async (ev) => {
+        const item = ev.target.closest('[data-shop-notif-id]');
+        if (!item) return;
+        const nId = item.getAttribute('data-shop-notif-id');
+        try {
+          await apiRequest(`/api/shops/me/notifications/${encodeURIComponent(nId)}/read`, {
+            method: 'PATCH',
+            auth: true
+          });
+          pollShopNotifications(false);
+        } catch (_) {}
+        if (bellDrop) bellDrop.classList.add('hidden');
+        switchDashboardTab('orders');
+        loadMerchantOrders();
+      });
+    }
 
     document.getElementById('merchantLoginForm').addEventListener('submit', handleMerchantLogin);
     document.getElementById('merchantRegisterForm').addEventListener('submit', handleMerchantRegister);

@@ -16,8 +16,10 @@ process.env.ADMIN_PASS = 'admin123';
 
 const { startServer } = require('../server/index');
 
+let passedCount = 0;
 function assert(cond, msg) {
   if (!cond) throw new Error('ASSERT FAIL: ' + msg);
+  passedCount++;
   console.log('PASS:', msg);
 }
 
@@ -444,7 +446,216 @@ function assert(cond, msg) {
       '26. Official post-merger administrative config verified (Xã Thăng Điền 20848, TP. Đà Nẵng 48)'
     );
 
-    console.log('=== ALL 30/30 SELF-CONTAINED P0 QA TESTS PASSED ===');
+    // ------------------------------------------------------------------------
+    // V4.3 Tests: Shipping Policy (FREE/PAID), Zalo Contact, Warranty/Return,
+    // Universal pendingBankChange Hold, and Shopee-style Order Notifications
+    // ------------------------------------------------------------------------
+    const shop22Token = s22Login.data.token;
+    const shopToken = s23Login.data.token;
+
+    // 27. Reject PAID shipping with 0đ fee & invalid Zalo phone
+    const badShipRes = await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ shippingMode: 'PAID', shippingFee: 0 })
+    });
+    assert(badShipRes.status === 400, '27. Shipping PAID with fee=0 rejected (400)');
+
+    const badZaloRes = await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ zaloPhone: '123' })
+    });
+    assert(badZaloRes.status === 400, '28. Invalid Zalo phone rejected (400)');
+
+    // 29. Update shop-22 to PAID flat shippingFee=22000 + custom Zalo phone
+    const updateShipZalo = await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({
+        shippingMode: 'PAID',
+        shippingFee: 22000,
+        freeShipMinOrder: 5000000,
+        zaloPhone: '+84905999888'
+      })
+    });
+    assert(
+      updateShipZalo.status === 200 &&
+        updateShipZalo.data.shop.shippingMode === 'PAID' &&
+        updateShipZalo.data.shop.shippingFee === 22000 &&
+        updateShipZalo.data.shop.zaloPhone === '0905999888' &&
+        updateShipZalo.data.shop.zaloUrl === 'https://zalo.me/0905999888',
+      '29. Shop PAID shippingFee (22000) and normalized Zalo URL saved'
+    );
+
+    // 30. Product warranty + return policy creation & order snapshot immutability
+    const warProd = await req('/api/shops/me/products', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({
+        name: 'Máy Bơm Nước Panasonic 125W V4.3',
+        category: 'dien_nuoc',
+        unit: 'Cái',
+        price: 1250000,
+        stockQty: 5,
+        warrantyMonths: 12,
+        warrantyTerms: 'Bảo hành chính hãng 12 tháng lỗi kỹ thuật',
+        returnPolicyType: 'EXCHANGE',
+        returnDays: 7,
+        returnPolicyText: 'Đổi mới 7 ngày nếu lỗi NSX'
+      })
+    });
+    assert(
+      warProd.status === 201 &&
+        warProd.data.product.warrantyMonths === 12 &&
+        warProd.data.product.returnPolicyType === 'EXCHANGE' &&
+        warProd.data.product.returnDays === 7,
+      '30. Product warranty (12m) & return policy (EXCHANGE 7d) saved'
+    );
+
+    // 31. Place order -> verifies flat 22000 ship fee + policy snapshot + shop notification!
+    const v43Ord = await req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: 'shop-22',
+        customerName: 'Khách Shopee V4.3',
+        customerPhone: '0905777666',
+        customerAddress: 'Xã Thăng Điền, TP. Đà Nẵng',
+        paymentMethod: 'VIETQR_NOW',
+        items: [{ productId: warProd.data.product.id, quantity: 1 }]
+      })
+    });
+    const v43Order = v43Ord.data.order;
+    const v43Token = v43Ord.data.trackingToken;
+    assert(
+      v43Ord.status === 201 &&
+        v43Order.shippingFee === 22000 &&
+        v43Order.totalAmount === 1272000 &&
+        v43Order.items[0].warrantyMonths === 12 &&
+        v43Order.items[0].returnDays === 7 &&
+        v43Order.shop.zaloUrl === 'https://zalo.me/0905999888',
+      '31. Order snapshots PAID shipFee (22000), warranty/return policy, and shop Zalo URL'
+    );
+
+    // 32. Shopee-style Shop notification created on new order & isolated from other shops
+    const s22Notifs = await req('/api/shops/me/notifications', {
+      headers: { Authorization: `Bearer ${shop22Token}` }
+    });
+    const createdNotif = (s22Notifs.data.notifications || []).find(
+      (n) => n.orderCode === v43Order.orderCode && n.type === 'ORDER_CREATED'
+    );
+    assert(
+      s22Notifs.status === 200 && Boolean(createdNotif) && s22Notifs.data.unreadCount >= 1,
+      '32. Shop receives atomic ORDER_CREATED notification with unreadCount >= 1'
+    );
+
+    // 33. Shop-01 cannot mark Shop-22 notification as read (recipient isolation)
+    const crossRead = await req(`/api/shops/me/notifications/${createdNotif.id}/read`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shopToken}` }
+    });
+    assert(crossRead.status === 404, '33. Cross-shop notification access blocked (404)');
+
+    // 34. Shop confirms -> ships -> completes -> Customer gets Shopee-style notifications (trackingToken gated)
+    await req(`/api/orders/${v43Order.id}/status`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ status: 'CONFIRMED' })
+    });
+    await req(`/api/orders/${v43Order.id}/status`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ status: 'SHIPPING' })
+    });
+    await req(`/api/orders/${v43Order.id}/status`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ status: 'COMPLETED' })
+    });
+
+    const custNoTok = await req(`/api/orders/${v43Order.orderCode}/notifications`);
+    const custWithTok = await req(
+      `/api/orders/${v43Order.orderCode}/notifications?token=${encodeURIComponent(v43Token)}`
+    );
+    const custTypes = (custWithTok.data.notifications || []).map((n) => n.type);
+    assert(
+      custNoTok.status === 403 &&
+        custWithTok.status === 200 &&
+        custTypes.includes('ORDER_CONFIRMED') &&
+        custTypes.includes('ORDER_SHIPPING') &&
+        custTypes.includes('ORDER_COMPLETED'),
+      '34. Customer notifications gated by trackingToken & receive CONFIRMED/SHIPPING/COMPLETED'
+    );
+
+    // 35. Shop switches to FREE shipping -> new order has shippingFee=0
+    const freeRes = await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` },
+      body: JSON.stringify({ shippingMode: 'FREE' })
+    });
+    const freeOrd = await req('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopId: 'shop-22',
+        customerName: 'Khách Freeship',
+        customerPhone: '0905777555',
+        customerAddress: 'Xã Thăng Điền, TP. Đà Nẵng',
+        paymentMethod: 'CASH_COD',
+        items: [{ productId: warProd.data.product.id, quantity: 1 }]
+      })
+    });
+    assert(
+      freeRes.status === 200 &&
+        freeRes.data.shop.shippingMode === 'FREE' &&
+        freeOrd.status === 201 &&
+        freeOrd.data.order.shippingFee === 0 &&
+        freeOrd.data.order.isFreeShip === true,
+      '35. Shop FREE shipping mode yields exact 0đ shippingFee on order'
+    );
+
+    // 36. Shop read-all notifications clears unreadCount to 0
+    const readAllRes = await req('/api/shops/me/notifications/read-all', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${shop22Token}` }
+    });
+    const s22AfterRead = await req('/api/shops/me/notifications', {
+      headers: { Authorization: `Bearer ${shop22Token}` }
+    });
+    assert(
+      readAllRes.status === 200 && s22AfterRead.data.unreadCount === 0,
+      '36. Shop read-all notifications resets unreadCount to 0'
+    );
+
+    // 37. Pending shop changing bank account is ALSO held in pendingBankChange (universal hold)
+    const pendingReg = await req('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        shopName: 'Shop Pending Bank Test',
+        phone: '0905333444',
+        email: 'pendingbank@test.vn',
+        password: 'password123',
+        category: 'tap_hoa',
+        lat: 15.657,
+        lng: 108.411,
+        bankBin: '970436',
+        bankShortName: 'Vietcombank',
+        bankAccountNo: '111122223333',
+        bankAccountName: 'PENDING TEST'
+      })
+    });
+    const pendingBankPatch = await req('/api/shops/me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${pendingReg.data.token}` },
+      body: JSON.stringify({ bankAccountNo: '999988887777' })
+    });
+    assert(
+      pendingReg.status === 201 &&
+        pendingBankPatch.status === 200 &&
+        pendingBankPatch.data.shop.bankAccountNo !== '999988887777',
+      '37. Pending shop bank change is held in pendingBankChange until Admin approval'
+    );
+
+    console.log(`=== ALL ${passedCount}/${passedCount} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
     await new Promise((resolve) => srv.close(resolve));
     try {

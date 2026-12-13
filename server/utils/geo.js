@@ -80,19 +80,36 @@ function computeShipping(shop, distanceKm, subtotal = null) {
   const dist = Math.max(0, Number(distanceKm) || 0);
   const deliveryRadiusKm =
     Number(shop.deliveryRadiusKm) > 0 ? Number(shop.deliveryRadiusKm) : 15;
+  const rawMode = String(shop.shippingMode || '').trim().toUpperCase();
+  const explicitFee = Number(shop.shippingFee);
   const baseShipFee = Math.max(0, Number(shop.baseShipFee) || 0);
   const shipFeePerKm = Math.max(0, Number(shop.shipFeePerKm) || 0);
   const freeShipMinOrder = Math.max(0, Number(shop.freeShipMinOrder) || 0);
 
+  const shippingMode =
+    rawMode === 'FREE' || rawMode === 'PAID'
+      ? rawMode
+      : Number.isFinite(explicitFee) && explicitFee === 0 && baseShipFee === 0 && shipFeePerKm === 0
+        ? 'FREE'
+        : 'PAID';
+
   const canDeliverToCustomer = dist <= deliveryRadiusKm;
 
-  // First 1.5km covered by baseShipFee; each started km beyond adds shipFeePerKm, rounded to 1,000 VND
-  const extraKm = dist <= 1.5 ? 0 : Math.ceil(dist - 1.5);
-  const rawFee = baseShipFee + extraKm * shipFeePerKm;
-  const estimatedShipFee = Math.round(rawFee / 1000) * 1000;
+  let estimatedShipFee = 0;
+  if (shippingMode === 'FREE') {
+    estimatedShipFee = 0;
+  } else if (Number.isFinite(explicitFee) && explicitFee > 0) {
+    // Shop explicitly chose a flat shipping fee
+    estimatedShipFee = Math.round(explicitFee / 1000) * 1000;
+  } else {
+    // Legacy distance-based calculation fallback
+    const extraKm = dist <= 1.5 ? 0 : Math.ceil(dist - 1.5);
+    const rawFee = baseShipFee + extraKm * shipFeePerKm;
+    estimatedShipFee = Math.round(rawFee / 1000) * 1000;
+  }
 
   let shippingFee = estimatedShipFee;
-  let isFreeShip = false;
+  let isFreeShip = shippingMode === 'FREE' || estimatedShipFee === 0;
 
   if (subtotal !== null && freeShipMinOrder > 0 && Number(subtotal) >= freeShipMinOrder) {
     shippingFee = 0;
@@ -100,11 +117,13 @@ function computeShipping(shop, distanceKm, subtotal = null) {
   }
 
   return {
+    shippingMode,
     distanceKm: roundKm(dist),
     deliveryRadiusKm,
     canDeliverToCustomer,
     estimatedShipFee,
     shippingFee,
+    freeShipMinOrder,
     isFreeShip
   };
 }

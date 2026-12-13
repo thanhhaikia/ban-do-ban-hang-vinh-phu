@@ -1943,8 +1943,21 @@ function buildInitialDatabase() {
 
     const { products: rawProducts, ...shopInfo } = rawShop;
     const verificationStatus = shopInfo.verificationStatus || 'approved';
+    const isFreeDefault = Number(shopInfo.baseShipFee) === 0 && Number(shopInfo.shipFeePerKm) === 0;
+    const shippingMode = shopInfo.shippingMode || (isFreeDefault ? 'FREE' : 'PAID');
+    const shippingFee =
+      shippingMode === 'FREE'
+        ? 0
+        : Number(shopInfo.shippingFee) > 0
+          ? Number(shopInfo.shippingFee)
+          : Math.max(5000, Number(shopInfo.baseShipFee) || 10000);
     shops.push({
       ...shopInfo,
+      zaloPhone: shopInfo.zaloPhone || shopInfo.phone,
+      showPhone: true,
+      showZalo: true,
+      shippingMode,
+      shippingFee,
       landmark: shopInfo.landmark || `Gần trung tâm ${shopInfo.commune || 'địa phương'}`,
       customCategories: Array.isArray(shopInfo.customCategories) ? shopInfo.customCategories : [],
       passwordHash: sharedPasswordHash,
@@ -1959,6 +1972,38 @@ function buildInitialDatabase() {
     });
 
     for (const p of rawProducts) {
+      const pCat = p.category || rawShop.category;
+      const defaultWarrantyMonths =
+        p.warrantyMonths !== undefined
+          ? p.warrantyMonths
+          : pCat === 'dien_nuoc' || pCat === 'vat_tu'
+            ? 12
+            : 0;
+      const defaultWarrantyTerms =
+        p.warrantyTerms ||
+        (defaultWarrantyMonths > 0
+          ? `Bảo hành chính hãng ${defaultWarrantyMonths} tháng cho lỗi kỹ thuật từ nhà sản xuất`
+          : '');
+      const defaultReturnType =
+        p.returnPolicyType ||
+        (pCat === 'dien_nuoc' || pCat === 'vat_tu'
+          ? 'EXCHANGE'
+          : 'DEFECT');
+      const defaultReturnDays =
+        p.returnDays !== undefined
+          ? p.returnDays
+          : pCat === 'dien_nuoc' || pCat === 'vat_tu'
+            ? 7
+            : pCat === 'tap_hoa' || pCat === 'ho_kinh_doanh'
+              ? 3
+              : 1;
+      const defaultReturnText =
+        p.returnPolicyText ||
+        (pCat === 'dien_nuoc' || pCat === 'vat_tu'
+          ? 'Đổi mới trong 7 ngày nếu lỗi kỹ thuật, nứt vỡ hoặc giao sai quy cách'
+          : pCat === 'nuoc_dua' || pCat === 'an_vat_tra_sua' || pCat === 'cafe'
+            ? 'Đổi trả miễn phí trong ngày nếu sản phẩm hư hỏng, lên men hoặc giao nhầm món'
+            : 'Đổi trả trong 3 ngày nếu hàng lỗi bao bì, hết hạn hoặc giao sai sản phẩm');
       products.push({
         id: p.id,
         shopId: rawShop.id,
@@ -1966,7 +2011,7 @@ function buildInitialDatabase() {
         name: p.name,
         keywords: p.keywords,
         keywordList: parseKeywordList(p.keywords),
-        category: p.category || rawShop.category,
+        category: pCat,
         customCategoryId: p.customCategoryId || '',
         customCategoryName: p.customCategoryName || '',
         origin: p.origin || '',
@@ -1988,6 +2033,11 @@ function buildInitialDatabase() {
         imageUrl: p.imageUrl || '',
         spec: p.spec || '',
         deliveryNote: p.deliveryNote || '',
+        warrantyMonths: defaultWarrantyMonths,
+        warrantyTerms: defaultWarrantyTerms,
+        returnPolicyType: defaultReturnType,
+        returnDays: defaultReturnDays,
+        returnPolicyText: defaultReturnText,
         priceUpdatedAt: now,
         createdAt: now,
         updatedAt: now
@@ -2184,6 +2234,7 @@ function buildInitialDatabase() {
     shops,
     products,
     orders,
+    notifications: [],
     searchMisses: [
       { query: 'bình phun thuốc 16l', count: 4, lastSearchedAt: now },
       { query: 'cám heo 25kg', count: 3, lastSearchedAt: now },

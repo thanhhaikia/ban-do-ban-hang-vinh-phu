@@ -608,6 +608,12 @@
                       <input type="tel" id="regPhone" required placeholder="VD: 0905888999" />
                     </div>
                     <div class="form-group">
+                      <label for="regZaloPhone">Số Zalo liên hệ (để trống = dùng SĐT trên)</label>
+                      <input type="tel" id="regZaloPhone" placeholder="VD: 0905888999" />
+                    </div>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
                       <label for="regEmail">Email liên hệ <span class="req">*</span></label>
                       <input type="email" id="regEmail" required placeholder="VD: dailyvinhphu@gmail.com" />
                     </div>
@@ -708,8 +714,22 @@
                       <label for="regDeliveryRadius">Bán kính nhận giao (km)</label>
                       <input type="number" id="regDeliveryRadius" min="1" max="50" step="0.5" value="15" />
                     </div>
+                  <div class="form-row-2">
                     <div class="form-group">
-                      <label for="regBaseShipFee">Phí mở cửa / cơ bản (VNĐ)</label>
+                      <label for="regShippingMode">Chính sách phí ship (Shop tự quyết định)</label>
+                      <select id="regShippingMode">
+                        <option value="PAID">Có phí ship (Shop tự điền giá tiền)</option>
+                        <option value="FREE">Miễn phí giao hàng (0đ)</option>
+                      </select>
+                    </div>
+                    <div class="form-group" id="regShippingFeeGroup">
+                      <label for="regShippingFee">Giá phí ship (VNĐ)</label>
+                      <input type="number" id="regShippingFee" min="0" step="1000" value="15000" placeholder="VD: 15000" />
+                    </div>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="regBaseShipFee">Phí mở cửa / cơ bản (VNĐ, tùy chọn)</label>
                       <input type="number" id="regBaseShipFee" min="0" step="1000" value="10000" />
                     </div>
                   </div>
@@ -763,6 +783,20 @@
               <span class="text-muted" id="dashShopMeta">15.6567, 108.4103</span>
             </div>
             <div class="merchant-active-actions">
+              <div class="notif-bell-wrap">
+                <button type="button" class="btn btn-sm btn-outline notif-bell-btn" id="btnShopNotifBell" title="Thông báo đơn hàng mới">
+                  🔔 Thông báo <span id="shopNotifBadge" class="notif-badge hidden">0</span>
+                </button>
+                <div id="shopNotifDropdown" class="notif-dropdown hidden">
+                  <div class="notif-dropdown-header">
+                    <strong>🔔 Thông báo đơn hàng</strong>
+                    <button type="button" class="btn btn-xs btn-ghost" id="btnShopNotifReadAll">Đọc tất cả</button>
+                  </div>
+                  <div id="shopNotifList" class="notif-dropdown-list">
+                    <div class="notif-empty">Chưa có thông báo nào.</div>
+                  </div>
+                </div>
+              </div>
               <button type="button" class="btn btn-sm btn-outline" id="btnDashFocusMap">📍 Xem ghim trên bản đồ</button>
               <button type="button" class="btn btn-sm btn-secondary text-danger" id="btnMerchantLogout">Đăng xuất</button>
             </div>
@@ -908,6 +942,34 @@
 
               <div class="form-row-2">
                 <div class="form-group">
+                  <label for="prodWarrantyMonths">Bảo hành (số tháng, 0 = không bảo hành)</label>
+                  <input type="number" id="prodWarrantyMonths" min="0" max="60" step="1" value="0" placeholder="VD: 12 (điện nước/máy móc)" />
+                </div>
+                <div class="form-group">
+                  <label for="prodWarrantyTerms">Điều kiện bảo hành</label>
+                  <input type="text" id="prodWarrantyTerms" placeholder="VD: Bảo hành chính hãng 12 tháng lỗi kỹ thuật" />
+                </div>
+              </div>
+              <div class="form-row-3">
+                <div class="form-group">
+                  <label for="prodReturnPolicyType">Chính sách đổi trả hàng</label>
+                  <select id="prodReturnPolicyType">
+                    <option value="NONE">Không hỗ trợ đổi trả</option>
+                    <option value="DEFECT">Đổi trả khi lỗi / hư hỏng / sai hàng</option>
+                    <option value="EXCHANGE">Đổi trả linh hoạt trong hạn</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="prodReturnDays">Số ngày đổi trả</label>
+                  <input type="number" id="prodReturnDays" min="0" max="365" step="1" value="0" placeholder="VD: 7" />
+                </div>
+                <div class="form-group">
+                  <label for="prodReturnPolicyText">Chi tiết đổi trả</label>
+                  <input type="text" id="prodReturnPolicyText" placeholder="VD: Đổi mới 7 ngày nếu lỗi NSX, nguyên tem" />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="form-group">
                   <label for="prodDeliveryNote">Ghi chú giao hàng mặt hàng này</label>
                   <input type="text" id="prodDeliveryNote" placeholder="VD: Giao nhanh 20 phút tại Xã Thăng Điền - Xã Thăng Bình" />
                 </div>
@@ -984,6 +1046,12 @@
                       <input type="tel" id="profPhone" required />
                     </div>
                     <div class="form-group">
+                      <label for="profZaloPhone">Số Zalo liên hệ (khách bấm mở Zalo)</label>
+                      <input type="tel" id="profZaloPhone" placeholder="Để trống = dùng SĐT shop" />
+                    </div>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
                       <label for="profEmail">Email</label>
                       <input type="email" id="profEmail" />
                     </div>
@@ -1028,6 +1096,20 @@
                       <label for="profDeliveryRadius">Bán kính giao (km)</label>
                       <input type="number" id="profDeliveryRadius" min="1" max="50" step="0.5" />
                     </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="profShippingMode">Chính sách phí ship (Shop tự quyết định)</label>
+                      <select id="profShippingMode">
+                        <option value="PAID">Có phí ship (Shop tự điền giá tiền)</option>
+                        <option value="FREE">Miễn phí giao hàng (0đ)</option>
+                      </select>
+                    </div>
+                    <div class="form-group" id="profShippingFeeGroup">
+                      <label for="profShippingFee">Giá phí ship (VNĐ)</label>
+                      <input type="number" id="profShippingFee" min="0" step="1000" placeholder="VD: 15000" />
+                    </div>
+                  </div>
+                  <div class="form-row-2">
                     <div class="form-group">
                       <label for="profBaseShipFee">Phí giao cơ bản (VNĐ)</label>
                       <input type="number" id="profBaseShipFee" min="0" step="1000" />

@@ -64,7 +64,7 @@ function saveDb(db = dbCache) {
     fd = null;
     fs.renameSync(tmpPath, DB_PATH);
     try {
-      const dirFd = fs.openSync(DATA_DIR, 'r');
+      const dirFd = fs.openSync(path.dirname(DB_PATH), 'r');
       fs.fsyncSync(dirFd);
       fs.closeSync(dirFd);
     } catch (_) {}
@@ -116,6 +116,7 @@ function loadDb() {
         shops: [],
         products: [],
         orders: [],
+        notifications: [],
         searchMisses: [],
         auditLogs: []
       };
@@ -135,6 +136,7 @@ function loadDb() {
   dbCache.shops = Array.isArray(dbCache.shops) ? dbCache.shops : [];
   dbCache.products = Array.isArray(dbCache.products) ? dbCache.products : [];
   dbCache.orders = Array.isArray(dbCache.orders) ? dbCache.orders : [];
+  dbCache.notifications = Array.isArray(dbCache.notifications) ? dbCache.notifications : [];
   dbCache.searchMisses = Array.isArray(dbCache.searchMisses) ? dbCache.searchMisses : [];
   dbCache.auditLogs = Array.isArray(dbCache.auditLogs) ? dbCache.auditLogs : [];
 
@@ -388,6 +390,47 @@ function normalizeProductInput(input, shopId, shopCategory, existingProduct = nu
       input.deliveryNote !== undefined
         ? String(input.deliveryNote).trim()
         : String(base.deliveryNote || ''),
+    warrantyMonths: (() => {
+      const rawW =
+        input.warrantyMonths !== undefined && input.warrantyMonths !== ''
+          ? Number(input.warrantyMonths)
+          : Number(base.warrantyMonths || 0);
+      if (!Number.isFinite(rawW) || rawW <= 0) return 0;
+      return Math.min(60, Math.max(0, Math.round(rawW)));
+    })(),
+    warrantyTerms:
+      input.warrantyTerms !== undefined
+        ? String(input.warrantyTerms || '').trim()
+        : String(base.warrantyTerms || ''),
+    returnPolicyType: (() => {
+      const rawT = String(
+        input.returnPolicyType !== undefined ? input.returnPolicyType : base.returnPolicyType || 'NONE'
+      )
+        .trim()
+        .toUpperCase();
+      return ['NONE', 'DEFECT', 'EXCHANGE'].includes(rawT) ? rawT : 'NONE';
+    })(),
+    returnDays: (() => {
+      const resolvedType = (() => {
+        const rawT = String(
+          input.returnPolicyType !== undefined ? input.returnPolicyType : base.returnPolicyType || 'NONE'
+        )
+          .trim()
+          .toUpperCase();
+        return ['NONE', 'DEFECT', 'EXCHANGE'].includes(rawT) ? rawT : 'NONE';
+      })();
+      if (resolvedType === 'NONE') return 0;
+      const rawD =
+        input.returnDays !== undefined && input.returnDays !== ''
+          ? Number(input.returnDays)
+          : Number(base.returnDays || 0);
+      if (!Number.isFinite(rawD) || rawD <= 0) return 0;
+      return Math.min(365, Math.max(0, Math.round(rawD)));
+    })(),
+    returnPolicyText:
+      input.returnPolicyText !== undefined
+        ? String(input.returnPolicyText || '').trim()
+        : String(base.returnPolicyText || ''),
     priceUpdatedAt,
     createdAt: base.createdAt || now,
     updatedAt: now
@@ -485,9 +528,20 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
   const sampleTags = shopProducts.slice(0, 6).map((p) => p.name);
   const verificationStatus = safeShop.verificationStatus || 'approved';
 
+  const resolvedZaloPhone = String(safeShop.zaloPhone || safeShop.phone || '').replace(/[^\d]/g, '');
+  const showPhone = safeShop.showPhone !== false;
+  const showZalo = safeShop.showZalo !== false && Boolean(resolvedZaloPhone);
+  const zaloUrl = showZalo ? `https://zalo.me/${resolvedZaloPhone}` : '';
+
   const result = {
     ...safeShop,
     name: safeShop.shopName, // helpful alias for map popups/cards
+    zaloPhone: resolvedZaloPhone,
+    showPhone,
+    showZalo,
+    zaloUrl,
+    shippingMode: shippingInfo.shippingMode,
+    shippingFee: shippingInfo.estimatedShipFee,
     landmark: safeShop.landmark || '',
     customCategories: Array.isArray(safeShop.customCategories) ? safeShop.customCategories : [],
     isMember: true,
