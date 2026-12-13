@@ -599,7 +599,7 @@
       el.innerHTML = `<span style="background:${esc(cat.color || '#0f766e')};color:#fff;width:20px;height:20px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px;">${esc(cat.icon || '🏪')}</span><span>${esc(shortName)}${String(shop.shopName || '').length > 22 ? '…' : ''}</span>`;
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        openShopDrawer(shop.id);
+        openShopDetailDrawer(shop.id);
       });
       state.map3dMarkers.push(
         new window.maplibregl.Marker({ element: el })
