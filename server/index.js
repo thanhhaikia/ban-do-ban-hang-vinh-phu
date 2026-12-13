@@ -123,6 +123,11 @@ function requireMemberShop(req, res, next) {
   if ((Number(verified.payload.tv) || 0) !== (Number(shop.tokenVersion) || 0)) {
     return res.status(401).json({ error: 'Phiên đăng nhập đã bị thu hồi (mật khẩu vừa đổi). Vui lòng đăng nhập lại.', code: 'TOKEN_REVOKED' });
   }
+  // production: an account still on a legacy short password may only read data or change its password
+  const changingPassword = req.originalUrl.split('?')[0] === '/api/shops/me' && req.body && req.body.password;
+  if (!isDevMode() && shop.mustChangePassword && req.method !== 'GET' && !changingPassword) {
+    return res.status(403).json({ error: `Mật khẩu hiện tại quá ngắn. Vui lòng đổi mật khẩu (tối thiểu ${SHOP_PASSWORD_MIN} ký tự) trong Hồ sơ cửa hàng trước khi tiếp tục.`, code: 'PASSWORD_CHANGE_REQUIRED' });
+  }
   if (!isDevMode() && shop.isDemo) {
     return res.status(403).json({
       error: 'Tài khoản shop mẫu (demo) bị khóa trên môi trường production.',
@@ -268,6 +273,9 @@ const shopLoginLimiter = createRateLimiter(envLimit('LOGIN_IP_LIMIT', 30), 15 * 
 const registerLimiter = createRateLimiter(envLimit('REGISTER_IP_HOURLY', 10), 60 * 60 * 1000);
 const orderCreateLimiter = createRateLimiter(envLimit('ORDER_IP_LIMIT', 60), 15 * 60 * 1000);
 const SHOP_PASSWORD_MIN = 10;
+const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+// compared against when the login is unknown, so response time does not reveal which accounts exist
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
 // failed shop logins per account: 5 wrong passwords within 15 minutes lock that account's login for 15 minutes
 const LOGIN_FAIL_MAX = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
@@ -303,6 +311,22 @@ function unregisterSseClient(channelKey, res) {
   if (!set) return;
   set.delete(res);
   if (set.size === 0) sseClients.delete(channelKey);
+}
+
+// password change: drop every open notification stream of the shop (devices reconnect with their own token)
+function closeShopStreams(shopId) {
+  const set = sseClients.get(`SHOP:${shopId}`);
+  if (!set) return 0;
+  const n = set.size;
+  for (const res of set) {
+    try {
+      res.end();
+    } catch (_) {
+      /* already closed */
+    }
+  }
+  sseClients.delete(`SHOP:${shopId}`);
+  return n;
 }
 
 function broadcastNotification(channelKey, notif) {
@@ -722,19 +746,20 @@ app.post('/api/auth/login', shopLoginLimiter, (req, res) => {
 
   const normalizedPhoneLogin = normalizePhone(rawLogin);
   const lowerLogin = rawLogin.toLowerCase();
-  const failKey = normalizedPhoneLogin || lowerLogin;
-  if (loginLocked(failKey)) {
-    return res.status(429).json({ error: 'Đăng nhập sai quá nhiều lần, tài khoản tạm khóa đăng nhập 15 phút.', code: 'LOGIN_LOCKED' });
-  }
-
   const shop = db.shops.find(
     (s) =>
       s.active !== false &&
       (normalizePhone(s.phone) === normalizedPhoneLogin ||
         (s.email && String(s.email).toLowerCase() === lowerLogin))
   );
+  // lock per account (phone or email both map to the same shop), or per typed login when no account matches
+  const failKey = shop ? `shop:${shop.id}` : `login:${normalizedPhoneLogin || lowerLogin}`;
+  if (loginLocked(failKey)) {
+    return res.status(429).json({ error: 'Đăng nhập sai quá nhiều lần, tài khoản tạm khóa đăng nhập 15 phút.', code: 'LOGIN_LOCKED' });
+  }
 
-  if (!shop || !verifyPassword(password, shop.passwordHash)) {
+  const passOk = shop ? verifyPassword(password, shop.passwordHash) : (verifyPassword(password, DUMMY_PASSWORD_HASH), false);
+  if (!passOk) {
     noteLoginFail(failKey);
     return res
       .status(401)
@@ -748,6 +773,11 @@ app.post('/api/auth/login', shopLoginLimiter, (req, res) => {
   }
 
   loginFails.delete(failKey);
+  const mustChangePassword = password.length < SHOP_PASSWORD_MIN;
+  if (Boolean(shop.mustChangePassword) !== mustChangePassword) {
+    shop.mustChangePassword = mustChangePassword;
+    saveDb(db);
+  }
   const token = createToken(shop.id, getAuthSecret(), shop.tokenVersion);
   const formattedShop = formatShopPublic(shop, db.products, {
     includeProducts: true,
@@ -756,7 +786,8 @@ app.post('/api/auth/login', shopLoginLimiter, (req, res) => {
 
   return res.json({
     token,
-    shop: formattedShop
+    shop: formattedShop,
+    mustChangePassword
   });
 });
 
@@ -903,11 +934,15 @@ function handleUpdateMyShop(req, res) {
   }
 
   if (body.password) {
+    if (!body.currentPassword || !verifyPassword(String(body.currentPassword), shop.passwordHash)) {
+      return res.status(400).json({ error: 'Nhập đúng mật khẩu hiện tại để đổi mật khẩu.', code: 'CURRENT_PASSWORD_REQUIRED' });
+    }
     if (String(body.password).length < SHOP_PASSWORD_MIN) {
       return res.status(400).json({ error: `Mật khẩu mới phải có ít nhất ${SHOP_PASSWORD_MIN} ký tự.`, code: 'WEAK_PASSWORD' });
     }
     patch.passwordHash = hashPassword(String(body.password));
     patch.tokenVersion = (Number(shop.tokenVersion) || 0) + 1;
+    patch.mustChangePassword = false;
   }
 
   if (
@@ -953,13 +988,22 @@ function handleUpdateMyShop(req, res) {
   }
 
   shop.updatedAt = new Date().toISOString();
+  let securityNotif = null;
+  if (patch.tokenVersion) {
+    recordAuditLog(db, { actor: `shop:${shop.phone}`, action: 'PASSWORD_CHANGED', shopId: shop.id, shopName: shop.shopName, detail: `IP ${req.ip || ''} · thu hồi mọi phiên cũ` });
+    securityNotif = createNotification(db, { recipientType: 'SHOP', recipientId: shop.id, type: 'SECURITY', title: 'Mật khẩu vừa được đổi', message: 'Mọi thiết bị khác đã bị đăng xuất. Nếu không phải bạn đổi, hãy liên hệ Ban quản trị ngay.' });
+  }
   saveDb(db);
 
   const formattedShop = formatShopPublic(shop, db.products, {
     includeProducts: true,
     includeInactiveProducts: true
   });
-  // a password change revokes older sessions; hand this device a fresh token
+  // a password change revokes older sessions (including open notification streams); hand this device a fresh token
+  if (patch.tokenVersion) {
+    closeShopStreams(shop.id);
+    if (securityNotif) broadcastNotification(`SHOP:${shop.id}`, securityNotif);
+  }
   return res.json({ shop: formattedShop, ...(patch.tokenVersion ? { token: createToken(shop.id, getAuthSecret(), shop.tokenVersion) } : {}) });
 }
 
@@ -2311,6 +2355,7 @@ app.patch('/api/orders/:orderCode/notifications/:id/read', orderLookupLimiter, (
 app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
   const db = loadDb();
   let channelKey = null;
+  let sseTv = null;
   let recipientType = null;
   let recipientId = null;
 
@@ -2323,6 +2368,7 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
       const tvOk = shop && (Number(payload.payload.tv) || 0) === (Number(shop.tokenVersion) || 0);
       if (shop && tvOk && !(!isDevMode() && shop.isDemo)) {
         channelKey = `SHOP:${shop.id}`;
+        sseTv = Number(payload.payload.tv) || 0;
         recipientType = 'SHOP';
         recipientId = shop.id;
       }
@@ -2364,6 +2410,15 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
   registerSseClient(channelKey, res);
   const heartbeat = setInterval(() => {
     try {
+      // re-check the shop on every heartbeat: suspended or password changed -> close the stream
+      if (sseTv !== null) {
+        const s = loadDb().shops.find((x) => `SHOP:${x.id}` === channelKey);
+        if (!s || s.active === false || ['suspended', 'rejected'].includes(s.verificationStatus) || (Number(s.tokenVersion) || 0) !== sseTv) {
+          clearInterval(heartbeat);
+          unregisterSseClient(channelKey, res);
+          return res.end();
+        }
+      }
       res.write(': heartbeat\n\n');
     } catch (_) {
       clearInterval(heartbeat);
@@ -2399,7 +2454,7 @@ app.post('/api/admin/login', adminLoginLimiter, (req, res) => {
   ) {
     return res.status(401).json({ error: 'Tài khoản hoặc mật khẩu Admin không đúng.' });
   }
-  const token = createToken('__ADMIN__', getAuthSecret());
+  const token = createToken('__ADMIN__', getAuthSecret(), 0, ADMIN_TOKEN_TTL_MS);
   return res.json({
     token,
     admin: { username: creds.username }
@@ -2627,6 +2682,7 @@ function startServer(port = PORT) {
   return new Promise((resolve, reject) => {
     const srv = app.listen(port, () => {
       serverInstance = srv;
+      require('./ops').writeServerLock(require('./store').DB_PATH);
       scheduleBackups();
       console.log(
         `[ThangDien-SalesMap] Server running at http://localhost:${srv.address().port}`
@@ -2646,8 +2702,24 @@ function scheduleBackups() {
   const run = () =>
     ops
       .backupDb(DB_PATH, ops.backupDir(DB_PATH), Number(process.env.BACKUP_KEEP) || 14)
-      .then((r) => console.log(`[backup] ${r.file} (${r.size} bytes)`))
-      .catch((err) => console.error('[backup] FAILED:', err.message));
+      .then((r) => {
+        console.log(`[backup] ${r.file} (${r.size} bytes)`);
+        const db = loadDb();
+        db.meta.lastBackup = { file: r.file, size: r.size, at: new Date().toISOString() };
+        delete db.meta.lastBackupError;
+        saveDb(db);
+      })
+      .catch((err) => {
+        console.error('[backup] FAILED:', err.message);
+        try {
+          const db = loadDb();
+          db.meta.lastBackupError = { message: String(err.message).slice(0, 300), at: new Date().toISOString() };
+          recordAuditLog(db, { actor: 'system', action: 'BACKUP_FAILED', detail: String(err.message).slice(0, 300) });
+          saveDb(db);
+        } catch (_) {
+          /* database unavailable: console log above is the alert */
+        }
+      });
   setTimeout(run, 60 * 1000).unref();
   setInterval(run, hours * 3600 * 1000).unref();
 }

@@ -11,10 +11,10 @@ if (!arg) {
   process.exit(1);
 }
 const file = path.isAbsolute(arg) ? arg : path.join(ops.backupDir(DB_PATH), arg);
-try {
-  const r = ops.restoreDb(file, DB_PATH);
-  console.log(`[restore] OK ${file} -> ${DB_PATH} (${r.tables} tables). Start the server again.`);
-} catch (err) {
-  console.error('[restore] FAILED:', err.message);
-  process.exit(1);
-}
+ops
+  .restoreDb(file, DB_PATH)
+  .then((r) => console.log(`[restore] OK ${file} -> ${DB_PATH} (${r.tables} tables). Previous database saved as ${r.safety || '(none)'}. Start the server again.`))
+  .catch((err) => {
+    console.error('[restore] FAILED:', err.message);
+    process.exit(1);
+  });

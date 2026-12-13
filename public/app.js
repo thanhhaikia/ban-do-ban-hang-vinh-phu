@@ -2855,7 +2855,7 @@
         </div>
 
         ${timelineHtml}
-        ${disputeHtml(order, ['SHIPPING', 'COMPLETED'].includes(order.status), ['CONFIRMED', 'SHIPPING', 'COMPLETED'].includes(order.status) || (order.status === 'CANCELLED' && order.paymentStatus === 'PAID'), 'trackOrder')}
+        ${disputeHtml(order, ['SHIPPING', 'COMPLETED'].includes(order.status), ['CONFIRMED', 'SHIPPING', 'COMPLETED'].includes(order.status) || (order.status === 'CANCELLED' && order.paymentStatus === 'PAID') || (['PENDING', 'CANCELLED'].includes(order.status) && order.paymentMethod !== 'CASH_COD'), 'trackOrder')}
 
         <div class="bank-details-table">
           <div class="bank-detail-row">
@@ -3087,6 +3087,9 @@
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
+      if (data.mustChangePassword) {
+        window.alert('Mật khẩu của bạn quá ngắn. Vui lòng vào Hồ sơ cửa hàng để đổi mật khẩu mới (tối thiểu 10 ký tự).');
+      }
       updateMerchantHeaderButton();
 
       document.getElementById('merchantGuestView').classList.add('hidden');
@@ -3646,6 +3649,11 @@
       bankAccountNo: document.getElementById('profBankAccountNo').value.trim(),
       bankAccountName: document.getElementById('profBankAccountName').value.trim()
     };
+    const newPw = document.getElementById('profNewPassword').value;
+    if (newPw) {
+      payload.password = newPw;
+      payload.currentPassword = document.getElementById('profCurrentPassword').value;
+    }
 
     try {
       const res = await apiRequest('/api/shops/me', {
@@ -3657,6 +3665,10 @@
       if (res.token) {
         state.merchantToken = res.token;
         localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, res.token);
+        document.getElementById('profCurrentPassword').value = '';
+        document.getElementById('profNewPassword').value = '';
+        showToast('Đã đổi mật khẩu; các thiết bị khác đã bị đăng xuất.');
+        startShopNotifPolling();
       }
       updateMerchantHeaderButton();
       renderMerchantDashboard();

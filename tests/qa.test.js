@@ -1352,6 +1352,13 @@ function assert(cond, msg) {
 
     // Returning-customer personal-shopping cap needs an OTP session
     const doneErr = loadDbForQuota().errands.find((e) => e.status === 'COMPLETED');
+    {
+      // V4.6.3: only an earlier errand that was OTP-verified and paid counts as "returning"
+      const st = require('../server/store');
+      const dbv = st.loadDb();
+      Object.assign(dbv.errands.find((e) => e.id === doneErr.id), { phoneVerified: true, paymentStatus: 'PAID' });
+      st.saveDb(dbv);
+    }
     const retBase = { ...errBase, customerPhone: doneErr.customerPhone, items: [{ name: 'Bánh mì', quantity: 1 }] };
     const retNoTok = await post('/api/errands', { ...retBase, idempotencyKey: 'v46-ret-1-' + Date.now() });
     const retTok = await verifyPhone(doneErr.customerPhone);
@@ -1486,11 +1493,17 @@ function assert(cond, msg) {
     assert(weakReg.status === 400 && weakReg.data.code === 'WEAK_PASSWORD' && strongReg.status === 201, '131. Shop passwords need at least 10 characters at registration');
 
     const t1 = { Authorization: 'Bearer ' + strongReg.data.token };
-    const shortChange = await req('/api/shops/me', { method: 'PATCH', headers: t1, body: JSON.stringify({ password: 'short1' }) });
-    const pwChange = await req('/api/shops/me', { method: 'PATCH', headers: t1, body: JSON.stringify({ password: 'NewStrong-132' }) });
+    const noCurrent = await req('/api/shops/me', { method: 'PATCH', headers: t1, body: JSON.stringify({ password: 'NewStrong-132' }) });
+    const shortChange = await req('/api/shops/me', { method: 'PATCH', headers: t1, body: JSON.stringify({ password: 'short1', currentPassword: 'StrongPass131' }) });
+    let sseEnded = false;
+    const sseReq = require('http').get(base + '/api/notifications/stream', { headers: t1 }, (r) => { r.on('data', () => {}); r.on('end', () => { sseEnded = true; }); });
+    await new Promise((r) => setTimeout(r, 150));
+    const pwChange = await req('/api/shops/me', { method: 'PATCH', headers: t1, body: JSON.stringify({ password: 'NewStrong-132', currentPassword: 'StrongPass131' }) });
+    await new Promise((r) => setTimeout(r, 150));
+    sseReq.destroy();
     const oldTok = await req('/api/shops/me', { headers: t1 });
     const newTok = await req('/api/shops/me', { headers: { Authorization: 'Bearer ' + pwChange.data.token } });
-    assert(shortChange.data.code === 'WEAK_PASSWORD' && pwChange.status === 200 && typeof pwChange.data.token === 'string' && oldTok.status === 401 && oldTok.data.code === 'TOKEN_REVOKED' && newTok.status === 200, '132. Changing the password revokes every older token; the device that changed it gets a fresh one');
+    assert(noCurrent.data.code === 'CURRENT_PASSWORD_REQUIRED' && shortChange.data.code === 'WEAK_PASSWORD' && sseEnded && pwChange.status === 200 && typeof pwChange.data.token === 'string' && oldTok.status === 401 && oldTok.data.code === 'TOKEN_REVOKED' && newTok.status === 200, '132. Changing the password needs the current password, revokes every older token and closes open notification streams; the device that changed it gets a fresh one');
 
     const wrong = [];
     for (let k = 0; k < 5; k++) wrong.push((await post('/api/auth/login', { login: '0905888131', password: 'wrong-pass-' + k })).status);
@@ -1522,29 +1535,88 @@ function assert(cond, msg) {
     const dList = await req('/api/admin/disputes', { headers: admH });
     const dRow = dList.data.disputes.find((x) => x.code === dCode);
     const dNoNote = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: 50000 }) });
-    const dResolve = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: 50000, note: 'Shop hoàn 50.000đ cho khách' }) });
+    const dUnpaid = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: 10000, note: 'Hoàn' }) });
+    const dTooMuch = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: dOrd.data.order.totalAmount + 1, paymentVerified: true, note: 'Hoàn' }) });
+    const dResolve = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: 10000, paymentVerified: true, note: 'Shop hoàn 10.000đ cho khách' }) });
     const dComplete2 = await setStatus(dCode, 'COMPLETED');
     const dRecv = await post('/api/orders/' + dCode + '/confirm-received', {}, dTok);
     const dNotifs = store.loadDb().notifications.filter((n) => n.orderCode === dCode && /DISPUTE/.test(n.type));
-    assert(dNoTok.status === 403 && dOpen.status === 201 && dTwice.data.code === 'DISPUTE_OPEN' && dComplete.status === 409 && dComplete.data.code === 'DISPUTE_OPEN' && dRow && dNoNote.data.code === 'DISPUTE_NOTE_REQUIRED' && dResolve.data.dispute.refundAmount === 50000 && dComplete2.status === 200 && dRecv.data.ok === true && dNotifs.length === 4, '136. Customer dispute (tracking token required) blocks completion until Admin records the outcome/refund; both sides are notified; customer can confirm receipt');
+    assert(dNoTok.status === 403 && dOpen.status === 201 && dTwice.data.code === 'DISPUTE_OPEN' && dComplete.status === 409 && dComplete.data.code === 'DISPUTE_OPEN' && dRow && dNoNote.data.code === 'DISPUTE_NOTE_REQUIRED' && dUnpaid.data.code === 'REFUND_PAYMENT_UNVERIFIED' && dTooMuch.data.code === 'REFUND_AMOUNT_INVALID' && dResolve.data.dispute.refundAmount === 10000 && dComplete2.status === 200 && dRecv.data.ok === true && dNotifs.length === 4, '136. Customer dispute (tracking token required) blocks completion until Admin records the outcome/refund; both sides are notified; customer can confirm receipt');
 
     const bk = await req('/api/admin/backups', { method: 'POST', headers: admH, body: '{}' });
     const bkList = await req('/api/admin/backups', { headers: admH });
     const bkPath = path.join(ops.backupDir(store.DB_PATH), bk.data.backup.file);
     const restoredPath = tempSqlitePath.replace(/\.sqlite$/, '-restored.sqlite');
-    const rs = ops.restoreDb(bkPath, restoredPath);
+    const rs = await ops.restoreDb(bkPath, restoredPath);
     const Database = require('better-sqlite3');
     const rdb = new Database(restoredPath, { readonly: true });
     const restoredShops = rdb.prepare('SELECT count(*) AS c FROM shops').get().c;
     rdb.close();
     fs.writeFileSync(bkPath + '.bad.sqlite', 'not a database');
     let badRejected = false;
-    try { ops.restoreDb(bkPath + '.bad.sqlite', restoredPath + '.x'); } catch (_) { badRejected = true; }
+    try { await ops.restoreDb(bkPath + '.bad.sqlite', restoredPath + '.x'); } catch (_) { badRejected = true; }
     assert(bk.status === 201 && bkList.data.backups.some((b) => b.file === bk.data.backup.file) && rs.ok && restoredShops === store.loadDb().shops.length && badRejected && !fs.existsSync(restoredPath + '.x'), '137. Online SQLite backup passes an integrity check and restores to an identical copy; a corrupt file is refused');
-    for (const f of [restoredPath, restoredPath + '-wal', restoredPath + '-shm']) fs.rmSync(f, { force: true });
+
+    const foreign = tempSqlitePath.replace(/\.sqlite$/, '-foreign.sqlite');
+    const fdb = new Database(foreign);
+    fdb.exec('CREATE TABLE x (a)');
+    fdb.close();
+    let schemaErr = '';
+    try { await ops.restoreDb(foreign, restoredPath); } catch (err) { schemaErr = err.message; }
+    fs.writeFileSync(ops.lockPath(restoredPath), String(process.pid));
+    let lockErr = '';
+    try { await ops.restoreDb(bkPath, restoredPath); } catch (err) { lockErr = err.message; }
+    fs.rmSync(ops.lockPath(restoredPath), { force: true });
+    const rs2 = await ops.restoreDb(bkPath, restoredPath);
+    assert(/BACKUP_SCHEMA_MISMATCH/.test(schemaErr) && /SERVER_RUNNING/.test(lockErr) && rs2.safety && fs.existsSync(rs2.safety) && ops.serverRunning(store.DB_PATH) === process.pid, '141. Restore refuses a non-app database and a running server, and saves the current database before replacing it');
+    for (const f of fs.readdirSync(path.dirname(restoredPath)).filter((x) => x.startsWith(path.basename(restoredPath)) || x.startsWith(path.basename(foreign)))) fs.rmSync(path.join(path.dirname(restoredPath), f), { force: true });
     fs.rmSync(ops.backupDir(store.DB_PATH), { recursive: true, force: true });
 
-    assert(ops.parseTrustProxy(undefined) === false && ops.parseTrustProxy('1') === 1 && ops.parseTrustProxy('true') === true && JSON.stringify(ops.parseTrustProxy('loopback, 10.0.0.0/8')) === '["loopback","10.0.0.0/8"]', '138. TRUST_PROXY: off by default (direct clients), hop count or subnet list behind nginx/Cloudflare');
+    const tok81 = await verifyPhone('0911000081');
+    const pOrd = await mkOrder({ phoneToken: tok81 }, '0911000081', 2);
+    const pCode = pOrd.data.order.orderCode;
+    const pTok = { 'x-tracking-token': pOrd.data.trackingToken };
+    await complete(pCode);
+    const balBefore = (await post('/api/loyalty/balance', { shopId: v44Shop, customerPhone: '0911000081' }, { 'x-phone-token': tok81 })).data.balance;
+    const pRow = async () => (await req('/api/admin/disputes', { headers: admH })).data.disputes.find((x) => x.code === pCode);
+    const resolveP = async (body) => req('/api/admin/disputes/order/' + (await pRow()).id, { method: 'PATCH', headers: admH, body: JSON.stringify(body) });
+    await post('/api/orders/' + pCode + '/dispute', { type: 'DAMAGED', reason: 'Bia móp hết cả thùng' }, pTok);
+    const pFull = await resolveP({ resolution: 'REFUNDED', refundAmount: pOrd.data.order.totalAmount, note: 'Hoàn toàn bộ' });
+    const balAfter = (await post('/api/loyalty/balance', { shopId: v44Shop, customerPhone: '0911000081' }, { 'x-phone-token': tok81 })).data.balance;
+    await post('/api/orders/' + pCode + '/dispute', { type: 'OTHER', reason: 'Khiếu nại lần hai' }, pTok);
+    const pAgain = await resolveP({ resolution: 'REFUNDED', refundAmount: 1000, note: 'Hoàn thêm' });
+    await resolveP({ resolution: 'RESOLVED', note: 'Đã giải thích' });
+    await post('/api/orders/' + pCode + '/dispute', { type: 'OTHER', reason: 'Khiếu nại lần ba' }, pTok);
+    await resolveP({ resolution: 'REJECTED', note: 'Không có căn cứ' });
+    const p4 = await post('/api/orders/' + pCode + '/dispute', { type: 'OTHER', reason: 'Khiếu nại lần bốn' }, pTok);
+    const pDb = store.loadDb().orders.find((o) => o.orderCode === pCode);
+    assert(balBefore > 0 && pFull.data.dispute.pointsReversed === balBefore && balAfter === 0 && pAgain.data.code === 'REFUND_AMOUNT_INVALID' && p4.data.code === 'DISPUTE_LIMIT' && pDb.disputeHistory.length === 2 && pDb.refunds.length === 1 && pDb.refundedAmount === pOrd.data.order.totalAmount, '142. Refund is capped at the amount paid (no double refund), takes back the points the order earned, and every dispute is kept in history (max 3)');
+
+    const qOrd = await mkOrder({ paymentMethod: 'TRANSFER_ON_DELIVERY' }, '0911000082', 1);
+    const cOrd = await mkOrder({}, '0911000083', 1);
+    const qDisp = await post('/api/orders/' + qOrd.data.order.orderCode + '/dispute', { type: 'PAYMENT', reason: 'Đã chuyển khoản nhưng shop chưa xác nhận' }, { 'x-tracking-token': qOrd.data.trackingToken });
+    const cDisp = await post('/api/orders/' + cOrd.data.order.orderCode + '/dispute', { type: 'PAYMENT', reason: 'Thử khiếu nại COD chưa xác nhận' }, { 'x-tracking-token': cOrd.data.trackingToken });
+    assert(qDisp.status === 201 && cDisp.data.code === 'INVALID_STATE', '143. A customer who already transferred money can raise a PAYMENT dispute before the shop confirms; unconfirmed COD orders cannot');
+
+    const admTok = adm.data.token.split('.')[1];
+    const admPayload = JSON.parse(Buffer.from(admTok, 'base64url').toString('utf8'));
+    const legacy = await post('/api/auth/login', { login: '0905822022', password: '123456' });
+    const ghost1 = await post('/api/auth/login', { login: '0905999999', password: 'whatever-123' });
+    const tooHigh = await req('/api/shops/me/errand-settings', { method: 'PUT', headers: v44H, body: JSON.stringify({ unverifiedMaxValue: 5000000 }) });
+    const feeErr = await post('/api/errands', { ...errBase, customerPhone: '0911000091', items: [{ name: 'Gạo', quantity: 1 }] });
+    const feeQuote = await req('/api/shops/me/errands/' + feeErr.data.errand.id + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 100000 }], serviceFee: 50000, shippingFee: 100000 }) });
+    const keepDir = path.join(path.dirname(tempSqlitePath), 'keep-' + process.pid);
+    await ops.backupDb(store.DB_PATH, keepDir, 'abc');
+    await new Promise((r) => setTimeout(r, 5));
+    await ops.backupDb(store.DB_PATH, keepDir, 'abc');
+    const kept = ops.listBackups(keepDir).length;
+    fs.rmSync(keepDir, { recursive: true, force: true });
+    const pwAudit = store.loadDb().auditLogs.some((a) => a.action === 'PASSWORD_CHANGED' && a.shopId === strongReg.data.shop.id);
+    assert(admPayload.exp - admPayload.iat <= 12 * 3600 * 1000 && legacy.status === 200 && legacy.data.mustChangePassword === true && ghost1.status === 401 && tooHigh.data.code === 'INVALID_ERRAND_SETTINGS' && feeQuote.data.code === 'ERRAND_FEES_OVER_LIMIT' && kept === 2 && pwAudit, '144. Admin token lasts 12h; legacy short passwords are flagged for a forced change; unverified errand ceiling and fee cap are platform-enforced; a bad BACKUP_KEEP never deletes backups; password changes are audited');
+
+    let trustAllRefused = false;
+    try { ops.parseTrustProxy('true'); } catch (_) { trustAllRefused = true; }
+    assert(ops.parseTrustProxy(undefined) === false && ops.parseTrustProxy('1') === 1 && trustAllRefused && JSON.stringify(ops.parseTrustProxy('loopback, 10.0.0.0/8')) === '["loopback","10.0.0.0/8"]', '138. TRUST_PROXY: off by default (direct clients), hop count or subnet list behind nginx/Cloudflare; "true" (trust everyone) is refused');
 
     aiReply = { ok: true, json: async () => ({ choices: [{ message: { content: 'Shop gần nhất có bia Tiger.' } }], usage: { prompt_tokens: 5000000, completion_tokens: 10 } }) };
     const over = await chat();
@@ -1555,9 +1627,11 @@ function assert(cond, msg) {
     const haltSummary = (await req('/api/admin/ai-config', { headers: admH })).data.budget;
     aiReply = { ok: true, json: async () => ({ choices: [{ message: { content: 'Shop gần nhất có bia Tiger.' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }) };
     await putAi({ dailyBudgetUsd: 100, monthlyBudgetUsd: 100 });
+    const stillHalted = await chat();
+    await putAi({ resumeBudget: true });
     const resumed = await chat();
     const gm = ai.geminiGeneration('gemini-2.5-flash');
-    assert(overEntry.status === 'OVER_RESERVE' && halted.data.mode !== 'ai' && halted.data.note === 'AI_BUDGET_HALTED' && callsAfterHalt === callsHalt && haltSummary && haltSummary.halted && resumed.data.mode === 'ai' && gm.thinkingConfig.thinkingBudget === 0 && ai.geminiGeneration('gemini-1.5-flash').thinkingConfig === undefined, '139. Real usage above the reservation stops paid AI immediately until Admin re-saves the settings; Gemini thinking is capped explicitly');
+    assert(overEntry.status === 'OVER_RESERVE' && halted.data.mode !== 'ai' && halted.data.note === 'AI_BUDGET_HALTED' && callsAfterHalt === callsHalt && haltSummary && haltSummary.halted && stillHalted.data.note === 'AI_BUDGET_HALTED' && resumed.data.mode === 'ai' && gm.thinkingConfig.thinkingBudget === 0 && ai.geminiGeneration('gemini-1.5-flash').thinkingConfig === undefined, '139. Real usage above the reservation stops paid AI immediately until Admin explicitly resumes it (a normal save does not); Gemini thinking is capped explicitly');
 
     const susErr = await post('/api/errands', { ...errBase, customerPhone: '0911000074', items: [{ name: 'Gạo ST25', quantity: 1 }] });
     const sId = susErr.data.errand.id;

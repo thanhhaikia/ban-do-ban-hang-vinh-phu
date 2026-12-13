@@ -793,7 +793,7 @@
                   <div class="form-row-2">
                     <div class="form-group">
                       <label for="regPassword">Mật khẩu quản lý <span class="req">*</span></label>
-                      <input type="password" id="regPassword" required minlength="4" placeholder="Tối thiểu 6 ký tự" />
+                      <input type="password" id="regPassword" required minlength="10" placeholder="Tối thiểu 10 ký tự" />
                     </div>
                     <div class="form-group">
                       <label for="regBusinessCode">Mã hộ KD / Mã số thuế</label>
@@ -1481,6 +1481,16 @@
                       <input type="text" id="profBankAccountName" />
                     </div>
                   </div>
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="profCurrentPassword">Mật khẩu hiện tại (chỉ khi đổi mật khẩu)</label>
+                  <input type="password" id="profCurrentPassword" autocomplete="current-password" />
+                </div>
+                <div class="form-group">
+                  <label for="profNewPassword">Mật khẩu mới (tối thiểu 10 ký tự)</label>
+                  <input type="password" id="profNewPassword" minlength="10" autocomplete="new-password" />
                 </div>
               </div>
 

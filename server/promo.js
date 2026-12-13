@@ -499,5 +499,6 @@ module.exports = {
   commitPromotions,
   releasePromotions,
   earnPointsForOrder,
+  addLedgerEntry,
   normalizePrizePolicy
 };

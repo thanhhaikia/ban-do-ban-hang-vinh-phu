@@ -7,6 +7,9 @@
 const crypto = require('crypto');
 const { loadDb, saveDb, DB_PATH } = require('./store');
 const ops = require('./ops');
+const { totals: errandTotals } = require('./routes-v45');
+const { addLedgerEntry } = require('./promo');
+const MAX_DISPUTES = 3;
 
 const DISPUTE_TYPES = ['NOT_RECEIVED', 'WRONG_ITEM', 'DAMAGED', 'OVERCHARGED', 'PAYMENT', 'OTHER'];
 const RESOLUTIONS = ['REFUNDED', 'RESOLVED', 'REJECTED'];
@@ -25,14 +28,22 @@ module.exports = function registerV462Routes(app, deps) {
     order: {
       find: (db, code) => findOrderByCodeOrId(db, code),
       code: (o) => o.orderCode,
-      // a dispute can be raised once the shop has accepted the order, or on a cancelled order that was paid
-      canDispute: (o) => ['CONFIRMED', 'SHIPPING', 'COMPLETED'].includes(o.status) || (o.status === 'CANCELLED' && o.paymentStatus === 'PAID'),
+      // once the shop accepted the order, on a cancelled paid order, or a prepaid (non-COD) order the shop never confirmed
+      canDispute: (o, type) =>
+        ['CONFIRMED', 'SHIPPING', 'COMPLETED'].includes(o.status) ||
+        (o.status === 'CANCELLED' && o.paymentStatus === 'PAID') ||
+        (type === 'PAYMENT' && ['PENDING', 'CANCELLED'].includes(o.status) && o.paymentMethod !== 'CASH_COD'),
+      paidTotal: (o) => Number(o.totalAmount) || 0,
       canConfirm: (o) => ['SHIPPING', 'COMPLETED'].includes(o.status)
     },
     errand: {
       find: (db, code) => (db.errands || []).find((e) => e.code === String(code || '').trim().toUpperCase()) || null,
       code: (e) => e.code,
       canDispute: (e) => ['ACCEPTED', 'BUYING', 'DELIVERING', 'COMPLETED'].includes(e.status),
+      paidTotal: (e) => {
+        const t = errandTotals(e);
+        return t.actualTotal != null ? t.actualTotal : t.quotedTotal;
+      },
       canConfirm: (e) => ['DELIVERING', 'COMPLETED'].includes(e.status)
     }
   };
@@ -73,12 +84,18 @@ module.exports = function registerV462Routes(app, deps) {
     app.post(`${base}/dispute`, limiter, (req, res) => {
       const { db, rec } = customerRecord(req, res, kind);
       if (!rec) return;
-      if (!kinds[kind].canDispute(rec)) return res.status(400).json({ error: 'Đơn ở trạng thái này chưa thể khiếu nại.', code: 'INVALID_STATE' });
-      if (rec.dispute && rec.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại chờ xử lý.', code: 'DISPUTE_OPEN' });
       const b = req.body || {};
       const type = DISPUTE_TYPES.includes(b.type) ? b.type : 'OTHER';
+      if (!kinds[kind].canDispute(rec, type)) return res.status(400).json({ error: 'Đơn ở trạng thái này chưa thể khiếu nại.', code: 'INVALID_STATE' });
+      if (rec.dispute && rec.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại chờ xử lý.', code: 'DISPUTE_OPEN' });
+      const history = Array.isArray(rec.disputeHistory) ? rec.disputeHistory : [];
+      if (history.length + (rec.dispute ? 1 : 0) >= MAX_DISPUTES) {
+        return res.status(429).json({ error: 'Đơn đã khiếu nại tối đa 3 lần, vui lòng liên hệ Ban quản trị.', code: 'DISPUTE_LIMIT' });
+      }
       const reason = clean(b.reason, 500);
       if (reason.length < 5) return res.status(400).json({ error: 'Vui lòng mô tả sự cố (ít nhất 5 ký tự).', code: 'DISPUTE_REASON_REQUIRED' });
+      // a closed dispute is kept in history, never overwritten
+      if (rec.dispute) rec.disputeHistory = [...history, rec.dispute];
       rec.dispute = { id: `dsp_${crypto.randomBytes(6).toString('hex')}`, status: 'OPEN', type, reason, openedAt: new Date().toISOString() };
       const code = kinds[kind].code(rec);
       const casts = [
@@ -105,9 +122,11 @@ module.exports = function registerV462Routes(app, deps) {
           code: kinds[kind].code(r),
           shopName: shopName(r.shopId),
           status: r.status,
-          totalAmount: kind === 'order' ? r.totalAmount : r.actualTotal || r.quotedTotal || 0,
+          totalAmount: kinds[kind].paidTotal(r),
           paymentMethod: r.paymentMethod,
           paymentStatus: r.paymentStatus,
+          refundedAmount: r.refundedAmount || 0,
+          previousDisputes: (r.disputeHistory || []).length,
           customerConfirmedAt: r.customerConfirmedAt || null,
           dispute: r.dispute
         });
@@ -128,9 +147,36 @@ module.exports = function registerV462Routes(app, deps) {
     if (!RESOLUTIONS.includes(b.resolution)) return res.status(400).json({ error: `Kết quả phải là ${RESOLUTIONS.join(' / ')}.`, code: 'DISPUTE_RESOLUTION_INVALID' });
     const note = clean(b.note, 500);
     if (!note) return res.status(400).json({ error: 'Ghi chú cách xử lý để khách và shop nắm.', code: 'DISPUTE_NOTE_REQUIRED' });
-    const refund = b.resolution === 'REFUNDED' ? Math.max(0, Math.round(Number(b.refundAmount) || 0)) : 0;
-    Object.assign(rec.dispute, { status: 'CLOSED', resolution: b.resolution, note, refundAmount: refund, resolvedAt: new Date().toISOString() });
+    let refund = 0;
+    let refundRow = null;
+    let reversed = 0;
     const code = kinds[kind].code(rec);
+    if (b.resolution === 'REFUNDED') {
+      // money must have been received: either marked PAID, or Admin confirms the bank statement shows the transfer
+      if (rec.paymentStatus !== 'PAID' && b.paymentVerified !== true) {
+        return res.status(400).json({ error: 'Đơn chưa ghi nhận đã thu tiền. Chỉ hoàn tiền khi đã đối chiếu sao kê thấy khách đã trả (tick "đã đối chiếu").', code: 'REFUND_PAYMENT_UNVERIFIED' });
+      }
+      refund = Math.round(Number(b.refundAmount));
+      const remaining = kinds[kind].paidTotal(rec) - (Number(rec.refundedAmount) || 0);
+      if (!Number.isFinite(refund) || refund <= 0 || refund > remaining) {
+        return res.status(400).json({ error: `Số tiền hoàn phải từ 1đ đến ${Math.max(0, remaining).toLocaleString('vi-VN')}đ (giá trị đơn trừ phần đã hoàn).`, code: 'REFUND_AMOUNT_INVALID' });
+      }
+      refundRow = { id: `rf_${crypto.randomBytes(6).toString('hex')}`, disputeId: rec.dispute.id, amount: refund, paymentVerified: rec.paymentStatus === 'PAID' ? 'PAID' : 'ADMIN_CONFIRMED', note, at: new Date().toISOString() };
+      rec.refunds = [...(rec.refunds || []), refundRow];
+      rec.refundedAmount = (Number(rec.refundedAmount) || 0) + refund;
+      // take back the spendable points this order earned, in proportion to the money returned
+      if (kind === 'order' && Number(rec.pointsEarned) > 0) {
+        const earn = (db.pointsLedger || []).find((e) => e.eventKey === `EARN:${rec.id}` && e.verified === true);
+        const total = kinds[kind].paidTotal(rec);
+        const already = (db.pointsLedger || []).filter((e) => e.orderId === rec.id && e.type === 'REFUND_REVERSAL').reduce((s, e) => s - e.points, 0);
+        const target = earn && total > 0 ? Math.min(earn.points, Math.floor((earn.points * rec.refundedAmount) / total)) : 0;
+        reversed = Math.max(0, target - already);
+        if (reversed > 0) {
+          addLedgerEntry(db, { shopId: rec.shopId, customerPhone: earn.customerPhone, orderId: rec.id, orderCode: code, type: 'REFUND_REVERSAL', points: -reversed, verified: true, eventKey: `REFUND:${refundRow.id}` });
+        }
+      }
+    }
+    Object.assign(rec.dispute, { status: 'CLOSED', resolution: b.resolution, note, refundAmount: refund, refundId: refundRow ? refundRow.id : null, pointsReversed: reversed, resolvedAt: new Date().toISOString() });
     const label = { REFUNDED: `Hoàn tiền ${refund.toLocaleString('vi-VN')}đ`, RESOLVED: 'Đã giải quyết', REJECTED: 'Không chấp nhận khiếu nại' }[b.resolution];
     const casts = [
       notify(db, kind, rec, 'CUSTOMER', 'DISPUTE_RESOLVED', `Khiếu nại #${code}: ${label}`, note),
@@ -143,13 +189,15 @@ module.exports = function registerV462Routes(app, deps) {
   });
 
   app.get('/api/admin/backups', requireAdmin, (req, res) => {
-    res.json({ backups: ops.listBackups(ops.backupDir(DB_PATH)).slice(0, 30), lastBackup: (req.db.meta || {}).lastBackup || null });
+    const meta = req.db.meta || {};
+    res.json({ backups: ops.listBackups(ops.backupDir(DB_PATH)).slice(0, 30), lastBackup: meta.lastBackup || null, lastBackupError: meta.lastBackupError || null });
   });
   app.post('/api/admin/backups', requireAdmin, async (req, res) => {
     try {
       const r = await ops.backupDb(DB_PATH, ops.backupDir(DB_PATH), Number(process.env.BACKUP_KEEP) || 14);
       const db = loadDb();
       db.meta.lastBackup = { file: r.file, size: r.size, at: new Date().toISOString() };
+      delete db.meta.lastBackupError;
       recordAuditLog(db, { actor: 'admin', action: 'BACKUP_CREATED', detail: `${r.file} (${r.size} bytes)` });
       saveDb(db);
       res.status(201).json({ backup: { file: r.file, size: r.size, tables: r.tables } });

@@ -414,7 +414,9 @@ function reserveBudget(db, cfg, estInput) {
   if (st.daySpentNano + held + max > dayLimit) return { ok: false, reason: 'AI_BUDGET_DAY' };
   if (st.monthSpentNano + held + max > monthLimit) return { ok: false, reason: 'AI_BUDGET_MONTH' };
   const id = crypto.randomBytes(8).toString('hex');
-  st.reserved[id] = { nano: max, at: Date.now(), day: st.day, month: st.month };
+  // snapshot the prices: settlement uses the prices the call was reserved with
+  const price = { inputPricePerM: cfg.inputPricePerM, outputPricePerM: cfg.outputPricePerM, cachedPricePerM: cfg.cachedPricePerM };
+  st.reserved[id] = { nano: max, at: Date.now(), day: st.day, month: st.month, price };
   return { ok: true, id, max };
 }
 function settleBudget(db, cfg, id, usage, opts = {}) {
@@ -424,10 +426,12 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   const r = st.reserved[id];
   const max = r ? r.nano : 0;
   delete st.reserved[id];
-  const cost = usage ? costNano(cfg, usage) : charge === 'max' ? max : 0;
-  // charge the day/month the call was reserved in (a call can straddle midnight)
-  if (!r || r.day === st.day) st.daySpentNano += cost;
-  if (!r || r.month === st.month) st.monthSpentNano += cost;
+  const cost = usage ? costNano(r && r.price ? { ...cfg, ...r.price } : cfg, usage) : charge === 'max' ? max : 0;
+  // charge the day/month the call was reserved in (a call can straddle midnight);
+  // no reservation left = it expired and was already charged in full, so do not charge twice
+  if (r && r.day === st.day) st.daySpentNano += cost;
+  if (r && r.month === st.month) st.monthSpentNano += cost;
+  if (!r) status = 'LATE_SETTLE';
   if (usage && r && cost > max) {
     // real usage exceeded the conservative reservation: stop paid AI until Admin reviews prices/limits
     status = 'OVER_RESERVE';

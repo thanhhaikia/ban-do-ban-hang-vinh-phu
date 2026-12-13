@@ -2,6 +2,17 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.3 — Sửa 5 P0 của C và các P1 của D ở v4.6.2
+- **Đổi mật khẩu**: bắt buộc nhập mật khẩu hiện tại (`CURRENT_PASSWORD_REQUIRED`), ghi nhật ký `PASSWORD_CHANGED` và gửi thông báo bảo mật cho shop. Đổi xong thì đóng ngay mọi luồng thông báo (SSE) đang mở của shop; mỗi nhịp heartbeat SSE kiểm tra lại shop bị khóa / đổi mật khẩu thì ngắt.
+- **Đăng nhập**: khóa sai mật khẩu theo tài khoản (SĐT hay email đều chung một khóa). Login không tồn tại vẫn so hash giả để không lộ tài khoản qua thời gian phản hồi. Tài khoản còn mật khẩu ngắn được đánh dấu `mustChangePassword`; ở production chỉ được xem và đổi mật khẩu (`PASSWORD_CHANGE_REQUIRED`). Token Admin còn 12 giờ.
+- **Hoàn tiền**: chỉ hoàn khi đơn đã ghi nhận thu tiền hoặc Admin xác nhận đã đối chiếu sao kê. Số tiền phải từ 1đ tới giá trị đơn trừ phần đã hoàn (không hoàn trùng). Mỗi lần hoàn lưu bản ghi riêng `refunds[]`. Điểm thưởng đơn đã tích bị trừ theo tỷ lệ tiền hoàn. Tổng tiền đơn mua hộ tính đúng từ hóa đơn/báo giá.
+- **Khiếu nại**: khiếu nại đã đóng được giữ trong `disputeHistory`, tối đa 3 lần mỗi đơn. Khách chuyển khoản trước có thể khiếu nại "thanh toán" kể cả khi shop chưa xác nhận đơn (không áp dụng COD).
+- **Khôi phục**: kiểm tra đúng bảng của ứng dụng (`BACKUP_SCHEMA_MISMATCH`), từ chối khi máy chủ đang chạy (file khóa `<db>.lock` + pid), tự lưu bản hiện tại `*.pre-restore-*` trước khi thay, ghi file tạm độc quyền + fsync. `BACKUP_KEEP` sai không bao giờ xóa bản sao lưu. Sao lưu tự động lỗi thì ghi nhật ký và hiện cảnh báo đỏ ở `/admin`.
+- **Proxy**: `TRUST_PROXY=true` bị từ chối khi khởi động; subnet sai làm máy chủ không khởi động.
+- **Đi chợ hộ**: trần nền tảng cho hạn mức chưa OTP 1.000.000đ (shop không vượt được); khách chưa OTP thì tổng phí mua hộ + phí giao tối đa 100.000đ. Đơn cũ không lưu hạn mức dùng hạn mức chưa OTP. "Khách quen" chỉ tính đơn trước đã xác minh OTP và đã thanh toán. Sau xử lý ảnh hóa đơn kiểm tra lại phiên (tokenVersion) và khiếu nại đang mở.
+- **AI**: lưu cấu hình không tự mở lại AI đã ngắt; Admin phải bấm "Mở lại AI". Quyết toán dùng giá chụp lúc giữ trước. Phần giữ trước đã hết hạn (đã tính đủ) không bị tính lần hai.
+- QA: 144/144 (thêm 141–144, cập nhật 132, 136–139, 117).
+
 ## v4.6.2 — Sửa 4 lỗi P0 Swarm D và 2 điểm Swarm C nêu ở v4.6.1
 - **Tài khoản shop**: mật khẩu tối thiểu 10 ký tự khi đăng ký và khi đổi. Sai mật khẩu 5 lần trong 15 phút khóa đăng nhập tài khoản đó 15 phút (`LOGIN_LOCKED`). Giới hạn theo IP cho đăng nhập, đăng ký và tạo đơn. Đổi mật khẩu thu hồi mọi phiên cũ (`tokenVersion`, `TOKEN_REVOKED`), thiết bị vừa đổi nhận phiên mới. Tài khoản cũ mật khẩu ngắn vẫn đăng nhập được, nên đổi trước khi chạy thật.
 - **Đi chợ hộ**: chưa xác minh OTP thì tiền hàng tối đa 300.000đ (shop chỉnh được, `unverifiedMaxValue`); có OTP mới được hạn mức khách mới/khách quen. Yêu cầu gửi bằng SĐT chưa xác minh không chiếm hạn mức 2 yêu cầu đang mở của chủ số thật khi họ xác minh OTP.

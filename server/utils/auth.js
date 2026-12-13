@@ -29,12 +29,12 @@ function verifyPassword(password, storedHash) {
 }
 
 // tv = the shop's tokenVersion: bumping it (password change) revokes every older token
-function createToken(shopId, secret, tv = 0) {
+function createToken(shopId, secret, tv = 0, ttlMs = TOKEN_TTL_MS) {
   const payloadObj = {
     sub: shopId,
     tv: Number(tv) || 0,
     iat: Date.now(),
-    exp: Date.now() + TOKEN_TTL_MS,
+    exp: Date.now() + ttlMs,
     jti: crypto.randomBytes(8).toString('hex')
   };
   const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');

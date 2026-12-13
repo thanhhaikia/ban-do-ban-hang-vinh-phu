@@ -45,6 +45,9 @@ function safeEqual(a, b) {
   return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
+// platform ceilings for requests whose phone is not OTP-verified (a shop cannot raise them)
+const UNVERIFIED_CEILING = Math.max(0, Number(process.env.ERRAND_UNVERIFIED_CEILING) || 1000000);
+const UNVERIFIED_FEES_MAX = Math.max(0, Number(process.env.ERRAND_UNVERIFIED_FEES_MAX) || 100000);
 function errandSettings(shop) {
   const e = shop.errand || {};
   return {
@@ -53,7 +56,7 @@ function errandSettings(shop) {
     maxGoodsValue: money(e.maxGoodsValue) ?? 2000000,
     newCustomerMaxValue: money(e.newCustomerMaxValue) ?? 1000000,
     // phone not proven by OTP: anyone could type someone else's number, so keep the exposure small
-    unverifiedMaxValue: money(e.unverifiedMaxValue) ?? 300000,
+    unverifiedMaxValue: Math.min(money(e.unverifiedMaxValue) ?? 300000, UNVERIFIED_CEILING),
     leadMinutes: Math.min(1440, Math.max(30, Math.round(Number(e.leadMinutes) || 120))),
     note: clean(e.note, 300),
     markets: clean(e.markets, 200)
@@ -332,8 +335,8 @@ module.exports = function registerV45Routes(app, deps) {
       return res.status(400).json({ error: 'Cần chọn nhà cung cấp và nhập API key trước khi bật trợ lý AI.', code: 'AI_KEY_REQUIRED' });
     }
     db.meta.aiConfig = r.config;
-    // saving the AI settings (after reviewing prices/limits) re-arms a budget halted by an over-reservation
-    const wasHalted = ai.resumeBudget(db);
+    // only an explicit "resume" re-arms a budget halted by an over-reservation
+    const wasHalted = req.body && req.body.resumeBudget === true ? ai.resumeBudget(db) : false;
     recordAuditLog(db, {
       actor: 'admin',
       action: 'AI_CONFIG_UPDATED',
@@ -444,6 +447,9 @@ module.exports = function registerV45Routes(app, deps) {
       if (b[k] !== undefined) {
         const v = money(b[k], 50000000);
         if (v === null) return res.status(400).json({ error: `Giá trị ${k} không hợp lệ.`, code: 'INVALID_ERRAND_SETTINGS' });
+        if (k === 'unverifiedMaxValue' && v > UNVERIFIED_CEILING) {
+          return res.status(400).json({ error: `Hạn mức khi khách chưa xác minh OTP tối đa ${UNVERIFIED_CEILING.toLocaleString('vi-VN')}đ.`, code: 'INVALID_ERRAND_SETTINGS' });
+        }
         next[k] = v;
       }
     }
@@ -518,7 +524,10 @@ module.exports = function registerV45Routes(app, deps) {
       items.push({ name, quantity: Math.round(quantity * 100) / 100, unit: clean(it.unit, 20), note: clean(it.note, 200), maxPrice });
     }
     const budget = b.budget === undefined || b.budget === '' || b.budget === null ? null : money(b.budget, 50000000);
-    const hadCompleted = (db.errands || []).some((e) => e.shopId === shop.id && e.customerPhone === customerPhone && e.status === 'COMPLETED');
+    // "returning customer" = an earlier errand that was OTP-verified, completed and paid
+    const hadCompleted = (db.errands || []).some(
+      (e) => e.shopId === shop.id && e.customerPhone === customerPhone && e.status === 'COMPLETED' && e.paymentStatus === 'PAID' && e.phoneVerified === true
+    );
     // the higher "returning customer" cap needs proof that the requester owns this phone (OTP session)
     const phoneVerified = otp.sessionValid(db, req.get('x-phone-token'), customerPhone, getAuthSecret(db));
     const returning = hadCompleted && phoneVerified;
@@ -609,8 +618,9 @@ module.exports = function registerV45Routes(app, deps) {
     if (Number(req.body && req.body.quoteVersion) !== Number(e.quoteVersion)) {
       return res.status(409).json({ error: 'Báo giá vừa được shop cập nhật, vui lòng xem lại.', code: 'ERRAND_QUOTE_CHANGED' });
     }
-    const capNow = Number(e.goodsCap);
-    if (e.goodsCap != null && totals(e).quotedGoods > capNow) {
+    // legacy requests without a stored cap fall back to the unverified cap
+    const capNow = e.goodsCap != null ? Number(e.goodsCap) : errandSettings((db.shops || []).find((s) => s.id === e.shopId) || {}).unverifiedMaxValue;
+    if (totals(e).quotedGoods > capNow) {
       return res.status(400).json({ error: `Báo giá vượt hạn mức tiền hàng ${capNow.toLocaleString('vi-VN')}đ của dịch vụ.`, code: 'ERRAND_QUOTE_OVER_LIMIT' });
     }
     e.acceptedQuote = {
@@ -681,13 +691,16 @@ module.exports = function registerV45Routes(app, deps) {
     const badSub = nextItems.find((it) => it.substitute && RESTRICTED_RE.test(fold(it.substitute)));
     if (badSub) return res.status(400).json({ error: `Món thay thế "${badSub.substitute}" thuộc nhóm không nhận mua hộ.`, code: 'ERRAND_RESTRICTED_ITEM' });
     const quotedGoods = nextItems.reduce((sum, it) => sum + (it.available ? it.quotedUnitPrice * it.quantity : 0), 0);
-    const cap = Number(e.goodsCap);
-    if (e.goodsCap != null && quotedGoods > cap) {
+    const cap = e.goodsCap != null ? Number(e.goodsCap) : errandSettings(req.shop).unverifiedMaxValue;
+    if (quotedGoods > cap) {
       return res.status(400).json({ error: `Tiền hàng báo giá ${Math.round(quotedGoods).toLocaleString('vi-VN')}đ vượt hạn mức ${cap.toLocaleString('vi-VN')}đ cho đơn này.`, code: 'ERRAND_QUOTE_OVER_LIMIT' });
     }
     const serviceFee = b.serviceFee !== undefined ? money(b.serviceFee, 500000) : e.serviceFee;
     const shippingFee = b.shippingFee !== undefined ? money(b.shippingFee, 500000) : e.shippingFee;
     if (serviceFee === null || shippingFee === null) return res.status(400).json({ error: 'Phí mua hộ / phí giao không hợp lệ.', code: 'ERRAND_QUOTE_INVALID' });
+    if (e.phoneVerified !== true && serviceFee + shippingFee > UNVERIFIED_FEES_MAX) {
+      return res.status(400).json({ error: `Khách chưa xác minh OTP: tổng phí mua hộ + phí giao tối đa ${UNVERIFIED_FEES_MAX.toLocaleString('vi-VN')}đ.`, code: 'ERRAND_FEES_OVER_LIMIT' });
+    }
     e.items = nextItems;
     e.serviceFee = serviceFee;
     e.shippingFee = shippingFee;
@@ -782,6 +795,12 @@ module.exports = function registerV45Routes(app, deps) {
       if (!liveShop || liveShop.active === false || ['suspended', 'rejected'].includes(liveShop.verificationStatus)) {
         return res.status(403).json({ error: 'Cửa hàng đang bị tạm khóa, không thể cập nhật đơn.', code: 'SHOP_SUSPENDED' });
       }
+      if (target.dispute && target.dispute.status === 'OPEN') {
+        return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
+      }
+      if ((Number(liveShop.tokenVersion) || 0) !== (Number(req.shop.tokenVersion) || 0)) {
+        return res.status(401).json({ error: 'Phiên đăng nhập đã bị thu hồi (mật khẩu vừa đổi). Vui lòng đăng nhập lại.', code: 'TOKEN_REVOKED' });
+      }
     }
     target.items.forEach((it, i) => {
       it.actualAmount = parsed[i];
@@ -862,3 +881,4 @@ module.exports = function registerV45Routes(app, deps) {
 };
 
 module.exports.reencodeReceipt = reencodeReceipt;
+module.exports.totals = totals;
