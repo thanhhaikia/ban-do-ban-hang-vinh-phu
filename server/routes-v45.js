@@ -46,8 +46,9 @@ function safeEqual(a, b) {
 }
 
 // platform ceilings for requests whose phone is not OTP-verified (a shop cannot raise them)
-const UNVERIFIED_CEILING = Math.max(0, Number(process.env.ERRAND_UNVERIFIED_CEILING) || 1000000);
-const UNVERIFIED_FEES_MAX = Math.max(0, Number(process.env.ERRAND_UNVERIFIED_FEES_MAX) || 100000);
+// env can only lower these limits, never raise them above the platform maximum
+const UNVERIFIED_CEILING = Math.min(1000000, Math.max(0, Number(process.env.ERRAND_UNVERIFIED_CEILING) || 1000000));
+const UNVERIFIED_FEES_MAX = Math.min(100000, Math.max(0, Number(process.env.ERRAND_UNVERIFIED_FEES_MAX) || 100000));
 function errandSettings(shop) {
   const e = shop.errand || {};
   return {
@@ -673,6 +674,7 @@ module.exports = function registerV45Routes(app, deps) {
     if (!['REQUESTED', 'QUOTED', 'BUYING'].includes(e.status)) {
       return res.status(400).json({ error: `Không thể báo giá ở trạng thái ${e.status}.`, code: 'ERRAND_INVALID_STATE' });
     }
+    if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại, không sửa báo giá cho tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
     const b = req.body || {};
     const lines = Array.isArray(b.lines) ? b.lines : [];
     if (lines.length !== e.items.length) return res.status(400).json({ error: 'Báo giá phải có đủ từng món.', code: 'ERRAND_QUOTE_INVALID' });
@@ -745,6 +747,8 @@ module.exports = function registerV45Routes(app, deps) {
     if (parsed.some((a) => a === null)) return res.status(400).json({ error: 'Số tiền thực tế không hợp lệ.', code: 'ERRAND_RECEIPT_INVALID' });
     const actualGoods = parsed.reduce((s, a) => s + a, 0);
     const versionBefore = e.quoteVersion;
+    const tvBefore = Number(req.shop.tokenVersion) || 0;
+    if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
     const accepted = e.acceptedQuote || totals(e);
     const lineCaps = accepted.lines || e.items.map((it) => (it.available === false ? 0 : (Number(it.quotedUnitPrice) || 0) * (Number(it.quantity) || 0)));
     const overLine = parsed.findIndex((a, i) => a > lineCaps[i]);
@@ -798,7 +802,7 @@ module.exports = function registerV45Routes(app, deps) {
       if (target.dispute && target.dispute.status === 'OPEN') {
         return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
       }
-      if ((Number(liveShop.tokenVersion) || 0) !== (Number(req.shop.tokenVersion) || 0)) {
+      if ((Number(liveShop.tokenVersion) || 0) !== tvBefore) {
         return res.status(401).json({ error: 'Phiên đăng nhập đã bị thu hồi (mật khẩu vừa đổi). Vui lòng đăng nhập lại.', code: 'TOKEN_REVOKED' });
       }
     }

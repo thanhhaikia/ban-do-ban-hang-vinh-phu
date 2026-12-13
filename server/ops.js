@@ -36,29 +36,53 @@ function verifyBackup(file) {
   }
 }
 
-// The running server holds <db>.lock with its pid; restore refuses while that process is alive
+// <db>.lock is created exclusively (O_EXCL) by the server and by restore: only one holder at a time
 const lockPath = (dbPath) => `${dbPath}.lock`;
-function writeServerLock(dbPath) {
-  fs.writeFileSync(lockPath(dbPath), String(process.pid));
-  const release = () => {
+function lockHolder(dbPath) {
+  try {
+    const [pid, label] = fs.readFileSync(lockPath(dbPath), 'utf8').split(':');
+    const n = Number(pid);
+    if (!n) return null;
+    process.kill(n, 0);
+    return { pid: n, label: label || 'server' };
+  } catch (err) {
+    return err && err.code === 'EPERM' ? { pid: -1, label: 'unknown' } : null;
+  }
+}
+function acquireLock(dbPath, label) {
+  const p = lockPath(dbPath);
+  const tag = `${process.pid}:${label}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      if (fs.readFileSync(lockPath(dbPath), 'utf8') === String(process.pid)) fs.rmSync(lockPath(dbPath), { force: true });
-    } catch (_) {
-      /* already gone */
+      const fd = fs.openSync(p, 'wx', 0o600);
+      fs.writeSync(fd, tag);
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      return () => {
+        try {
+          if (fs.readFileSync(p, 'utf8') === tag) fs.rmSync(p, { force: true });
+        } catch (_) {
+          /* already gone */
+        }
+      };
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      const h = lockHolder(dbPath);
+      if (h) throw new Error(`SERVER_RUNNING: database đang được dùng bởi pid ${h.pid} (${h.label})`);
+      fs.rmSync(p, { force: true }); // stale lock of a dead process
     }
-  };
+  }
+  throw new Error('LOCK_FAILED');
+}
+function writeServerLock(dbPath) {
+  const release = acquireLock(dbPath, 'server');
   process.once('exit', release);
   for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => process.exit(0));
+  return release;
 }
 function serverRunning(dbPath) {
-  try {
-    const pid = Number(fs.readFileSync(lockPath(dbPath), 'utf8'));
-    if (!pid) return false;
-    process.kill(pid, 0);
-    return pid;
-  } catch (err) {
-    return err && err.code === 'EPERM';
-  }
+  const h = lockHolder(dbPath);
+  return h ? h.pid : false;
 }
 
 function listBackups(dir) {
@@ -74,10 +98,20 @@ function listBackups(dir) {
     });
 }
 
+function fsyncDir(dir) {
+  try {
+    const fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+  } catch (_) {
+    /* not supported on this platform */
+  }
+}
+
 // Online backup through SQLite's backup API (consistent even while the server is writing)
 async function backupDb(dbPath, dir, keepRaw = 14) {
   const k = Number(keepRaw);
-  const keep = Number.isInteger(k) && k >= 1 ? k : 14;
+  const keepValid = Number.isInteger(k) && k >= 1;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = path.join(dir, `db-${stamp}.sqlite`);
@@ -89,34 +123,46 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
   }
   fs.chmodSync(dest, 0o600);
   const check = verifyBackup(dest);
-  for (const old of listBackups(dir).slice(keep)) fs.rmSync(path.join(dir, old.file), { force: true });
+  // an invalid BACKUP_KEEP never prunes anything
+  if (keepValid) for (const old of listBackups(dir).slice(k)) fs.rmSync(path.join(dir, old.file), { force: true });
   return { file: path.basename(dest), path: dest, size: fs.statSync(dest).size, tables: check.tables };
 }
 
-// Restore: server must be stopped; the backup is verified, the current database is saved first, then swapped atomically
+// Restore holds the exclusive lock (server cannot start meanwhile), verifies the copy, snapshots the current
+// database, swaps atomically and rolls back to the snapshot if the result does not verify
 async function restoreDb(file, dbPath) {
   verifyBackup(file);
-  const pid = serverRunning(dbPath);
-  if (pid) throw new Error(`SERVER_RUNNING: máy chủ (pid ${pid}) đang chạy, hãy dừng trước khi khôi phục`);
-  let safety = null;
-  if (fs.existsSync(dbPath)) {
-    safety = `${dbPath}.pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-    const cur = new Database(dbPath, { fileMustExist: true });
-    try {
-      await cur.backup(safety);
-    } finally {
-      cur.close();
+  const release = acquireLock(dbPath, 'restore');
+  try {
+    let safety = null;
+    if (fs.existsSync(dbPath)) {
+      safety = `${dbPath}.pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      const cur = new Database(dbPath, { fileMustExist: true });
+      try {
+        await cur.backup(safety);
+      } finally {
+        cur.close();
+      }
     }
+    const tmp = `${dbPath}.restore-tmp`;
+    fs.rmSync(tmp, { force: true });
+    fs.copyFileSync(file, tmp, fs.constants.COPYFILE_EXCL);
+    const fd = fs.openSync(tmp, 'r+');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    verifyBackup(tmp);
+    for (const ext of ['-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
+    fs.renameSync(tmp, dbPath);
+    fsyncDir(path.dirname(dbPath));
+    try {
+      return { ...verifyBackup(dbPath), safety };
+    } catch (err) {
+      if (safety) fs.copyFileSync(safety, dbPath);
+      throw new Error(`RESTORE_ROLLED_BACK: ${err.message}`);
+    }
+  } finally {
+    release();
   }
-  for (const ext of ['-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
-  const tmp = `${dbPath}.restore-tmp`;
-  fs.rmSync(tmp, { force: true });
-  fs.copyFileSync(file, tmp, fs.constants.COPYFILE_EXCL);
-  const fd = fs.openSync(tmp, 'r+');
-  fs.fsyncSync(fd);
-  fs.closeSync(fd);
-  fs.renameSync(tmp, dbPath);
-  return { ...verifyBackup(dbPath), safety };
 }
 
 const backupDir = (dbPath) => process.env.BACKUP_DIR || path.join(path.dirname(dbPath), 'backups');

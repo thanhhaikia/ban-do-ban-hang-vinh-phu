@@ -690,7 +690,7 @@
             const note = prompt('Ghi chú cách xử lý (khách và shop sẽ thấy):', '');
             if (!note) return;
             try {
-              await adminFetch(`/api/admin/disputes/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ resolution, refundAmount, note, paymentVerified }) });
+              await adminFetch(`/api/admin/disputes/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ resolution, refundAmount, note, paymentVerified, disputeId: row.dispute.id }) });
               loadDisputes();
             } catch (err) {
               alert(err.message);

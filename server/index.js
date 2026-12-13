@@ -123,9 +123,12 @@ function requireMemberShop(req, res, next) {
   if ((Number(verified.payload.tv) || 0) !== (Number(shop.tokenVersion) || 0)) {
     return res.status(401).json({ error: 'Phiên đăng nhập đã bị thu hồi (mật khẩu vừa đổi). Vui lòng đăng nhập lại.', code: 'TOKEN_REVOKED' });
   }
-  // production: an account still on a legacy short password may only read data or change its password
-  const changingPassword = req.originalUrl.split('?')[0] === '/api/shops/me' && req.body && req.body.password;
-  if (!isDevMode() && shop.mustChangePassword && req.method !== 'GET' && !changingPassword) {
+  // production: an account still on a legacy short password may only view its profile and change the password
+  const reqPath = req.originalUrl.split('?')[0];
+  const allowedWhileWeak =
+    (req.method === 'GET' && (reqPath === '/api/shops/me' || reqPath === '/api/auth/me')) ||
+    (reqPath === '/api/shops/me' && ['PUT', 'PATCH'].includes(req.method) && req.body && req.body.password);
+  if (!isDevMode() && shop.mustChangePassword && !allowedWhileWeak) {
     return res.status(403).json({ error: `Mật khẩu hiện tại quá ngắn. Vui lòng đổi mật khẩu (tối thiểu ${SHOP_PASSWORD_MIN} ký tự) trong Hồ sơ cửa hàng trước khi tiếp tục.`, code: 'PASSWORD_CHANGE_REQUIRED' });
   }
   if (!isDevMode() && shop.isDemo) {
@@ -164,7 +167,7 @@ function isOrderAccessAuthorized(req, order) {
     if (verified && verified.shopId === '__ADMIN__') return true;
     if (verified && verified.shopId === order.shopId) {
       const owner = (loadDb().shops || []).find((s) => s.id === order.shopId);
-      if (owner && (Number(verified.payload.tv) || 0) === (Number(owner.tokenVersion) || 0)) return true;
+      if (shopTokenUsable(owner, verified.payload)) return true;
     }
   }
   const suppliedToken = String(
@@ -314,6 +317,12 @@ function unregisterSseClient(channelKey, res) {
 }
 
 // password change: drop every open notification stream of the shop (devices reconnect with their own token)
+// a shop token may be used only with the current tokenVersion and (production) after a legacy short password was replaced
+function shopTokenUsable(shop, payload) {
+  if (!shop || (Number(payload && payload.tv) || 0) !== (Number(shop.tokenVersion) || 0)) return false;
+  return !(!isDevMode() && shop.mustChangePassword);
+}
+
 function closeShopStreams(shopId) {
   const set = sseClients.get(`SHOP:${shopId}`);
   if (!set) return 0;
@@ -839,6 +848,13 @@ function handleUpdateMyShop(req, res) {
     }
   }
 
+  // changing the login phone/email or the password needs the current password (a stolen token is not enough)
+  const changingLogin =
+    (body.phone !== undefined && normalizePhone(body.phone) !== normalizePhone(shop.phone)) ||
+    (body.email !== undefined && String(body.email || '').trim().toLowerCase() !== String(shop.email || '').toLowerCase());
+  if ((changingLogin || body.password) && !(body.currentPassword && verifyPassword(String(body.currentPassword), shop.passwordHash))) {
+    return res.status(400).json({ error: 'Nhập đúng mật khẩu hiện tại để đổi số điện thoại, email hoặc mật khẩu đăng nhập.', code: 'CURRENT_PASSWORD_REQUIRED' });
+  }
   if (body.phone !== undefined) {
     const nextPhone = normalizePhone(body.phone);
     if (!nextPhone || nextPhone.length < 9) {
@@ -1001,8 +1017,9 @@ function handleUpdateMyShop(req, res) {
   });
   // a password change revokes older sessions (including open notification streams); hand this device a fresh token
   if (patch.tokenVersion) {
-    closeShopStreams(shop.id);
+    // tell every open device first, then drop their streams
     if (securityNotif) broadcastNotification(`SHOP:${shop.id}`, securityNotif);
+    closeShopStreams(shop.id);
   }
   return res.json({ shop: formattedShop, ...(patch.tokenVersion ? { token: createToken(shop.id, getAuthSecret(), shop.tokenVersion) } : {}) });
 }
@@ -2365,7 +2382,7 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
     const payload = verifyToken(token, getAuthSecret());
     if (payload && payload.shopId && payload.shopId !== '__ADMIN__') {
       const shop = db.shops.find((s) => s.id === payload.shopId && s.active !== false);
-      const tvOk = shop && (Number(payload.payload.tv) || 0) === (Number(shop.tokenVersion) || 0);
+      const tvOk = shopTokenUsable(shop, payload.payload);
       if (shop && tvOk && !(!isDevMode() && shop.isDemo)) {
         channelKey = `SHOP:${shop.id}`;
         sseTv = Number(payload.payload.tv) || 0;
@@ -2413,7 +2430,7 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
       // re-check the shop on every heartbeat: suspended or password changed -> close the stream
       if (sseTv !== null) {
         const s = loadDb().shops.find((x) => `SHOP:${x.id}` === channelKey);
-        if (!s || s.active === false || ['suspended', 'rejected'].includes(s.verificationStatus) || (Number(s.tokenVersion) || 0) !== sseTv) {
+        if (!s || s.active === false || ['suspended', 'rejected'].includes(s.verificationStatus) || !shopTokenUsable(s, { tv: sseTv })) {
           clearInterval(heartbeat);
           unregisterSseClient(channelKey, res);
           return res.end();
@@ -2521,6 +2538,7 @@ app.patch('/api/admin/shops/:id/verification', requireAdmin, (req, res) => {
   const reason = String((req.body && req.body.reason) || '').trim();
   const prevStatus = shop.verificationStatus || 'approved';
   shop.verificationStatus = nextStatus;
+  if (['suspended', 'rejected'].includes(nextStatus)) closeShopStreams(shop.id);
   shop.verifiedMember = nextStatus === 'approved';
   shop.verificationNote = reason;
   shop.updatedAt = new Date().toISOString();
@@ -2667,6 +2685,19 @@ app.use((err, req, res, next) => {
 
 let serverInstance = null;
 
+// one-time: tokens issued before V4.6.4 carry no password policy, so every shop signs in again
+// (and a legacy short password is then flagged for a forced change)
+function runMigrations() {
+  const db = loadDb();
+  db.meta = db.meta || {};
+  db.meta.migrations = db.meta.migrations || {};
+  if (db.meta.migrations.v464TokenReset) return;
+  for (const s of db.shops || []) s.tokenVersion = (Number(s.tokenVersion) || 0) + 1;
+  db.meta.migrations.v464TokenReset = new Date().toISOString();
+  recordAuditLog(db, { actor: 'system', action: 'MIGRATION_V464_TOKEN_RESET', detail: `${(db.shops || []).length} shop phải đăng nhập lại` });
+  saveDb(db);
+}
+
 function startServer(port = PORT) {
   if (!isDevMode()) {
     const authSec = String(process.env.AUTH_SECRET || '').trim();
@@ -2679,10 +2710,15 @@ function startServer(port = PORT) {
       );
     }
   }
+  try {
+    require('./ops').writeServerLock(require('./store').DB_PATH);
+    runMigrations();
+  } catch (err) {
+    return Promise.reject(err);
+  }
   return new Promise((resolve, reject) => {
     const srv = app.listen(port, () => {
       serverInstance = srv;
-      require('./ops').writeServerLock(require('./store').DB_PATH);
       scheduleBackups();
       console.log(
         `[ThangDien-SalesMap] Server running at http://localhost:${srv.address().port}`

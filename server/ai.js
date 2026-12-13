@@ -387,11 +387,14 @@ function budgetState(db) {
   if (st.month !== m) Object.assign(st, { month: m, monthSpentNano: 0, monthAlerts: {} });
   st.reserved = st.reserved || {};
   const t = Date.now();
+  for (const [id, x] of Object.entries(st.expired || {})) if (t - x.at > 2 * 86400000) delete st.expired[id];
   for (const [id, r] of Object.entries(st.reserved)) {
-    // a reservation left behind by a crash is charged in full (conservative)
+    // a reservation left behind by a crash is charged in full (conservative), in the period it was made
     if (t - r.at > RESERVATION_TTL_MS) {
-      st.daySpentNano += r.nano;
-      st.monthSpentNano += r.nano;
+      if (r.day === st.day) st.daySpentNano += r.nano;
+      if (r.month === st.month) st.monthSpentNano += r.nano;
+      st.expired = st.expired || {};
+      st.expired[id] = { nano: r.nano, at: t };
       delete st.reserved[id];
     }
   }
@@ -429,9 +432,24 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   const cost = usage ? costNano(r && r.price ? { ...cfg, ...r.price } : cfg, usage) : charge === 'max' ? max : 0;
   // charge the day/month the call was reserved in (a call can straddle midnight);
   // no reservation left = it expired and was already charged in full, so do not charge twice
-  if (r && r.day === st.day) st.daySpentNano += cost;
-  if (r && r.month === st.month) st.monthSpentNano += cost;
-  if (!r) status = 'LATE_SETTLE';
+  let charged = 0;
+  if (r) {
+    charged = cost;
+    if (r.day === st.day) st.daySpentNano += cost;
+    if (r.month === st.month) st.monthSpentNano += cost;
+  } else {
+    // late settle of an expired reservation: it was charged in full already, only charge (and halt on) any excess
+    status = 'LATE_SETTLE';
+    const exp = (st.expired || {})[id];
+    if (exp && st.expired) delete st.expired[id];
+    if (exp && usage && cost > exp.nano) {
+      charged = cost - exp.nano;
+      st.daySpentNano += charged;
+      st.monthSpentNano += charged;
+      status = 'OVER_RESERVE';
+      st.halted = { at: new Date().toISOString(), reservedNano: exp.nano, costNano: cost };
+    }
+  }
   if (usage && r && cost > max) {
     // real usage exceeded the conservative reservation: stop paid AI until Admin reviews prices/limits
     status = 'OVER_RESERVE';
@@ -449,6 +467,7 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
     cachedTokens: usage ? usage.cached : null,
     reservedNano: max,
     costNano: cost,
+    chargedNano: charged,
     status: String(status).slice(0, 30)
   });
   if (db.aiUsageLedger.length > 5000) db.aiUsageLedger.splice(0, db.aiUsageLedger.length - 5000);

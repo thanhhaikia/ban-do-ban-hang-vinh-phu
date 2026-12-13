@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.4 — Sửa P0 của C và D ở v4.6.3
+- **Khóa độc quyền database**: máy chủ và lệnh khôi phục cùng tạo `<db>.lock` bằng O_EXCL. Máy chủ thứ hai hoặc khôi phục khi máy chủ đang chạy đều bị từ chối; máy chủ không khởi động được giữa lúc khôi phục. Khóa của tiến trình đã chết tự được dọn.
+- **Khôi phục an toàn hơn**: kiểm tra bản tạm trước khi thay, fsync thư mục, kiểm tra lại sau khi thay, lỗi thì tự quay về bản `*.pre-restore-*`. `BACKUP_KEEP` sai thì không xóa bản nào.
+- **Thu hồi token cũ**: lần đầu chạy V4.6.4, mọi shop phải đăng nhập lại (một lần). Production: shop còn mật khẩu ngắn chỉ xem được hồ sơ và đổi mật khẩu; token đó cũng không dùng được cho thông báo (SSE) hay tra đơn.
+- **Đổi SĐT/email đăng nhập** cũng phải nhập mật khẩu hiện tại. Thông báo đổi mật khẩu được gửi trước khi ngắt các thiết bị. Admin đình chỉ shop thì luồng thông báo của shop bị ngắt ngay.
+- **Khiếu nại/hoàn tiền**: Admin phải gửi đúng `disputeId` đang xem (`DISPUTE_CHANGED`). Đang khiếu nại thì khách không bấm "đã nhận", shop không sửa báo giá hay nộp hóa đơn mua hộ (`DISPUTE_OPEN`). Khiếu nại thanh toán trước khi shop xác nhận chỉ cho đơn VietQR trả trước. Admin tự tick "đã đối chiếu" được ghi nhật ký riêng.
+- **Điểm thưởng**: tiền đã hoàn trước khi hoàn tất làm giảm điểm được cộng theo tỷ lệ; hoàn sau khi cộng thì trừ đúng phần chênh (không trừ trùng).
+- **Ảnh hóa đơn**: tokenVersion được chụp trước khi xử lý ảnh rồi mới so lại.
+- **Đi chợ hộ**: biến môi trường chỉ hạ được trần chưa OTP (tối đa 1.000.000đ tiền hàng, 100.000đ phí).
+- **AI**: phần giữ trước hết hạn chỉ tính vào đúng ngày/tháng tạo; quyết toán muộn mà chi phí thật vượt phần đã tính thì tính phần vượt và tự ngắt AI. Sổ AI ghi riêng `chargedNano`.
+- QA: 148/148, bộ test tự kiểm tra đúng số assert mong đợi (thêm 145–148, cập nhật 136, 141–143).
+
 ## v4.6.3 — Sửa 5 P0 của C và các P1 của D ở v4.6.2
 - **Đổi mật khẩu**: bắt buộc nhập mật khẩu hiện tại (`CURRENT_PASSWORD_REQUIRED`), ghi nhật ký `PASSWORD_CHANGED` và gửi thông báo bảo mật cho shop. Đổi xong thì đóng ngay mọi luồng thông báo (SSE) đang mở của shop; mỗi nhịp heartbeat SSE kiểm tra lại shop bị khóa / đổi mật khẩu thì ngắt.
 - **Đăng nhập**: khóa sai mật khẩu theo tài khoản (SĐT hay email đều chung một khóa). Login không tồn tại vẫn so hash giả để không lộ tài khoản qua thời gian phản hồi. Tài khoản còn mật khẩu ngắn được đánh dấu `mustChangePassword`; ở production chỉ được xem và đổi mật khẩu (`PASSWORD_CHANGE_REQUIRED`). Token Admin còn 12 giờ.

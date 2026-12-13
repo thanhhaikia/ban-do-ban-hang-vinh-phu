@@ -439,7 +439,11 @@ function releasePromotions(db, order) {
 // Order completed: credit the points promised at checkout exactly once
 function earnPointsForOrder(db, order) {
   if (order.status !== 'COMPLETED' || order.paymentStatus !== 'PAID') return null;
-  const pts = Number(order.pointsToEarn) || 0;
+  // money refunded before completion reduces the points in proportion
+  const total = Number(order.totalAmount) || 0;
+  const refunded = Number(order.refundedAmount) || 0;
+  let pts = Number(order.pointsToEarn) || 0;
+  if (refunded > 0 && total > 0) pts = Math.floor((pts * Math.max(0, total - refunded)) / total);
   if (pts <= 0) return null;
   const row = addLedgerEntry(db, {
     shopId: order.shopId,

@@ -2855,7 +2855,7 @@
         </div>
 
         ${timelineHtml}
-        ${disputeHtml(order, ['SHIPPING', 'COMPLETED'].includes(order.status), ['CONFIRMED', 'SHIPPING', 'COMPLETED'].includes(order.status) || (order.status === 'CANCELLED' && order.paymentStatus === 'PAID') || (['PENDING', 'CANCELLED'].includes(order.status) && order.paymentMethod !== 'CASH_COD'), 'trackOrder')}
+        ${disputeHtml(order, ['SHIPPING', 'COMPLETED'].includes(order.status), ['CONFIRMED', 'SHIPPING', 'COMPLETED'].includes(order.status) || (order.status === 'CANCELLED' && order.paymentStatus === 'PAID') || (['PENDING', 'CANCELLED'].includes(order.status) && order.paymentMethod === 'VIETQR_NOW'), 'trackOrder')}
 
         <div class="bank-details-table">
           <div class="bank-detail-row">
@@ -3650,10 +3650,9 @@
       bankAccountName: document.getElementById('profBankAccountName').value.trim()
     };
     const newPw = document.getElementById('profNewPassword').value;
-    if (newPw) {
-      payload.password = newPw;
-      payload.currentPassword = document.getElementById('profCurrentPassword').value;
-    }
+    const curPw = document.getElementById('profCurrentPassword').value;
+    if (curPw) payload.currentPassword = curPw;
+    if (newPw) payload.password = newPw;
 
     try {
       const res = await apiRequest('/api/shops/me', {

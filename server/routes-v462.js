@@ -10,6 +10,7 @@ const ops = require('./ops');
 const { totals: errandTotals } = require('./routes-v45');
 const { addLedgerEntry } = require('./promo');
 const MAX_DISPUTES = 3;
+const PREPAID_METHODS = ['VIETQR_NOW'];
 
 const DISPUTE_TYPES = ['NOT_RECEIVED', 'WRONG_ITEM', 'DAMAGED', 'OVERCHARGED', 'PAYMENT', 'OTHER'];
 const RESOLUTIONS = ['REFUNDED', 'RESOLVED', 'REJECTED'];
@@ -32,7 +33,7 @@ module.exports = function registerV462Routes(app, deps) {
       canDispute: (o, type) =>
         ['CONFIRMED', 'SHIPPING', 'COMPLETED'].includes(o.status) ||
         (o.status === 'CANCELLED' && o.paymentStatus === 'PAID') ||
-        (type === 'PAYMENT' && ['PENDING', 'CANCELLED'].includes(o.status) && o.paymentMethod !== 'CASH_COD'),
+        (type === 'PAYMENT' && ['PENDING', 'CANCELLED'].includes(o.status) && PREPAID_METHODS.includes(o.paymentMethod)),
       paidTotal: (o) => Number(o.totalAmount) || 0,
       canConfirm: (o) => ['SHIPPING', 'COMPLETED'].includes(o.status)
     },
@@ -72,6 +73,7 @@ module.exports = function registerV462Routes(app, deps) {
       const { db, rec } = customerRecord(req, res, kind);
       if (!rec) return;
       if (!kinds[kind].canConfirm(rec)) return res.status(400).json({ error: 'Chỉ xác nhận khi shop đang giao hoặc đã giao.', code: 'INVALID_STATE' });
+      if (rec.dispute && rec.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại; Admin sẽ xác nhận kết quả.', code: 'DISPUTE_OPEN' });
       if (!rec.customerConfirmedAt) {
         rec.customerConfirmedAt = new Date().toISOString();
         const b = notify(db, kind, rec, 'SHOP', 'CUSTOMER_RECEIVED', `Khách đã nhận hàng #${kinds[kind].code(rec)}`, 'Khách xác nhận đã nhận đủ hàng.');
@@ -144,6 +146,8 @@ module.exports = function registerV462Routes(app, deps) {
     if (!rec || !rec.dispute) return res.status(404).json({ error: 'Không tìm thấy khiếu nại.' });
     if (rec.dispute.status !== 'OPEN') return res.status(409).json({ error: 'Khiếu nại đã được xử lý.', code: 'DISPUTE_CLOSED' });
     const b = req.body || {};
+    // the Admin must be acting on the dispute they are looking at (not a newer one on the same order)
+    if (b.disputeId !== rec.dispute.id) return res.status(409).json({ error: 'Khiếu nại đã thay đổi, vui lòng tải lại danh sách.', code: 'DISPUTE_CHANGED' });
     if (!RESOLUTIONS.includes(b.resolution)) return res.status(400).json({ error: `Kết quả phải là ${RESOLUTIONS.join(' / ')}.`, code: 'DISPUTE_RESOLUTION_INVALID' });
     const note = clean(b.note, 500);
     if (!note) return res.status(400).json({ error: 'Ghi chú cách xử lý để khách và shop nắm.', code: 'DISPUTE_NOTE_REQUIRED' });
@@ -161,6 +165,9 @@ module.exports = function registerV462Routes(app, deps) {
       if (!Number.isFinite(refund) || refund <= 0 || refund > remaining) {
         return res.status(400).json({ error: `Số tiền hoàn phải từ 1đ đến ${Math.max(0, remaining).toLocaleString('vi-VN')}đ (giá trị đơn trừ phần đã hoàn).`, code: 'REFUND_AMOUNT_INVALID' });
       }
+      if (rec.paymentStatus !== 'PAID') {
+        recordAuditLog(db, { actor: 'admin', action: 'REFUND_PAYMENT_VERIFIED_BY_ADMIN', shopId: rec.shopId, detail: `${kind} #${code} · Admin xác nhận đã đối chiếu sao kê · ${note.slice(0, 120)}` });
+      }
       refundRow = { id: `rf_${crypto.randomBytes(6).toString('hex')}`, disputeId: rec.dispute.id, amount: refund, paymentVerified: rec.paymentStatus === 'PAID' ? 'PAID' : 'ADMIN_CONFIRMED', note, at: new Date().toISOString() };
       rec.refunds = [...(rec.refunds || []), refundRow];
       rec.refundedAmount = (Number(rec.refundedAmount) || 0) + refund;
@@ -169,8 +176,9 @@ module.exports = function registerV462Routes(app, deps) {
         const earn = (db.pointsLedger || []).find((e) => e.eventKey === `EARN:${rec.id}` && e.verified === true);
         const total = kinds[kind].paidTotal(rec);
         const already = (db.pointsLedger || []).filter((e) => e.orderId === rec.id && e.type === 'REFUND_REVERSAL').reduce((s, e) => s - e.points, 0);
-        const target = earn && total > 0 ? Math.min(earn.points, Math.floor((earn.points * rec.refundedAmount) / total)) : 0;
-        reversed = Math.max(0, target - already);
+        // points the order is still entitled to after all refunds (same rule as earnPointsForOrder)
+        const entitled = total > 0 ? Math.floor(((Number(rec.pointsToEarn) || 0) * Math.max(0, total - rec.refundedAmount)) / total) : 0;
+        reversed = earn ? Math.max(0, earn.points - entitled - already) : 0;
         if (reversed > 0) {
           addLedgerEntry(db, { shopId: rec.shopId, customerPhone: earn.customerPhone, orderId: rec.id, orderCode: code, type: 'REFUND_REVERSAL', points: -reversed, verified: true, eventKey: `REFUND:${refundRow.id}` });
         }
