@@ -15,6 +15,8 @@ process.env.AUTH_SECRET = 'qa-ephemeral-secret-' + Date.now();
 process.env.ADMIN_USER = 'admin';
 process.env.ADMIN_PASS = 'admin123';
 process.env.OTP_IP_HOURLY = '500';
+process.env.ERRAND_IP_HOURLY = '200';
+process.env.CHAT_IP_HOURLY = '200';
 
 const { startServer } = require('../server/index');
 const ai = require('../server/ai');
@@ -64,7 +66,7 @@ function assert(cond, msg) {
       body: JSON.stringify({
         shopName: 'Out 50km',
         phone: '0905777001',
-        password: '123456',
+        password: 'Matkhau-123456',
         lat: 16.12,
         lng: 108.41
       })
@@ -77,7 +79,7 @@ function assert(cond, msg) {
       body: JSON.stringify({
         shopName: 'QA Pending Shop',
         phone: '0905777002',
-        password: '123456',
+        password: 'Matkhau-123456',
         lat: 15.66,
         lng: 108.41,
         landmark: 'Gần chợ QA',
@@ -981,7 +983,7 @@ function assert(cond, msg) {
     const admH = { Authorization: 'Bearer ' + adm.data.token };
     const v44Reg = await req('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ shopName: 'QA V44 Shop', phone: '0905777044', password: '123456', lat: 15.66, lng: 108.41, shippingMode: 'PAID', shippingFee: 15000 })
+      body: JSON.stringify({ shopName: 'QA V44 Shop', phone: '0905777044', password: 'Matkhau-v44shop', lat: 15.66, lng: 108.41, shippingMode: 'PAID', shippingFee: 15000 })
     });
     await req('/api/admin/shops/' + v44Reg.data.shop.id + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'approved' }) });
     const v44H = { Authorization: 'Bearer ' + v44Reg.data.token };
@@ -1475,6 +1477,101 @@ function assert(cond, msg) {
     otpMod.setNow(null);
     await req('/api/admin/sms-config', { method: 'PUT', headers: admH, body: JSON.stringify({ clearKey: true, enabled: false }) });
     assert(useOld.data.code === 'OTP_INVALID' && useNew.status === 200 && smsOtp.status === 200 && smsTest.status === 503 && smsTest.data.code === 'OTP_DAILY_LIMIT', '130. A new OTP invalidates the previous one; Admin test SMS shares the same daily SMS quota');
+
+    {
+    // ---------------- V4.6.2 (Swarm D/C review of 35f8b55) ----------------
+    const ops = require('../server/ops');
+    const weakReg = await post('/api/auth/register', { shopName: 'QA Weak', phone: '0905888130', password: '1988abc', lat: 15.66, lng: 108.41 });
+    const strongReg = await post('/api/auth/register', { shopName: 'QA Strong 462', phone: '0905888131', password: 'StrongPass131', lat: 15.66, lng: 108.41 });
+    assert(weakReg.status === 400 && weakReg.data.code === 'WEAK_PASSWORD' && strongReg.status === 201, '131. Shop passwords need at least 10 characters at registration');
+
+    const t1 = { Authorization: 'Bearer ' + strongReg.data.token };
+    const shortChange = await req('/api/shops/me', { method: 'PATCH', headers: t1, body: JSON.stringify({ password: 'short1' }) });
+    const pwChange = await req('/api/shops/me', { method: 'PATCH', headers: t1, body: JSON.stringify({ password: 'NewStrong-132' }) });
+    const oldTok = await req('/api/shops/me', { headers: t1 });
+    const newTok = await req('/api/shops/me', { headers: { Authorization: 'Bearer ' + pwChange.data.token } });
+    assert(shortChange.data.code === 'WEAK_PASSWORD' && pwChange.status === 200 && typeof pwChange.data.token === 'string' && oldTok.status === 401 && oldTok.data.code === 'TOKEN_REVOKED' && newTok.status === 200, '132. Changing the password revokes every older token; the device that changed it gets a fresh one');
+
+    const wrong = [];
+    for (let k = 0; k < 5; k++) wrong.push((await post('/api/auth/login', { login: '0905888131', password: 'wrong-pass-' + k })).status);
+    const lockedRight = await post('/api/auth/login', { login: '0905888131', password: 'NewStrong-132' });
+    assert(wrong.every((st) => st === 401) && lockedRight.status === 429 && lockedRight.data.code === 'LOGIN_LOCKED', '133. Five wrong passwords lock that account\'s login for 15 minutes (even the right password is refused)');
+
+    const unvBig = await post('/api/errands', { ...errBase, customerPhone: '0911000071', budget: 400000, items: [{ name: 'Gạo', quantity: 1 }] });
+    const tok71 = await verifyPhone('0911000071');
+    const verBig = await post('/api/errands', { ...errBase, customerPhone: '0911000071', budget: 400000, items: [{ name: 'Gạo', quantity: 1 }] }, { 'x-phone-token': tok71 });
+    assert(unvBig.data.code === 'ERRAND_BUDGET_LIMIT' && unvBig.data.otpRequired === true && verBig.status === 201 && verBig.data.errand.goodsCap === 500000, '134. Đi chợ hộ without OTP is capped at 300.000đ; the same request with a verified phone gets the new-customer cap');
+
+    const victim = { ...errBase, customerPhone: '0911000072', items: [{ name: 'Rau', quantity: 1 }] };
+    const fake1 = await post('/api/errands', victim);
+    const fake2 = await post('/api/errands', victim);
+    const fake3 = await post('/api/errands', victim);
+    const tok72 = await verifyPhone('0911000072');
+    const owner = await post('/api/errands', victim, { 'x-phone-token': tok72 });
+    assert(fake1.status === 201 && fake2.status === 201 && fake3.status === 429 && owner.status === 201 && owner.data.errand.phoneVerified === true, '135. Requests typed with someone else\'s number cannot use up the real owner\'s open-request quota');
+
+    const dOrd = await mkOrder({}, '0911000073', 1);
+    const dCode = dOrd.data.order.orderCode;
+    const dTok = { 'x-tracking-token': dOrd.data.trackingToken };
+    await setStatus(dCode, 'CONFIRMED');
+    await setStatus(dCode, 'SHIPPING');
+    const dNoTok = await post('/api/orders/' + dCode + '/dispute', { type: 'WRONG_ITEM', reason: 'Giao sai loại bia' });
+    const dOpen = await post('/api/orders/' + dCode + '/dispute', { type: 'WRONG_ITEM', reason: 'Giao sai loại bia' }, dTok);
+    const dTwice = await post('/api/orders/' + dCode + '/dispute', { type: 'OTHER', reason: 'Lần hai nữa' }, dTok);
+    const dComplete = await setStatus(dCode, 'COMPLETED');
+    const dList = await req('/api/admin/disputes', { headers: admH });
+    const dRow = dList.data.disputes.find((x) => x.code === dCode);
+    const dNoNote = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: 50000 }) });
+    const dResolve = await req('/api/admin/disputes/order/' + dRow.id, { method: 'PATCH', headers: admH, body: JSON.stringify({ resolution: 'REFUNDED', refundAmount: 50000, note: 'Shop hoàn 50.000đ cho khách' }) });
+    const dComplete2 = await setStatus(dCode, 'COMPLETED');
+    const dRecv = await post('/api/orders/' + dCode + '/confirm-received', {}, dTok);
+    const dNotifs = store.loadDb().notifications.filter((n) => n.orderCode === dCode && /DISPUTE/.test(n.type));
+    assert(dNoTok.status === 403 && dOpen.status === 201 && dTwice.data.code === 'DISPUTE_OPEN' && dComplete.status === 409 && dComplete.data.code === 'DISPUTE_OPEN' && dRow && dNoNote.data.code === 'DISPUTE_NOTE_REQUIRED' && dResolve.data.dispute.refundAmount === 50000 && dComplete2.status === 200 && dRecv.data.ok === true && dNotifs.length === 4, '136. Customer dispute (tracking token required) blocks completion until Admin records the outcome/refund; both sides are notified; customer can confirm receipt');
+
+    const bk = await req('/api/admin/backups', { method: 'POST', headers: admH, body: '{}' });
+    const bkList = await req('/api/admin/backups', { headers: admH });
+    const bkPath = path.join(ops.backupDir(store.DB_PATH), bk.data.backup.file);
+    const restoredPath = tempSqlitePath.replace(/\.sqlite$/, '-restored.sqlite');
+    const rs = ops.restoreDb(bkPath, restoredPath);
+    const Database = require('better-sqlite3');
+    const rdb = new Database(restoredPath, { readonly: true });
+    const restoredShops = rdb.prepare('SELECT count(*) AS c FROM shops').get().c;
+    rdb.close();
+    fs.writeFileSync(bkPath + '.bad.sqlite', 'not a database');
+    let badRejected = false;
+    try { ops.restoreDb(bkPath + '.bad.sqlite', restoredPath + '.x'); } catch (_) { badRejected = true; }
+    assert(bk.status === 201 && bkList.data.backups.some((b) => b.file === bk.data.backup.file) && rs.ok && restoredShops === store.loadDb().shops.length && badRejected && !fs.existsSync(restoredPath + '.x'), '137. Online SQLite backup passes an integrity check and restores to an identical copy; a corrupt file is refused');
+    for (const f of [restoredPath, restoredPath + '-wal', restoredPath + '-shm']) fs.rmSync(f, { force: true });
+    fs.rmSync(ops.backupDir(store.DB_PATH), { recursive: true, force: true });
+
+    assert(ops.parseTrustProxy(undefined) === false && ops.parseTrustProxy('1') === 1 && ops.parseTrustProxy('true') === true && JSON.stringify(ops.parseTrustProxy('loopback, 10.0.0.0/8')) === '["loopback","10.0.0.0/8"]', '138. TRUST_PROXY: off by default (direct clients), hop count or subnet list behind nginx/Cloudflare');
+
+    aiReply = { ok: true, json: async () => ({ choices: [{ message: { content: 'Shop gần nhất có bia Tiger.' } }], usage: { prompt_tokens: 5000000, completion_tokens: 10 } }) };
+    const over = await chat();
+    const overEntry = lastLedger();
+    const callsHalt = aiCalls;
+    const halted = await chat();
+    const callsAfterHalt = aiCalls;
+    const haltSummary = (await req('/api/admin/ai-config', { headers: admH })).data.budget;
+    aiReply = { ok: true, json: async () => ({ choices: [{ message: { content: 'Shop gần nhất có bia Tiger.' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }) };
+    await putAi({ dailyBudgetUsd: 100, monthlyBudgetUsd: 100 });
+    const resumed = await chat();
+    const gm = ai.geminiGeneration('gemini-2.5-flash');
+    assert(overEntry.status === 'OVER_RESERVE' && halted.data.mode !== 'ai' && halted.data.note === 'AI_BUDGET_HALTED' && callsAfterHalt === callsHalt && haltSummary && haltSummary.halted && resumed.data.mode === 'ai' && gm.thinkingConfig.thinkingBudget === 0 && ai.geminiGeneration('gemini-1.5-flash').thinkingConfig === undefined, '139. Real usage above the reservation stops paid AI immediately until Admin re-saves the settings; Gemini thinking is capped explicitly');
+
+    const susErr = await post('/api/errands', { ...errBase, customerPhone: '0911000074', items: [{ name: 'Gạo ST25', quantity: 1 }] });
+    const sId = susErr.data.errand.id;
+    const sq = await req('/api/shops/me/errands/' + sId + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 100000 }], shippingFee: 15000 }) });
+    await post('/api/errands/' + susErr.data.errand.code + '/accept', { quoteVersion: sq.data.errand.quoteVersion }, { 'x-tracking-token': susErr.data.trackingToken });
+    await req('/api/shops/me/errands/' + sId + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'BUYING' }) });
+    const susPromise = req('/api/shops/me/errands/' + sId + '/receipt', { method: 'PATCH', headers: v44H, body: JSON.stringify({ actualAmounts: [90000], receiptImage: 'data:image/png;base64,' + bigPng.toString('base64') }) });
+    await new Promise((r) => setTimeout(r, 30));
+    const susAdm = await req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'suspended', reason: 'QA V4.6.2' }) });
+    const susReceipt = await susPromise;
+    await req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'approved' }) });
+    const susAfter = store.loadDb().errands.find((x) => x.id === sId);
+    assert(susAdm.status === 200 && susReceipt.status === 403 && susReceipt.data.code === 'SHOP_SUSPENDED' && !susAfter.receiptImage, '140. Shop suspended while the receipt photo was processed: nothing is written (403)');
+    }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }

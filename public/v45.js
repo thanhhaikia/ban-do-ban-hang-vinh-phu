@@ -425,6 +425,7 @@
       box.innerHTML = `<div class="errand-head"><strong>#${esc(e.code)} · ${esc(e.shopName)}</strong><span class="errand-status st-${esc(e.status)}">${esc(t('errand.st.' + e.status))}</span></div>
         ${stepper(e.status)}${errandTable(e, false)}
         ${e.shopNote ? `<div class="errand-shopnote">💬 ${esc(e.shopNote)}</div>` : ''}
+        ${window.SiriDispute ? window.SiriDispute.html(e, ['DELIVERING', 'COMPLETED'].includes(e.status), ['ACCEPTED', 'BUYING', 'DELIVERING', 'COMPLETED'].includes(e.status), 'errand' + e.code) : ''}
         <div class="errand-actions">
           ${e.status === 'QUOTED' ? `<button type="button" class="btn btn-accent" data-errand-accept="${esc(e.code)}" data-version="${esc(e.quoteVersion)}">${esc(t('errand.accept'))}</button>` : ''}
           ${['REQUESTED', 'QUOTED'].includes(e.status) ? `<button type="button" class="btn btn-outline" data-errand-cancel="${esc(e.code)}">${esc(t('errand.cancel'))}</button>` : ''}
@@ -436,6 +437,10 @@
           .reverse()
           .map((h) => `<li><small>${esc(new Date(h.at).toLocaleString('vi-VN'))}</small> ${esc(h.note)}</li>`)
           .join('')}</ul>`;
+      const rb = document.getElementById('errand' + e.code + 'Received');
+      if (rb) rb.addEventListener('click', () => errandCustomerAction('received', e.code));
+      const db = document.getElementById('errand' + e.code + 'Dispute');
+      if (db) db.addEventListener('click', () => errandCustomerAction('dispute', e.code));
     } catch (err) {
       box.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
     }
@@ -449,6 +454,12 @@
       if (kind === 'cancel') {
         if (!window.confirm(t('errand.cancel') + '?')) return;
         await api(`/api/errands/${code}/cancel`, { method: 'POST', headers, body: {} });
+      }
+      if (kind === 'received') await api(`/api/errands/${code}/confirm-received`, { method: 'POST', headers, body: {} });
+      if (kind === 'dispute') {
+        const d = window.SiriDispute && window.SiriDispute.ask();
+        if (!d) return;
+        await api(`/api/errands/${code}/dispute`, { method: 'POST', headers, body: d });
       }
       if (kind === 'receipt') {
         const d = await api(`/api/errands/${code}/receipt-image`, { headers });
@@ -475,6 +486,7 @@
       $('errServiceFee').value = s.serviceFee;
       $('errLead').value = s.leadMinutes;
       $('errNewMax').value = s.newCustomerMaxValue;
+      if ($('errUnverifiedMax')) $('errUnverifiedMax').value = s.unverifiedMaxValue;
       $('errMaxGoods').value = s.maxGoodsValue;
       $('errMarkets').value = s.markets;
       $('errNote').value = s.note;
@@ -700,6 +712,7 @@
             serviceFee: $('errServiceFee').value,
             leadMinutes: $('errLead').value,
             newCustomerMaxValue: $('errNewMax').value,
+            unverifiedMaxValue: $('errUnverifiedMax') ? $('errUnverifiedMax').value : undefined,
             maxGoodsValue: $('errMaxGoods').value,
             markets: $('errMarkets').value,
             note: $('errNote').value

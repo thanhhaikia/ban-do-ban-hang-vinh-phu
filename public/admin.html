@@ -308,6 +308,23 @@
         </div>
       </div>
 
+      <div class="panel">
+        <div class="panel-header">
+          <h2>⚖️ Khiếu nại & hoàn tiền</h2>
+        </div>
+        <p style="font-size:13px;color:#475569;margin:0 0 10px;">Khách báo sự cố từ màn hình theo dõi đơn. Khi có khiếu nại đang mở, shop không thể bấm hoàn tất đơn. Admin liên hệ hai bên rồi ghi kết quả; hoàn tiền thực hiện ngoài hệ thống (chuyển khoản/tiền mặt) và ghi số tiền tại đây để đối soát.</p>
+        <div id="disputesList"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>💾 Sao lưu dữ liệu</h2>
+        </div>
+        <p style="font-size:13px;color:#475569;margin:0 0 10px;">Máy chủ tự sao lưu mỗi 24 giờ (giữ 14 bản, kiểm tra toàn vẹn sau mỗi lần). Khôi phục: dừng máy chủ rồi chạy <code>npm run restore -- &lt;tên file&gt;</code>. Nên chép thư mục sao lưu sang máy khác định kỳ.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"><button type="button" class="btn btn-primary" id="btnBackupNow">💾 Sao lưu ngay</button></div>
+        <div id="backupsList" style="font-size:13px;"></div>
+      </div>
+
       <div class="two-col">
         <div class="panel">
           <div class="panel-header">
@@ -529,6 +546,8 @@
       loadDirectoryAdmin();
       loadAiConfig();
       loadSmsConfig();
+      loadDisputes();
+      loadBackups();
       loadAdminData().catch((err) => {
         adminToken = '';
         localStorage.removeItem(TOKEN_KEY);
@@ -590,7 +609,7 @@
         const warn = (p) => (p >= 100 ? '🔴' : p >= 80 ? '🟠' : p >= 50 ? '🟡' : '🟢');
         document.getElementById('aiBudgetStatus').innerHTML = !c.priceKnown
           ? '⚠️ Chưa nhập giá token: AI sẽ không được gọi.'
-          : `💵 Hôm nay ${warn(b.dayPct)} <b>${usd(b.daySpentUsd)}</b> / ${usd(b.dailyBudgetUsd)} (${b.dayPct ?? 0}%) · Tháng này ${warn(b.monthPct)} <b>${usd(b.monthSpentUsd)}</b> / ${usd(b.monthlyBudgetUsd)} (${b.monthPct ?? 0}%)${b.heldUsd ? ` · đang giữ trước ${usd(b.heldUsd)}` : ''}`;
+          : `💵 Hôm nay ${warn(b.dayPct)} <b>${usd(b.daySpentUsd)}</b> / ${usd(b.dailyBudgetUsd)} (${b.dayPct ?? 0}%) · Tháng này ${warn(b.monthPct)} <b>${usd(b.monthSpentUsd)}</b> / ${usd(b.monthlyBudgetUsd)} (${b.monthPct ?? 0}%)${b.heldUsd ? ` · đang giữ trước ${usd(b.heldUsd)}` : ''}${b.halted ? '<br>🛑 <b>AI đã tự ngắt</b> vì chi phí thật vượt mức giữ trước. Kiểm tra lại giá token rồi bấm Lưu để mở lại.' : ''}`;
         const sel = document.getElementById('aiProvider');
         sel.innerHTML = '<option value="">— Chọn —</option>' + c.providers.map((p) => `<option value="${p.id}">${p.label} (mặc định ${p.defaultModel})</option>`).join('');
         sel.value = c.provider;
@@ -642,6 +661,59 @@
       document.getElementById('smsSecretLabel').textContent = p.secretLabel || '(không cần secret)';
       document.getElementById('smsSecret').disabled = !p.secretLabel;
     }
+    const vnd = (n) => Number(n || 0).toLocaleString('vi-VN') + 'đ';
+    const escA = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    async function loadDisputes() {
+      const box = document.getElementById('disputesList');
+      try {
+        const { disputes } = await adminFetch('/api/admin/disputes');
+        box.innerHTML = disputes.length
+          ? `<table class="table" style="width:100%;font-size:13px;"><thead><tr><th>Đơn</th><th>Shop</th><th>Tiền</th><th>Khiếu nại</th><th>Kết quả</th></tr></thead><tbody>${disputes
+              .map((d) => `<tr><td>${d.kind === 'errand' ? 'Mua hộ' : 'Đơn'} #${escA(d.code)}<br><small>${escA(d.status)} · ${escA(d.paymentStatus || '')}${d.customerConfirmedAt ? ' · khách đã nhận' : ''}</small></td><td>${escA(d.shopName)}</td><td>${vnd(d.totalAmount)}</td><td><b>${escA(d.dispute.type)}</b> ${escA(d.dispute.reason)}<br><small>${new Date(d.dispute.openedAt).toLocaleString('vi-VN')}</small></td><td>${
+                d.dispute.status === 'OPEN'
+                  ? `<button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|REFUNDED">Hoàn tiền</button> <button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|RESOLVED">Đã giải quyết</button> <button class="btn btn-sm" data-dsp="${d.kind}|${d.id}|REJECTED">Từ chối</button>`
+                  : `${escA(d.dispute.resolution)}${d.dispute.refundAmount ? ' ' + vnd(d.dispute.refundAmount) : ''}<br><small>${escA(d.dispute.note)}</small>`
+              }</td></tr>`)
+              .join('')}</tbody></table>`
+          : '<div style="font-size:13px;color:#64748b;">Chưa có khiếu nại nào.</div>';
+        box.querySelectorAll('[data-dsp]').forEach((b) =>
+          b.addEventListener('click', async () => {
+            const [kind, id, resolution] = b.dataset.dsp.split('|');
+            const refundAmount = resolution === 'REFUNDED' ? Number(prompt('Số tiền đã hoàn cho khách (đ):', '0')) : 0;
+            const note = prompt('Ghi chú cách xử lý (khách và shop sẽ thấy):', '');
+            if (!note) return;
+            try {
+              await adminFetch(`/api/admin/disputes/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ resolution, refundAmount, note }) });
+              loadDisputes();
+            } catch (err) {
+              alert(err.message);
+            }
+          })
+        );
+      } catch (err) {
+        box.textContent = err.message;
+      }
+    }
+    async function loadBackups() {
+      const box = document.getElementById('backupsList');
+      try {
+        const { backups } = await adminFetch('/api/admin/backups');
+        box.innerHTML = backups.length
+          ? backups.slice(0, 10).map((b) => `📦 ${escA(b.file)} · ${(b.size / 1024).toFixed(0)} KB · ${new Date(b.at).toLocaleString('vi-VN')}`).join('<br>')
+          : '⚠️ Chưa có bản sao lưu nào.';
+      } catch (err) {
+        box.textContent = err.message;
+      }
+    }
+    document.getElementById('btnBackupNow').addEventListener('click', async () => {
+      try {
+        await adminFetch('/api/admin/backups', { method: 'POST', body: '{}' });
+        loadBackups();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
     async function loadSmsConfig() {
       try {
         const { config: c } = await adminFetch('/api/admin/sms-config');

@@ -283,7 +283,7 @@ async function callProvider(cfg, secret, system, history, message) {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
           contents: turns.map((t) => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.content }] })),
-          generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS, temperature: 0.3 }
+          generationConfig: geminiGeneration(model)
         })
       });
     } else {
@@ -361,6 +361,16 @@ function costNano(cfg, u) {
   // tokens x USD/1M tokens x 1e9 nano / 1e6 = tokens x price x 1000
   return Math.ceil(((input - cached) * inP + cached * cP + (Number(u.output) || 0) * outP) * 1000);
 }
+// Gemini 2.5+/3 "thinking" models: cap thinking explicitly so the billed output stays inside the reservation
+function geminiThinkingBudget(model) {
+  if (!/gemini-(2\.5|[3-9])/i.test(String(model || ''))) return null;
+  return /pro/i.test(model) ? 128 : 0;
+}
+function geminiGeneration(model) {
+  const tb = geminiThinkingBudget(model);
+  if (tb === null) return { maxOutputTokens: MAX_OUTPUT_TOKENS, temperature: 0.3 };
+  return { maxOutputTokens: MAX_OUTPUT_TOKENS + tb, temperature: 0.3, thinkingConfig: { thinkingBudget: tb } };
+}
 function estimateTokens(...texts) {
   // upper bound: byte-level BPE tokenizers never emit more tokens than UTF-8 bytes (CJK = 3 bytes/char);
   // plus per-message overhead
@@ -395,7 +405,11 @@ function reserveBudget(db, cfg, estInput) {
   const monthLimit = usdToNano(cfg.monthlyBudgetUsd);
   if (dayLimit <= 0 || monthLimit <= 0) return { ok: false, reason: 'AI_BUDGET_ZERO' };
   const st = budgetState(db);
-  const max = costNano(cfg, { input: estInput, output: outputReserveTokens(cfg), cached: 0 });
+  if (st.halted) return { ok: false, reason: 'AI_BUDGET_HALTED' };
+  // reserve every input token at the dearer of the normal / cached price
+  const inP = Number(cfg.inputPricePerM) || 0;
+  const cP = cfg.cachedPricePerM === null || cfg.cachedPricePerM === undefined ? inP : Number(cfg.cachedPricePerM);
+  const max = costNano({ ...cfg, inputPricePerM: Math.max(inP, cP) }, { input: estInput, output: outputReserveTokens(cfg), cached: 0 });
   const held = heldNano(st);
   if (st.daySpentNano + held + max > dayLimit) return { ok: false, reason: 'AI_BUDGET_DAY' };
   if (st.monthSpentNano + held + max > monthLimit) return { ok: false, reason: 'AI_BUDGET_MONTH' };
@@ -414,7 +428,11 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   // charge the day/month the call was reserved in (a call can straddle midnight)
   if (!r || r.day === st.day) st.daySpentNano += cost;
   if (!r || r.month === st.month) st.monthSpentNano += cost;
-  if (usage && r && cost > max) status = 'OVER_RESERVE';
+  if (usage && r && cost > max) {
+    // real usage exceeded the conservative reservation: stop paid AI until Admin reviews prices/limits
+    status = 'OVER_RESERVE';
+    st.halted = { at: new Date().toISOString(), reservedNano: max, costNano: cost };
+  }
   db.aiUsageLedger = Array.isArray(db.aiUsageLedger) ? db.aiUsageLedger : [];
   db.aiUsageLedger.push({
     id: `aiu_${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`,
@@ -445,6 +463,12 @@ function settleBudget(db, cfg, id, usage, opts = {}) {
   }
   return { cost, crossed };
 }
+function resumeBudget(db) {
+  const st = budgetState(db);
+  const was = Boolean(st.halted);
+  delete st.halted;
+  return was;
+}
 function budgetSummary(db, cfg) {
   const st = budgetState(db);
   const c = cfg || {};
@@ -457,6 +481,7 @@ function budgetSummary(db, cfg) {
     monthlyBudgetUsd: Number(c.monthlyBudgetUsd) || 0,
     dayPct: pct(st.daySpentNano, c.dailyBudgetUsd),
     monthPct: pct(st.monthSpentNano, c.monthlyBudgetUsd),
+    halted: st.halted || null,
     recent: (db.aiUsageLedger || []).slice(-10).reverse()
   };
 }
@@ -513,5 +538,7 @@ module.exports = {
   estimateTokens,
   reserveBudget,
   settleBudget,
-  budgetSummary
+  budgetSummary,
+  resumeBudget,
+  geminiGeneration
 };

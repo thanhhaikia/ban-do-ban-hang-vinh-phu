@@ -7,7 +7,9 @@
     "start": "node server/index.js",
     "dev": "NODE_ENV=development node server/index.js",
     "seed": "NODE_ENV=development node server/data/seed.js --reset",
-    "test": "NODE_ENV=test node tests/qa.test.js"
+    "test": "NODE_ENV=test node tests/qa.test.js",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js"
   },
   "dependencies": {
     "better-sqlite3": "^11.10.0",

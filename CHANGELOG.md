@@ -2,6 +2,16 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.6.2 — Sửa 4 lỗi P0 Swarm D và 2 điểm Swarm C nêu ở v4.6.1
+- **Tài khoản shop**: mật khẩu tối thiểu 10 ký tự khi đăng ký và khi đổi. Sai mật khẩu 5 lần trong 15 phút khóa đăng nhập tài khoản đó 15 phút (`LOGIN_LOCKED`). Giới hạn theo IP cho đăng nhập, đăng ký và tạo đơn. Đổi mật khẩu thu hồi mọi phiên cũ (`tokenVersion`, `TOKEN_REVOKED`), thiết bị vừa đổi nhận phiên mới. Tài khoản cũ mật khẩu ngắn vẫn đăng nhập được, nên đổi trước khi chạy thật.
+- **Đi chợ hộ**: chưa xác minh OTP thì tiền hàng tối đa 300.000đ (shop chỉnh được, `unverifiedMaxValue`); có OTP mới được hạn mức khách mới/khách quen. Yêu cầu gửi bằng SĐT chưa xác minh không chiếm hạn mức 2 yêu cầu đang mở của chủ số thật khi họ xác minh OTP.
+- **Khiếu nại & hoàn tiền**: khách bấm "Tôi đã nhận hàng" hoặc "Báo sự cố" trên màn hình theo dõi đơn thường và đơn mua hộ (cần mã theo dõi). Khi có khiếu nại đang mở, shop không thể hoàn tất đơn. Admin xử lý tại `/admin` (Hoàn tiền + số tiền / Đã giải quyết / Từ chối, bắt buộc ghi chú), khách và shop đều nhận thông báo, có ghi nhật ký.
+- **Sao lưu / khôi phục SQLite**: tự sao lưu mỗi 24 giờ khi chạy production (giữ 14 bản, kiểm tra `integrity_check`), nút "Sao lưu ngay" trong `/admin`, lệnh `npm run backup` và `npm run restore -- <file>` (dừng máy chủ trước khi khôi phục; file hỏng bị từ chối).
+- **Proxy**: biến `TRUST_PROXY` để giới hạn theo IP nhận đúng IP khách khi chạy sau nginx/Cloudflare (mặc định tắt).
+- **Ngân sách AI**: nếu chi phí thật vượt phần giữ trước thì AI tự ngắt ngay (`AI_BUDGET_HALTED`), chatbox chuyển sang tìm kiếm thường cho tới khi Admin kiểm tra giá và bấm Lưu. Giữ trước theo giá đắt hơn giữa giá thường và giá cache. Gemini 2.5+ gửi `thinkingBudget` cố định (0, bản Pro 128).
+- **Ảnh hóa đơn**: sau khi xử lý ảnh, kiểm tra lại shop có bị Admin tạm khóa không; nếu có thì không ghi (403 `SHOP_SUSPENDED`).
+- QA: 140/140 (thêm test 131–140).
+
 ## v4.6.1 — Hotfix 5 lỗi P0 Swarm C nêu ở v4.6
 - **Ảnh hóa đơn**: ghi lại `quoteVersion` trước khi xử lý ảnh; sau khi Sharp xong, đọc lại đơn từ database hiện tại và trả 409 `ERRAND_CHANGED` nếu shop đã sửa báo giá hoặc đổi trạng thái.
 - **Ngân sách AI**: ước lượng token theo số byte UTF-8 (chặn trên cho tiếng Việt/Trung), cộng dư 1024 token "thinking" cho Gemini. Chỉ lỗi 400/401/403/404/422 coi là không tính tiền; 429/5xx/timeout tính đủ phần giữ trước. Phần giữ trước nhớ ngày/tháng để cuộc gọi qua nửa đêm không cộng sai. Đổi model là xóa toàn bộ giá token.

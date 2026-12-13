@@ -77,6 +77,8 @@ const routing = require('./routing');
 const directory = require('./directory');
 
 const app = express();
+// behind nginx/Cloudflare set TRUST_PROXY (e.g. 1) so rate limits see the real client IP, not the proxy
+app.set('trust proxy', require('./ops').parseTrustProxy(process.env.TRUST_PROXY));
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -118,6 +120,9 @@ function requireMemberShop(req, res, next) {
       code: 'SHOP_NOT_FOUND'
     });
   }
+  if ((Number(verified.payload.tv) || 0) !== (Number(shop.tokenVersion) || 0)) {
+    return res.status(401).json({ error: 'Phiên đăng nhập đã bị thu hồi (mật khẩu vừa đổi). Vui lòng đăng nhập lại.', code: 'TOKEN_REVOKED' });
+  }
   if (!isDevMode() && shop.isDemo) {
     return res.status(403).json({
       error: 'Tài khoản shop mẫu (demo) bị khóa trên môi trường production.',
@@ -151,8 +156,10 @@ function isOrderAccessAuthorized(req, order) {
   const token = extractBearerToken(req);
   if (token) {
     const verified = verifyToken(token, getAuthSecret());
-    if (verified && (verified.shopId === '__ADMIN__' || verified.shopId === order.shopId)) {
-      return true;
+    if (verified && verified.shopId === '__ADMIN__') return true;
+    if (verified && verified.shopId === order.shopId) {
+      const owner = (loadDb().shops || []).find((s) => s.id === order.shopId);
+      if (owner && (Number(verified.payload.tv) || 0) === (Number(owner.tokenVersion) || 0)) return true;
     }
   }
   const suppliedToken = String(
@@ -256,6 +263,28 @@ function createRateLimiter(maxRequests, windowMs) {
 }
 
 const adminLoginLimiter = createRateLimiter(30, 15 * 60 * 1000);
+const envLimit = (name, def) => Math.max(1, Number(process.env[name]) || def);
+const shopLoginLimiter = createRateLimiter(envLimit('LOGIN_IP_LIMIT', 30), 15 * 60 * 1000);
+const registerLimiter = createRateLimiter(envLimit('REGISTER_IP_HOURLY', 10), 60 * 60 * 1000);
+const orderCreateLimiter = createRateLimiter(envLimit('ORDER_IP_LIMIT', 60), 15 * 60 * 1000);
+const SHOP_PASSWORD_MIN = 10;
+// failed shop logins per account: 5 wrong passwords within 15 minutes lock that account's login for 15 minutes
+const LOGIN_FAIL_MAX = 5;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const loginFails = new Map();
+function loginLocked(key) {
+  const f = loginFails.get(key);
+  return Boolean(f && f.lockedUntil && Date.now() < f.lockedUntil);
+}
+function noteLoginFail(key) {
+  const now = Date.now();
+  let f = loginFails.get(key);
+  if (!f || now - f.first > LOGIN_LOCK_MS) f = { count: 0, first: now, lockedUntil: 0 };
+  f.count += 1;
+  if (f.count >= LOGIN_FAIL_MAX) f.lockedUntil = now + LOGIN_LOCK_MS;
+  loginFails.set(key, f);
+  if (loginFails.size > 10000) for (const [k, v] of loginFails) if (now - v.first > LOGIN_LOCK_MS && now > v.lockedUntil) loginFails.delete(k);
+}
 const orderLookupLimiter = createRateLimiter(120, 15 * 60 * 1000);
 const sseStreamLimiter = createRateLimiter(60, 15 * 60 * 1000);
 
@@ -543,7 +572,7 @@ app.get('/api/config', (req, res) => {
 // ============================================================================
 // 2. Member-only Shop Auth & Profile Guard
 // ============================================================================
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', registerLimiter, (req, res) => {
   const db = loadDb();
   const body = req.body || {};
 
@@ -558,8 +587,8 @@ app.post('/api/auth/register', (req, res) => {
   if (!phone || phone.length < 9) {
     return res.status(400).json({ error: 'Vui lòng nhập số điện thoại hợp lệ (tối thiểu 9 chữ số).' });
   }
-  if (!password || password.length < 4) {
-    return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 4 ký tự.' });
+  if (!password || password.length < SHOP_PASSWORD_MIN) {
+    return res.status(400).json({ error: `Mật khẩu phải có ít nhất ${SHOP_PASSWORD_MIN} ký tự.`, code: 'WEAK_PASSWORD' });
   }
 
   // Enforce <= 30km from Vinh Phú, Bình Trung center
@@ -677,7 +706,7 @@ app.post('/api/auth/register', (req, res) => {
   });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', shopLoginLimiter, (req, res) => {
   const db = loadDb();
   const body = req.body || {};
   const rawLogin = String(
@@ -693,6 +722,10 @@ app.post('/api/auth/login', (req, res) => {
 
   const normalizedPhoneLogin = normalizePhone(rawLogin);
   const lowerLogin = rawLogin.toLowerCase();
+  const failKey = normalizedPhoneLogin || lowerLogin;
+  if (loginLocked(failKey)) {
+    return res.status(429).json({ error: 'Đăng nhập sai quá nhiều lần, tài khoản tạm khóa đăng nhập 15 phút.', code: 'LOGIN_LOCKED' });
+  }
 
   const shop = db.shops.find(
     (s) =>
@@ -702,6 +735,7 @@ app.post('/api/auth/login', (req, res) => {
   );
 
   if (!shop || !verifyPassword(password, shop.passwordHash)) {
+    noteLoginFail(failKey);
     return res
       .status(401)
       .json({ error: 'Thông tin đăng nhập hoặc mật khẩu không chính xác.' });
@@ -713,7 +747,8 @@ app.post('/api/auth/login', (req, res) => {
     });
   }
 
-  const token = createToken(shop.id, getAuthSecret());
+  loginFails.delete(failKey);
+  const token = createToken(shop.id, getAuthSecret(), shop.tokenVersion);
   const formattedShop = formatShopPublic(shop, db.products, {
     includeProducts: true,
     includeInactiveProducts: true
@@ -867,8 +902,12 @@ function handleUpdateMyShop(req, res) {
     patch.freeShipMinOrder = shipPolicy.freeShipMinOrder;
   }
 
-  if (body.password && String(body.password).length >= 4) {
+  if (body.password) {
+    if (String(body.password).length < SHOP_PASSWORD_MIN) {
+      return res.status(400).json({ error: `Mật khẩu mới phải có ít nhất ${SHOP_PASSWORD_MIN} ký tự.`, code: 'WEAK_PASSWORD' });
+    }
     patch.passwordHash = hashPassword(String(body.password));
+    patch.tokenVersion = (Number(shop.tokenVersion) || 0) + 1;
   }
 
   if (
@@ -920,7 +959,8 @@ function handleUpdateMyShop(req, res) {
     includeProducts: true,
     includeInactiveProducts: true
   });
-  return res.json({ shop: formattedShop });
+  // a password change revokes older sessions; hand this device a fresh token
+  return res.json({ shop: formattedShop, ...(patch.tokenVersion ? { token: createToken(shop.id, getAuthSecret(), shop.tokenVersion) } : {}) });
 }
 
 app.put('/api/shops/me', requireMemberShop, handleUpdateMyShop);
@@ -1503,7 +1543,7 @@ app.get('/api/search', handleSearch);
 // ============================================================================
 const VALID_PAYMENT_METHODS = new Set(PAYMENT_METHODS.map((m) => m.id));
 
-app.post('/api/orders', (req, res) => {
+app.post('/api/orders', orderCreateLimiter, (req, res) => {
   const db = loadDb();
   const body = req.body || {};
 
@@ -2000,6 +2040,9 @@ function handleUpdateOrderStatus(req, res) {
   // Validate BOTH status and paymentStatus BEFORE mutating order or stock
   if (body.status !== undefined && String(body.status).trim() !== '') {
     const nextStatus = String(body.status).trim().toUpperCase();
+    if (nextStatus === 'COMPLETED' && order.dispute && order.dispute.status === 'OPEN') {
+      return res.status(409).json({ error: 'Đơn đang có khiếu nại của khách, chờ Admin xử lý trước khi hoàn tất.', code: 'DISPUTE_OPEN' });
+    }
     if (!ORDER_STATUSES.includes(nextStatus)) {
       return res.status(400).json({
         error: `Trạng thái đơn hàng không hợp lệ. Chấp nhận: ${ORDER_STATUSES.join(', ')}`
@@ -2277,7 +2320,8 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
     const payload = verifyToken(token, getAuthSecret());
     if (payload && payload.shopId && payload.shopId !== '__ADMIN__') {
       const shop = db.shops.find((s) => s.id === payload.shopId && s.active !== false);
-      if (shop && !(!isDevMode() && shop.isDemo)) {
+      const tvOk = shop && (Number(payload.payload.tv) || 0) === (Number(shop.tokenVersion) || 0);
+      if (shop && tvOk && !(!isDevMode() && shop.isDemo)) {
         channelKey = `SHOP:${shop.id}`;
         recipientType = 'SHOP';
         recipientId = shop.id;
@@ -2525,6 +2569,7 @@ require('./routes-v45')(app, {
 });
 
 require('./routes-v46')(app, { requireAdmin, createRateLimiter, recordAuditLog });
+require('./routes-v462')(app, { requireAdmin, createRateLimiter, recordAuditLog, createNotification, broadcastNotification, findOrderByCodeOrId });
 
 app.use('/api', (req, res) => {
   res.status(404).json({
@@ -2582,6 +2627,7 @@ function startServer(port = PORT) {
   return new Promise((resolve, reject) => {
     const srv = app.listen(port, () => {
       serverInstance = srv;
+      scheduleBackups();
       console.log(
         `[ThangDien-SalesMap] Server running at http://localhost:${srv.address().port}`
       );
@@ -2589,6 +2635,21 @@ function startServer(port = PORT) {
     });
     srv.on('error', reject);
   });
+}
+
+// Automatic verified backups: default every 24h outside development/test (BACKUP_INTERVAL_HOURS=0 disables)
+function scheduleBackups() {
+  const hours = Number(process.env.BACKUP_INTERVAL_HOURS ?? (isDevMode() ? 0 : 24));
+  if (!(hours > 0)) return;
+  const ops = require('./ops');
+  const { DB_PATH } = require('./store');
+  const run = () =>
+    ops
+      .backupDb(DB_PATH, ops.backupDir(DB_PATH), Number(process.env.BACKUP_KEEP) || 14)
+      .then((r) => console.log(`[backup] ${r.file} (${r.size} bytes)`))
+      .catch((err) => console.error('[backup] FAILED:', err.message));
+  setTimeout(run, 60 * 1000).unref();
+  setInterval(run, hours * 3600 * 1000).unref();
 }
 
 if (require.main === module) {

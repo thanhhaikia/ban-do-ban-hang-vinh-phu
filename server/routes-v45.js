@@ -52,6 +52,8 @@ function errandSettings(shop) {
     serviceFee: money(e.serviceFee) ?? 15000,
     maxGoodsValue: money(e.maxGoodsValue) ?? 2000000,
     newCustomerMaxValue: money(e.newCustomerMaxValue) ?? 1000000,
+    // phone not proven by OTP: anyone could type someone else's number, so keep the exposure small
+    unverifiedMaxValue: money(e.unverifiedMaxValue) ?? 300000,
     leadMinutes: Math.min(1440, Math.max(30, Math.round(Number(e.leadMinutes) || 120))),
     note: clean(e.note, 300),
     markets: clean(e.markets, 200)
@@ -164,10 +166,10 @@ module.exports = function registerV45Routes(app, deps) {
     next();
   });
 
-  const chatLimiter = createRateLimiter(20, 60 * 60 * 1000);
+  const chatLimiter = createRateLimiter(Math.max(1, Number(process.env.CHAT_IP_HOURLY) || 20), 60 * 60 * 1000);
   const AI_MAX_CONCURRENT = 3;
   let aiInflight = 0;
-  const errandCreateLimiter = createRateLimiter(20, 60 * 60 * 1000);
+  const errandCreateLimiter = createRateLimiter(Math.max(1, Number(process.env.ERRAND_IP_HOURLY) || 20), 60 * 60 * 1000);
   const errandLimiter = createRateLimiter(120, 15 * 60 * 1000);
 
   function runSearch(query) {
@@ -330,10 +332,12 @@ module.exports = function registerV45Routes(app, deps) {
       return res.status(400).json({ error: 'Cần chọn nhà cung cấp và nhập API key trước khi bật trợ lý AI.', code: 'AI_KEY_REQUIRED' });
     }
     db.meta.aiConfig = r.config;
+    // saving the AI settings (after reviewing prices/limits) re-arms a budget halted by an over-reservation
+    const wasHalted = ai.resumeBudget(db);
     recordAuditLog(db, {
       actor: 'admin',
       action: 'AI_CONFIG_UPDATED',
-      detail: `Nhà cung cấp ${r.config.provider || '(trống)'} · model ${r.config.model || 'mặc định'} · ${r.config.enabled ? 'BẬT' : 'TẮT'}${req.body && req.body.apiKey ? ' · đổi API key' : ''}`
+      detail: `Nhà cung cấp ${r.config.provider || '(trống)'} · model ${r.config.model || 'mặc định'} · ${r.config.enabled ? 'BẬT' : 'TẮT'}${req.body && req.body.apiKey ? ' · đổi API key' : ''}${wasHalted ? ' · mở lại ngân sách AI đã tự ngắt' : ''}`
     });
     saveDb(db);
     flushBroadcasts();
@@ -436,7 +440,7 @@ module.exports = function registerV45Routes(app, deps) {
     const b = req.body || {};
     const next = { ...errandSettings(shop) };
     if (b.enabled !== undefined) next.enabled = Boolean(b.enabled);
-    for (const k of ['serviceFee', 'maxGoodsValue', 'newCustomerMaxValue']) {
+    for (const k of ['serviceFee', 'maxGoodsValue', 'newCustomerMaxValue', 'unverifiedMaxValue']) {
       if (b[k] !== undefined) {
         const v = money(b[k], 50000000);
         if (v === null) return res.status(400).json({ error: `Giá trị ${k} không hợp lệ.`, code: 'INVALID_ERRAND_SETTINGS' });
@@ -518,11 +522,22 @@ module.exports = function registerV45Routes(app, deps) {
     // the higher "returning customer" cap needs proof that the requester owns this phone (OTP session)
     const phoneVerified = otp.sessionValid(db, req.get('x-phone-token'), customerPhone, getAuthSecret(db));
     const returning = hadCompleted && phoneVerified;
-    const cap = returning ? st.maxGoodsValue : Math.min(st.maxGoodsValue, st.newCustomerMaxValue);
+    const cap = returning
+      ? st.maxGoodsValue
+      : phoneVerified
+        ? Math.min(st.maxGoodsValue, st.newCustomerMaxValue)
+        : Math.min(st.maxGoodsValue, st.newCustomerMaxValue, st.unverifiedMaxValue);
     if (budget !== null && budget > cap) {
-      return res.status(400).json({ error: `Ngân sách tối đa cho đơn mua hộ tại shop này là ${cap.toLocaleString('vi-VN')}đ.`, code: 'ERRAND_BUDGET_LIMIT' });
+      return res.status(400).json({
+        error: `Ngân sách tối đa cho đơn mua hộ tại shop này là ${cap.toLocaleString('vi-VN')}đ${phoneVerified ? '' : ' (xác minh số điện thoại bằng OTP để được hạn mức cao hơn)'}.`,
+        code: 'ERRAND_BUDGET_LIMIT',
+        otpRequired: !phoneVerified && cap < Math.min(st.maxGoodsValue, st.newCustomerMaxValue)
+      });
     }
-    const open = (db.errands || []).filter((e) => e.customerPhone === customerPhone && OPEN_STATUSES.includes(e.status)).length;
+    // requests made without OTP cannot block the real phone owner: a verified owner only counts verified requests
+    const open = (db.errands || []).filter(
+      (e) => e.customerPhone === customerPhone && OPEN_STATUSES.includes(e.status) && (!phoneVerified || e.phoneVerified === true)
+    ).length;
     if (open >= 2) {
       return res.status(429).json({ error: 'Bạn đang có 2 yêu cầu mua hộ chưa hoàn tất; vui lòng chờ xong rồi gửi thêm.', code: 'ERRAND_OPEN_LIMIT' });
     }
@@ -762,6 +777,11 @@ module.exports = function registerV45Routes(app, deps) {
       if (!target || target.status !== 'BUYING' || target.quoteVersion !== versionBefore) {
         return res.status(409).json({ error: 'Đơn đã thay đổi, vui lòng tải lại.', code: 'ERRAND_CHANGED' });
       }
+      // the shop may have been suspended by Admin while the photo was processed
+      const liveShop = (targetDb.shops || []).find((s) => s.id === req.shop.id);
+      if (!liveShop || liveShop.active === false || ['suspended', 'rejected'].includes(liveShop.verificationStatus)) {
+        return res.status(403).json({ error: 'Cửa hàng đang bị tạm khóa, không thể cập nhật đơn.', code: 'SHOP_SUSPENDED' });
+      }
     }
     target.items.forEach((it, i) => {
       it.actualAmount = parsed[i];
@@ -784,6 +804,9 @@ module.exports = function registerV45Routes(app, deps) {
     }
     if (next === 'DELIVERING' && (!e.receipt || !e.receiptImage)) {
       return res.status(400).json({ error: 'Nhập giá thực tế và ảnh hóa đơn trước khi giao hàng.', code: 'ERRAND_RECEIPT_REQUIRED' });
+    }
+    if (next === 'COMPLETED' && e.dispute && e.dispute.status === 'OPEN') {
+      return res.status(409).json({ error: 'Đơn đang có khiếu nại của khách, chờ Admin xử lý trước khi hoàn tất.', code: 'DISPUTE_OPEN' });
     }
     if (next === 'COMPLETED') {
       if (!(req.body && req.body.paymentReceived === true)) {

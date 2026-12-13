@@ -2277,9 +2277,9 @@
       if (!Number.isFinite(promo.balance)) {
         line = `Mua ${formatVnd(L.earnPerVnd)} được 1 điểm · 1 điểm = ${formatVnd(L.pointValueVnd)}. Điểm được cộng sau khi đơn hoàn tất. <button type="button" class="btn-link" id="btnVerifyPoints">🔐 Xác minh SĐT bằng mã OTP để xem & dùng điểm</button>`;
       } else if (calc.maxPoints > 0) {
-        line = `<label class="points-toggle"><input type="checkbox" id="chkUsePoints" ${promo.usePoints ? 'checked' : ''}/> Dùng <strong>${calc.maxPoints} điểm</strong> giảm <strong>${formatVnd(calc.maxPoints * L.pointValueVnd)}</strong> <span class="text-muted">(bạn có ${promo.balance} điểm)</span></label>`;
+        line = `<label class="points-toggle"><input type="checkbox" id="chkUsePoints" ${promo.usePoints ? 'checked' : ''}/> Dùng <strong>${calc.maxPoints} điểm</strong> giảm <strong>${formatVnd(calc.maxPoints * L.pointValueVnd)}</strong> <span class="text-muted">(bạn có ${promo.balance} điểm)</span></label>${pendingNote(promo)}`;
       } else {
-        line = `Bạn có <strong>${promo.balance} điểm</strong> tại shop này (cần tối thiểu ${L.minRedeemPoints} điểm, dùng tối đa ${L.maxRedeemPercent}% tiền hàng).`;
+        line = `Bạn có <strong>${promo.balance} điểm</strong> tại shop này (cần tối thiểu ${L.minRedeemPoints} điểm, dùng tối đa ${L.maxRedeemPercent}% tiền hàng).${pendingNote(promo)}`;
       }
       parts.push(`<div class="promo-title">⭐ Tích điểm thành viên</div><div class="points-line">${line}</div>
         ${calc.pointsToEarn > 0 ? `<div class="points-earn">Đơn này được cộng <strong>+${calc.pointsToEarn} điểm</strong> khi hoàn tất.</div>` : ''}`);
@@ -2300,6 +2300,7 @@
     const shopId = state.cart.shopId;
     if (!shopId) return;
     state.checkoutPromo.balance = null;
+    state.checkoutPromo.pending = 0;
     try {
       const data = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}/vouchers`);
       if (state.cart.shopId !== shopId || !state.cart.shopSnapshot) return;
@@ -2313,7 +2314,10 @@
           headers: { 'x-phone-token': ptok },
           body: { shopId, customerPhone: phone }
         });
-        if (bal.verified) state.checkoutPromo.balance = bal.balance;
+        if (bal.verified) {
+          state.checkoutPromo.balance = bal.balance;
+          state.checkoutPromo.pending = bal.pendingPoints || 0;
+        }
       }
     } catch (_) {
       /* promotions are optional: checkout still works without them */
@@ -2737,6 +2741,37 @@
       .join('');
   }
 
+  function pendingNote(promo) {
+    return promo.pending > 0
+      ? `<div class="text-muted" style="font-size:12px;">⏳ ${promo.pending} điểm đang chờ: tích từ đơn đặt khi chưa xác minh SĐT nên chưa dùng được. Xác minh OTP trước khi đặt để điểm mới dùng được.</div>`
+      : '';
+  }
+
+  const DISPUTE_TYPE_LABELS = { NOT_RECEIVED: 'Chưa nhận được hàng', WRONG_ITEM: 'Giao sai hàng', DAMAGED: 'Hàng hỏng / lỗi', OVERCHARGED: 'Thu sai tiền', PAYMENT: 'Vấn đề thanh toán', OTHER: 'Khác' };
+  function disputeHtml(rec, canConfirm, canDispute, prefix) {
+    const d = rec.dispute;
+    const status = d
+      ? d.status === 'OPEN'
+        ? `<div class="alert alert-warn">⚠️ Khiếu nại đang chờ Admin xử lý: ${esc(DISPUTE_TYPE_LABELS[d.type] || d.type)} — ${esc(d.reason)}</div>`
+        : `<div class="alert alert-success">⚖️ Khiếu nại đã xử lý: ${esc({ REFUNDED: 'Hoàn tiền ' + formatVnd(d.refundAmount || 0), RESOLVED: 'Đã giải quyết', REJECTED: 'Không chấp nhận' }[d.resolution] || d.resolution)} — ${esc(d.note || '')}</div>`
+      : '';
+    const btns = [];
+    if (canConfirm && !rec.customerConfirmedAt) btns.push(`<button type="button" class="btn btn-sm btn-primary" id="${prefix}Received">✅ Tôi đã nhận hàng</button>`);
+    if (rec.customerConfirmedAt) btns.push(`<span class="text-muted">✅ Bạn đã xác nhận nhận hàng ${esc(formatDateTime(rec.customerConfirmedAt))}</span>`);
+    if (canDispute && !(d && d.status === 'OPEN')) btns.push(`<button type="button" class="btn btn-sm btn-outline text-danger" id="${prefix}Dispute">⚠️ Báo sự cố / khiếu nại</button>`);
+    return status + (btns.length ? `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0;">${btns.join('')}</div>` : '');
+  }
+  function askDispute() {
+    const keys = Object.keys(DISPUTE_TYPE_LABELS);
+    const pick = window.prompt(`Loại sự cố (nhập số):\n${keys.map((k, i) => `${i + 1}. ${DISPUTE_TYPE_LABELS[k]}`).join('\n')}`, '1');
+    if (pick === null) return null;
+    const type = keys[Math.max(0, Math.min(keys.length - 1, Number(pick) - 1))] || 'OTHER';
+    const reason = window.prompt('Mô tả ngắn sự cố (ít nhất 5 ký tự):', '');
+    if (!reason) return null;
+    return { type, reason };
+  }
+  window.SiriDispute = { html: disputeHtml, ask: askDispute };
+
   async function lookupOrderByCode(orderCode, opts = {}) {
     const clean = String(orderCode || '').trim();
     if (!clean) return;
@@ -2820,6 +2855,7 @@
         </div>
 
         ${timelineHtml}
+        ${disputeHtml(order, ['SHIPPING', 'COMPLETED'].includes(order.status), ['CONFIRMED', 'SHIPPING', 'COMPLETED'].includes(order.status) || (order.status === 'CANCELLED' && order.paymentStatus === 'PAID'), 'trackOrder')}
 
         <div class="bank-details-table">
           <div class="bank-detail-row">
@@ -2887,6 +2923,23 @@
 
     document.getElementById('btnTrackRefresh').addEventListener('click', () => {
       lookupOrderByCode(order.orderCode);
+    });
+    const trackTok = ((state.recentOrders || []).find((o) => o.orderCode === order.orderCode) || {}).trackingToken;
+    const orderAction = async (path, body) => {
+      try {
+        await apiRequest(`/api/orders/${encodeURIComponent(order.orderCode)}/${path}`, { method: 'POST', headers: { 'x-tracking-token': trackTok || '' }, body });
+        showToast(path === 'dispute' ? 'Đã gửi khiếu nại, Admin sẽ liên hệ bạn.' : 'Cảm ơn bạn đã xác nhận nhận hàng!');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      lookupOrderByCode(order.orderCode, { silent: true });
+    };
+    const recvBtn = document.getElementById('trackOrderReceived');
+    if (recvBtn) recvBtn.addEventListener('click', () => orderAction('confirm-received', {}));
+    const dispBtn = document.getElementById('trackOrderDispute');
+    if (dispBtn) dispBtn.addEventListener('click', () => {
+      const d = askDispute();
+      if (d) orderAction('dispute', d);
     });
     renderTrackPrizeClaims(order);
   }
@@ -3430,6 +3483,9 @@
           );
         }
 
+        if (order.dispute && order.dispute.status === 'OPEN') {
+          actionBtns.unshift(`<span class="badge-warn">⚠️ Khách khiếu nại: ${esc(order.dispute.reason)} — chờ Admin xử lý</span>`);
+        }
         if (order.paymentStatus !== 'PAID' && order.status !== 'CANCELLED') {
           actionBtns.push(
             `<button type="button" class="btn btn-sm btn-outline" data-order-id="${esc(order.id)}" data-next-pay="PAID">
@@ -3598,6 +3654,10 @@
         body: payload
       });
       state.merchantShop = res.shop;
+      if (res.token) {
+        state.merchantToken = res.token;
+        localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, res.token);
+      }
       updateMerchantHeaderButton();
       renderMerchantDashboard();
       await executeSearch({ fitMap: false });

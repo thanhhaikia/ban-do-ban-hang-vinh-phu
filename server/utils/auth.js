@@ -28,9 +28,11 @@ function verifyPassword(password, storedHash) {
   }
 }
 
-function createToken(shopId, secret) {
+// tv = the shop's tokenVersion: bumping it (password change) revokes every older token
+function createToken(shopId, secret, tv = 0) {
   const payloadObj = {
     sub: shopId,
+    tv: Number(tv) || 0,
     iat: Date.now(),
     exp: Date.now() + TOKEN_TTL_MS,
     jti: crypto.randomBytes(8).toString('hex')
