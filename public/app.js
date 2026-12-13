@@ -4885,6 +4885,11 @@
       },
       invalidateMap() {
         if (state.map) setTimeout(() => state.map.invalidateSize(), 60);
+      },
+      async refreshMerchant() {
+        const me = await apiRequest('/api/auth/me', { auth: true });
+        state.merchantShop = me.shop;
+        renderMerchantDashboard();
       }
     };
     try {

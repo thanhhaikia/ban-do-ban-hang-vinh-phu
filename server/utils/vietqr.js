@@ -5,9 +5,9 @@ const { toUpperAsciiName } = require('./text');
 
 function buildVietQr(shop, totalAmount, orderCode) {
   const bankInfo = findBank(shop.bankBin) || findBank(shop.bankShortName);
-  const bankBin = String(shop.bankBin || (bankInfo ? bankInfo.bin : '970436')).trim();
-  const bankShortName =
-    shop.bankShortName || (bankInfo ? bankInfo.shortName : 'Vietcombank');
+  // never fall back to a default bank: an unknown bank simply has no QR
+  const bankBin = String(shop.bankBin || (bankInfo ? bankInfo.bin : '')).trim();
+  const bankShortName = shop.bankShortName || (bankInfo ? bankInfo.shortName : '');
   const bankName = bankInfo ? bankInfo.name : bankShortName;
   const accountNo = String(shop.bankAccountNo || '').replace(/\s+/g, '');
   const accountName = toUpperAsciiName(shop.bankAccountName || shop.ownerName || shop.shopName);
@@ -15,7 +15,7 @@ function buildVietQr(shop, totalAmount, orderCode) {
   const transferContent = String(orderCode).trim();
 
   const qrImageUrl =
-    bankBin && accountNo
+    bankInfo && bankBin && accountNo
       ? `https://img.vietqr.io/image/${encodeURIComponent(bankBin)}-${encodeURIComponent(accountNo)}-compact2.png?amount=${amount}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(accountName)}`
       : null;
 

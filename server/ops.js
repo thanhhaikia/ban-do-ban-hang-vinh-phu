@@ -226,6 +226,15 @@ function decryptFile(src, dest, key) {
 async function backupDb(dbPath, dir, keepRaw = 14) {
   const k = Number(keepRaw);
   const keepValid = Number.isInteger(k) && k >= 1;
+  // key and off-server folder are checked before anything is written: a wrong key or an unmounted
+  // folder fails the backup (and shows in /admin) instead of silently leaving only a local copy
+  const key = backupKey();
+  const offsite = key && process.env.BACKUP_OFFSITE_DIR ? process.env.BACKUP_OFFSITE_DIR : null;
+  if (offsite) {
+    if (!fs.existsSync(offsite) || !fs.statSync(offsite).isDirectory()) throw new Error(`BACKUP_OFFSITE_DIR ${offsite} is not available (not mounted?)`);
+    if (fs.realpathSync(offsite) === fs.realpathSync(path.dirname(realDb(dbPath)))) throw new Error('BACKUP_OFFSITE_DIR must not be the database folder');
+    fs.accessSync(offsite, fs.constants.W_OK);
+  }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = path.join(dir, `db-${stamp}.sqlite`);
@@ -241,11 +250,9 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
   const check = verifyBackup(dest);
   // an invalid BACKUP_KEEP never prunes anything
   // with BACKUP_KEY every backup also gets an encrypted copy (in BACKUP_OFFSITE_DIR when set: a mounted off-server folder)
-  const key = backupKey();
   let encrypted = null;
   if (key) {
-    const outDir = process.env.BACKUP_OFFSITE_DIR || dir;
-    fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    const outDir = offsite || dir;
     encrypted = encryptFile(dest, path.join(outDir, `${path.basename(dest)}.enc`), key);
     // prove the copy decrypts to a valid database before trusting it
     const probe = path.join(dir, `.probe-${process.pid}-${Date.now()}.sqlite`);
@@ -261,7 +268,7 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
     }
   }
   if (keepValid) for (const old of listBackups(dir).slice(k)) fs.rmSync(path.join(dir, old.file), { force: true });
-  return { file: path.basename(dest), path: dest, size: fs.statSync(dest).size, tables: check.tables, encrypted };
+  return { file: path.basename(dest), path: dest, size: fs.statSync(dest).size, tables: check.tables, encrypted, offsite: !!offsite };
 }
 
 // Restore holds the exclusive lock (server cannot start meanwhile), verifies the copy, snapshots the current

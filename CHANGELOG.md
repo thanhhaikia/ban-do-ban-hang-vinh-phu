@@ -2,6 +2,29 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## v4.7.0 — Cập nhật nhanh giá / tồn kho cho shop, hộp thư việc cần xử lý cho Admin (ưu tiên 1 Swarm thống nhất)
+- **Kênh Chủ Shop, nút "⚡ Cập nhật nhanh giá / tồn kho"** (`public/v47.js`):
+  - Một màn hình sửa giá, tồn kho, bật/tắt còn hàng cho nhiều mặt hàng, lưu một lần.
+  - Tìm theo tên không dấu; lọc Sắp hết / Hết hàng / Giá cũ / Đang sửa.
+  - Mặt hàng giá quá 14 ngày chưa cập nhật (`STALE_PRICE_DAYS`) được đánh dấu, có nút "Giá vẫn đúng".
+- **`PATCH /api/shops/me/products/bulk`**:
+  - Kiểm tra cả lô: một dòng sai (`BULK_INVALID`) hoặc vừa bị sửa ở máy khác (`BULK_CONFLICT`) thì không lưu dòng nào.
+  - Nhập tồn kho lớn hơn 0 thì tự bật còn hàng, nhập 0 thì tự tắt. Tối đa 200 dòng mỗi lần.
+- **`GET /api/shops/me/products`** trả thêm cờ `attention` (hết hàng, sắp hết, giá cũ) cho từng mặt hàng và tổng số.
+- **/admin, mục "📥 Việc cần xử lý"** (`GET /api/admin/inbox`):
+  - Đơn chưa được shop nhận quá 15 phút, khách chuyển thiếu, khách báo đã chuyển chưa có giao dịch, giao dịch shop khai chờ đối chiếu.
+  - Tiền cần hoàn, khiếu nại đang mở, dữ liệu tiền lỗi, cảnh báo sao lưu (lỗi, quá cũ, chưa mã hóa, chưa chép ra ngoài).
+  - Mỗi dòng có nút gọi và Zalo cho shop và khách.
+- **Lỗi nhỏ C và D nêu ở v4.6.17**:
+  - Trang theo dõi đơn kiểm tra dữ liệu tiền trước khi tính công nợ; khách không bấm "đã chuyển khoản" được trên đơn có dữ liệu lỗi.
+  - Kiểm tra dữ liệu tiền chặt hơn: tiền hàng + tiền thừa phải bằng số tiền hoàn, không trùng mã giao dịch, không nhận giá trị null, ngày phải hợp lệ.
+  - Admin từ chối giao dịch làm đơn về chưa thanh toán: khách nhận thông báo còn thiếu, QR mở lại. Từ chối giao dịch duy nhất cũng mở lại QR.
+  - Intent hoàn tiền đã ghi được giữ vĩnh viễn; không cấp intent khi đơn đang có khiếu nại.
+  - `REQUIRE_REFUND_REF=1`: bắt buộc mã giao dịch chuyển khoản hoàn tiền.
+  - QR không còn mặc định Vietcombank khi thiếu ngân hàng; đơn đã hoàn tất hoặc bị từ chối không hiện QR.
+  - Sao lưu: kiểm tra khóa và thư mục ngoài máy trước khi ghi; thư mục chưa gắn thì sao lưu báo lỗi.
+- QA: 173/173.
+
 ## v4.6.17 — Thiết kế đã thống nhất với Swarm (C, D): dữ liệu tiền fail-closed, chuyển thiếu mở lại QR, intent hoàn tiền do máy chủ cấp, BIN đã biết, sao lưu mã hóa
 - **Dữ liệu tiền sai** (số âm, số lẻ, mảng sai kiểu, trạng thái lạ, tổng hoàn lệch): `recon.dataProblem()`.
   - Không tự coi là 0: khóa ghi nhận thanh toán, đối soát, hoàn tiền và ẩn QR (`PAYMENT_DATA_INVALID`).

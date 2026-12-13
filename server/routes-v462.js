@@ -257,7 +257,7 @@ module.exports = function registerV462Routes(app, deps) {
   function reopenIfShort(db, kind, rec, orderValue) {
     if (isCash(rec) || rec.paymentStatus !== 'CUSTOMER_MARKED_PAID' || recon.declaredReceipts(rec).length) return null;
     const { due, net } = recon.amountDue(rec, orderValue);
-    if (due <= 0 || net <= 0) return null;
+    if (due <= 0 || ['CANCELLED', 'REJECTED'].includes(rec.status)) return null;
     rec.paymentStatus = 'UNPAID';
     rec.paymentShort = { due, at: new Date().toISOString() };
     const code = kinds[kind].code(rec);
@@ -297,7 +297,10 @@ module.exports = function registerV462Routes(app, deps) {
     if (note.length < 5) return res.status(400).json({ error: 'Ghi lý do hoàn tiền (từ 5 ký tự).', code: 'REFUND_NOTE_REQUIRED' });
     const fingerprint = fp([amount, b.refundType, note]);
     const now = Date.now();
-    rec.refundIntents = (rec.refundIntents || []).filter((i) => i.status === 'RECORDED' || Date.parse(i.expiresAt) > now).slice(-50);
+    if (rec.dispute && rec.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: hoàn tiền trong mục khiếu nại.', code: 'DISPUTE_OPEN' });
+    // recorded intents are kept for good (they are the replay record); only stale pending ones are dropped
+    rec.refundIntents = (rec.refundIntents || []).filter((i) => i.status === 'RECORDED' || Date.parse(i.expiresAt) > now);
+    if (rec.refundIntents.filter((i) => i.status === 'PENDING').length >= 20) return res.status(429).json({ error: 'Quá nhiều yêu cầu hoàn tiền đang chờ trên đơn này.', code: 'REFUND_INTENT_LIMIT' });
     let intent = rec.refundIntents.find((i) => i.status === 'PENDING' && i.fingerprint === fingerprint);
     const fresh = !intent;
     if (fresh) {
@@ -346,12 +349,16 @@ module.exports = function registerV462Routes(app, deps) {
     if (out.error) return res.status(out.status).json(out.error);
     const code = kinds[kind].code(rec);
     let revoked = false;
+    let revokedCast = null;
     let reversed = 0;
     // same formula as the PAID gate: goods already refunded are no longer owed
     if (rec.paymentStatus === 'PAID' && !isCash(rec) && recon.amountDue(rec, orderValue, { all: true }).due > 0) {
       rec.paymentStatus = 'UNPAID';
       rec.paymentRevokedAt = new Date().toISOString();
       revoked = true;
+      const dueNow = recon.amountDue(rec, orderValue).due;
+      rec.paymentShort = { due: dueNow, at: rec.paymentRevokedAt };
+      revokedCast = notify(db, kind, rec, 'CUSTOMER', 'PAYMENT_SHORT', `Đơn #${kinds[kind].code(rec)}: còn thiếu ${dueNow.toLocaleString('vi-VN')}đ`, 'Một khoản chuyển khoản không có trên sao kê. Mở lại đơn để xem số tiền còn thiếu.');
       if (kind === 'order') reversed = Math.max(0, -syncOrderPoints(db, rec, `REVOKE:${rec.id}:${out.entry.rejectedAt}`));
     }
     const msg = `Admin không thấy giao dịch ${out.entry.ref} (${Number(out.entry.amount).toLocaleString('vi-VN')}đ) trên sao kê: ${note}${revoked ? '. Đơn chuyển về chưa thanh toán.' : ''}`;
@@ -361,6 +368,7 @@ module.exports = function registerV462Routes(app, deps) {
     saveDb(db);
     broadcastNotification(...cast);
     if (short) broadcastNotification(...short);
+    if (revokedCast) broadcastNotification(...revokedCast);
     res.json({ paymentStatus: rec.paymentStatus, revoked, pointsReversed: reversed, reopened: !!short });
   });
 
@@ -386,6 +394,53 @@ module.exports = function registerV462Routes(app, deps) {
     saveDb(db);
     if (short) broadcastNotification(...short);
     res.status(201).json({ receivedTotal: recon.receivedTotal(rec, orderValue), orderValue, receipts: rec.bankReceipts.length, due: recon.amountDue(rec, orderValue).due, reopened: !!short });
+  });
+
+  // one screen of everything that needs a human: late orders, short / unchecked transfers, refunds, disputes, bad data, backups
+  app.get('/api/admin/inbox', requireAdmin, (req, res) => {
+    const db = req.db;
+    const shops = new Map((db.shops || []).map((s) => [s.id, s]));
+    const ageMin = (t) => Math.floor((Date.now() - Date.parse(t)) / 60000);
+    const lateMin = Number(process.env.INBOX_PENDING_MIN) || 15;
+    const items = [];
+    const push = (type, severity, kind, r, detail, at) => {
+      const s = shops.get(r.shopId) || {};
+      items.push({ type, severity, kind, id: r.id, code: kinds[kind].code(r), shopName: s.shopName || '', shopPhone: s.phone || '', customerPhone: r.customerPhone || '', detail, at });
+    };
+    for (const [kind, list] of [['order', db.orders || []], ['errand', db.errands || []]]) {
+      for (const r of list) {
+        const closed = ['CANCELLED', 'REJECTED', 'COMPLETED'].includes(r.status);
+        const problem = recon.dataProblem(r);
+        if (problem) {
+          push('DATA_PROBLEM', 'high', kind, r, problem, r.updatedAt || r.createdAt);
+          continue;
+        }
+        const orderValue = kinds[kind].paidTotal(r);
+        if (r.dispute && r.dispute.status === 'OPEN') push('DISPUTE_OPEN', 'high', kind, r, r.dispute.type || '', r.dispute.createdAt || r.dispute.at);
+        if (!closed && ['PENDING', 'REQUESTED'].includes(r.status) && ageMin(r.createdAt) >= lateMin) push('ORDER_WAITING', 'medium', kind, r, `${ageMin(r.createdAt)} phút chưa được shop nhận`, r.createdAt);
+        if (!closed && r.paymentShort && r.paymentStatus === 'UNPAID') push('PAYMENT_SHORT', 'medium', kind, r, `còn thiếu ${recon.amountDue(r, orderValue).due.toLocaleString('vi-VN')}đ`, r.paymentShort.at);
+        const declared = recon.declaredReceipts(r);
+        if (declared.length) push('RECEIPT_TO_VERIFY', 'medium', kind, r, `${declared.length} giao dịch shop khai chờ đối chiếu sao kê`, declared[0].at || r.updatedAt);
+        if (!closed && r.paymentStatus === 'CUSTOMER_MARKED_PAID' && !declared.length && recon.amountDue(r, orderValue).due > 0) push('TRANSFER_TO_CHECK', 'medium', kind, r, 'khách báo đã chuyển khoản, chưa có giao dịch nào được ghi', r.updatedAt || r.createdAt);
+        if (!(r.dispute && r.dispute.status === 'OPEN')) {
+          const received = receivedOf(r, orderValue);
+          const left = received - (Number(r.refundedAmount) || 0);
+          const overLeft = Math.max(0, received - orderValue - Math.max(0, (Number(r.refundedAmount) || 0) - goodsRefundedOf(r)));
+          if (left > 0 && (overLeft > 0 || ['CANCELLED', 'REJECTED'].includes(r.status))) push('REFUND_DUE', 'high', kind, r, overLeft > 0 ? `khách chuyển thừa ${overLeft.toLocaleString('vi-VN')}đ` : `đơn đã hủy còn giữ ${left.toLocaleString('vi-VN')}đ`, r.updatedAt || r.createdAt);
+        }
+      }
+    }
+    const system = [];
+    const meta = db.meta || {};
+    if (meta.lastBackupError) system.push({ type: 'BACKUP_FAILED', severity: 'high', detail: meta.lastBackupError.message, at: meta.lastBackupError.at });
+    if (!meta.lastBackup || Date.now() - Date.parse(meta.lastBackup.at) > 48 * 3600 * 1000) system.push({ type: 'BACKUP_OLD', severity: 'high', detail: meta.lastBackup ? `bản gần nhất ${meta.lastBackup.at}` : 'chưa có bản sao lưu nào', at: meta.lastBackup ? meta.lastBackup.at : null });
+    if (!process.env.BACKUP_KEY) system.push({ type: 'BACKUP_NOT_ENCRYPTED', severity: 'medium', detail: 'chưa đặt BACKUP_KEY: bản sao lưu chưa mã hóa', at: null });
+    else if (!process.env.BACKUP_OFFSITE_DIR) system.push({ type: 'BACKUP_NOT_OFFSITE', severity: 'medium', detail: 'chưa đặt BACKUP_OFFSITE_DIR: bản mã hóa vẫn nằm trên máy chủ', at: null });
+    const sev = { high: 0, medium: 1 };
+    items.sort((a, b) => sev[a.severity] - sev[b.severity] || String(a.at).localeCompare(String(b.at)));
+    const counts = {};
+    for (const i of [...items, ...system]) counts[i.type] = (counts[i.type] || 0) + 1;
+    res.json({ counts, total: items.length + system.length, items: items.slice(0, 200), system });
   });
 
   // records with money still to give back and no open dispute (overpayment, cancelled / refunded orders)
@@ -457,6 +512,8 @@ module.exports = function registerV462Routes(app, deps) {
     if (split.error !== undefined) return res.status(400).json({ error: `Số tiền hoàn phải là số nguyên từ 1đ đến ${Math.max(0, split.error).toLocaleString('vi-VN')}đ.`, code: 'REFUND_AMOUNT_INVALID' });
     // optional bank reference of the outgoing refund transfer: one transfer can only be recorded once, whenever it is retried
     const refundRef = b.refundRef === undefined || b.refundRef === null || b.refundRef === '' ? '' : recon.canonRef(b.refundRef);
+    // REQUIRE_REFUND_REF=1 (recommended for the pilot): no refund is recorded without the bank reference of the outgoing transfer
+    if (!refundRef && process.env.REQUIRE_REFUND_REF === '1' && !isCash(rec)) return res.status(400).json({ error: 'Nhập mã giao dịch chuyển khoản hoàn tiền trên sao kê.', code: 'REFUND_REF_REQUIRED' });
     if (refundRef && !/^[A-Z0-9._/-]{4,80}$/.test(refundRef)) return res.status(400).json({ error: 'Mã giao dịch hoàn tiền không hợp lệ.', code: 'REFUND_REF_INVALID' });
     if (refundRef && [...(db.orders || []), ...(db.errands || [])].some((r) => refundRows(r).some((x) => x.refundRef === refundRef))) {
       return res.status(409).json({ error: 'Mã giao dịch hoàn tiền này đã được ghi cho một lần hoàn khác.', code: 'REFUND_REF_USED' });

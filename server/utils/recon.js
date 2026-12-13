@@ -21,7 +21,8 @@ const blank = (v) => v === undefined || v === null || v === '';
 
 // money fields that are not plain non-negative đồng (hand-edited / legacy / corrupted rows) are never
 // guessed or treated as 0: the record is locked for money operations until Admin repairs it
-const okMoney = (v) => v === undefined || v === null || (Number.isSafeInteger(v) && v >= 0);
+const okMoney = (v) => v === undefined || (Number.isSafeInteger(v) && v >= 0);
+const okDate = (v) => v === undefined || v === null || !Number.isNaN(Date.parse(v));
 const RECEIPT_STATUS = [undefined, 'DECLARED', 'VERIFIED', 'REJECTED'];
 function dataProblem(rec) {
   if (!okMoney(rec.refundedAmount)) return 'refundedAmount';
@@ -29,11 +30,22 @@ function dataProblem(rec) {
   if (rec.refunds !== undefined && !Array.isArray(rec.refunds)) return 'refunds';
   if (rec.bankReceipts !== undefined && !Array.isArray(rec.bankReceipts)) return 'bankReceipts';
   for (const r of rec.refunds || []) {
-    if (!r || typeof r !== 'object' || !Number.isSafeInteger(r.amount) || r.amount <= 0 || !okMoney(r.goodsAmount) || !okMoney(r.overpayAmount)) return 'refunds[]';
+    if (!r || typeof r !== 'object' || !Number.isSafeInteger(r.amount) || r.amount <= 0 || !okMoney(r.goodsAmount) || !okMoney(r.overpayAmount) || !okDate(r.at)) return 'refunds[]';
+    // rows written since v4.6.12 carry the goods / overpayment split: it must add up
+    if (r.goodsAmount !== undefined && r.overpayAmount !== undefined && r.goodsAmount + r.overpayAmount !== r.amount) return 'refunds[] goods+overpay ≠ amount';
   }
+  const refundRefs = (rec.refunds || []).map((r) => r.refundRef).filter(Boolean);
+  if (new Set(refundRefs).size !== refundRefs.length) return 'refunds[] duplicate refundRef';
   if ((rec.refunds || []).reduce((s, r) => s + r.amount, 0) > (rec.refundedAmount || 0)) return 'refundedAmount < refunds[]';
   for (const x of rec.bankReceipts || []) {
-    if (!x || typeof x !== 'object' || typeof x.ref !== 'string' || !Number.isSafeInteger(x.amount) || x.amount <= 0 || !RECEIPT_STATUS.includes(x.status)) return 'bankReceipts[]';
+    if (!x || typeof x !== 'object' || typeof x.ref !== 'string' || !canonRef(x.ref) || !Number.isSafeInteger(x.amount) || x.amount <= 0 || !RECEIPT_STATUS.includes(x.status)) return 'bankReceipts[]';
+  }
+  const liveRefs = (rec.bankReceipts || []).filter(live).map((x) => canonRef(x.ref));
+  if (new Set(liveRefs).size !== liveRefs.length) return 'bankReceipts[] duplicate ref';
+  const sum = (rec.bankReceipts || []).reduce((s, x) => s + x.amount, 0) + (rec.refundedAmount || 0);
+  if (!Number.isSafeInteger(sum)) return 'totals overflow';
+  for (const k of ['totalAmount', 'goodsTotal', 'serviceFee', 'shippingFee']) {
+    if (rec[k] !== undefined && rec[k] !== null && !(typeof rec[k] === 'number' && Number.isFinite(rec[k]) && rec[k] >= 0)) return k;
   }
   return null;
 }

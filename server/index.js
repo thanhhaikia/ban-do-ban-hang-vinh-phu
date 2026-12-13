@@ -536,9 +536,11 @@ function sanitizeOrderForTracking(order) {
   // the QR / full account is only shown while the customer still has to pay
   const total = Number(order.totalAmount) || 0;
   // what is still owed: only Admin-verified money counts as paid; refunded goods are no longer owed, refunded money is owed again
-  const { owed, net: netPaid, due } = require('./utils/recon').amountDue(order, total);
+  // corrupted money data is checked first: nothing is computed from it and no QR is shown
+  const broken = !!require('./utils/recon').dataProblem(order);
+  const { owed, net: netPaid, due } = broken ? { owed: total, net: 0, due: total } : require('./utils/recon').amountDue(order, total);
   // after the customer reported the transfer the server stops handing out the QR (an old tab cannot pay twice)
-  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED', 'CUSTOMER_MARKED_PAID'].includes(order.paymentStatus) && order.status !== 'CANCELLED' && due > 0 && !require('./utils/recon').dataProblem(order);
+  const payable = order.vietqrUnlocked && !['PAID', 'REFUNDED', 'CUSTOMER_MARKED_PAID'].includes(order.paymentStatus) && !['CANCELLED', 'REJECTED', 'COMPLETED'].includes(order.status) && due > 0 && !broken;
   const safeShop =
     safe.shop && !payable
       ? {
@@ -1211,6 +1213,25 @@ app.post('/api/shops/me/products/from-template', requireMemberShop, (req, res) =
   });
 });
 
+// Quick price / stock update: validated as a whole (nothing is written unless every row is valid and
+// still at the version the shop was looking at), so two phones editing at once cannot overwrite each other.
+const BULK_MAX = 200;
+const STALE_PRICE_DAYS = Number(process.env.STALE_PRICE_DAYS) || 14;
+const priceAgeDays = (p) => Math.floor((Date.now() - Date.parse(p.priceUpdatedAt || p.createdAt || 0)) / 86400000);
+const lowStockAt = (p) => (Number.isFinite(p.lowStockAt) && p.lowStockAt >= 0 ? p.lowStockAt : 5);
+function productAttention(p) {
+  const out = p.inStock === false || (typeof p.stockQty === 'number' && p.stockQty <= 0);
+  return {
+    outOfStock: out,
+    lowStock: !out && typeof p.stockQty === 'number' && p.stockQty <= lowStockAt(p),
+    stalePrice: priceAgeDays(p) >= STALE_PRICE_DAYS,
+    priceAgeDays: priceAgeDays(p)
+  };
+}
+const bulkNum = (v, max, intOnly) => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,10}(\.\d{1,3})?$/.test(v.trim()) ? Number(v.trim()) : NaN;
+  return Number.isFinite(n) && n >= 0 && n <= max && (!intOnly || Number.isInteger(n)) ? n : NaN;
+};
 app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
   const db = req.db;
   const shop = req.shop;
@@ -1218,35 +1239,67 @@ app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
   if (!items.length) {
     return res.status(400).json({ error: 'Danh sách cập nhật hàng loạt trống.' });
   }
-  const now = new Date().toISOString();
-  let updatedCount = 0;
-
+  if (items.length > BULK_MAX) return res.status(400).json({ error: `Mỗi lần lưu tối đa ${BULK_MAX} mặt hàng.`, code: 'BULK_TOO_MANY' });
+  const errors = [];
+  const conflicts = [];
+  const plan = [];
+  const seen = new Set();
   for (const item of items) {
-    if (!item || !item.id) continue;
-    const prod = db.products.find((p) => p.id === item.id && p.shopId === shop.id);
-    if (!prod) continue;
-    if (item.price !== undefined && item.price !== '' && Number(item.price) >= 0) {
-      const nextPrice = Math.round(Number(item.price));
-      prod.price = nextPrice;
+    const id = item && typeof item.id === 'string' ? item.id : '';
+    const prod = id && db.products.find((p) => p.id === id && p.shopId === shop.id);
+    if (!prod || seen.has(id)) {
+      errors.push({ id, field: 'id' });
+      continue;
+    }
+    seen.add(id);
+    const next = {};
+    if (item.price !== undefined && item.price !== '') {
+      next.price = bulkNum(item.price, 1e9, true);
+      if (Number.isNaN(next.price)) errors.push({ id, field: 'price' });
+    }
+    if (item.stockQty !== undefined && item.stockQty !== '') {
+      next.stockQty = bulkNum(item.stockQty, 1e6, false);
+      if (Number.isNaN(next.stockQty)) errors.push({ id, field: 'stockQty' });
+    }
+    if (item.lowStockAt !== undefined && item.lowStockAt !== '') {
+      next.lowStockAt = bulkNum(item.lowStockAt, 1e6, false);
+      if (Number.isNaN(next.lowStockAt)) errors.push({ id, field: 'lowStockAt' });
+    }
+    if (item.inStock !== undefined) {
+      if (typeof item.inStock !== 'boolean') errors.push({ id, field: 'inStock' });
+      next.inStock = item.inStock;
+    }
+    if (item.expectedUpdatedAt !== undefined && item.expectedUpdatedAt !== (prod.updatedAt || null)) conflicts.push({ id, name: prod.name });
+    plan.push({ prod, next, priceConfirmed: item.priceConfirmed === true });
+  }
+  if (errors.length) return res.status(400).json({ error: 'Có dòng không hợp lệ (giá là số nguyên đồng, tồn kho là số không âm). Chưa lưu dòng nào.', code: 'BULK_INVALID', errors });
+  if (conflicts.length) return res.status(409).json({ error: `Mặt hàng vừa được sửa ở nơi khác: ${conflicts.map((c) => c.name).slice(0, 5).join(', ')}. Tải lại rồi sửa tiếp. Chưa lưu dòng nào.`, code: 'BULK_CONFLICT', conflicts });
+  const now = new Date().toISOString();
+  for (const { prod, next, priceConfirmed } of plan) {
+    if (next.price !== undefined && next.price !== prod.price) {
+      prod.price = next.price;
       prod.priceUpdatedAt = now;
       if (Array.isArray(prod.unitOptions) && prod.unitOptions.length) {
         const baseOpt = prod.unitOptions.find((u) => (u.conversionFactor || 1) === 1);
-        if (baseOpt) baseOpt.price = nextPrice;
+        if (baseOpt) baseOpt.price = next.price;
       }
+    } else if (priceConfirmed || next.price !== undefined) {
+      // "giá vẫn đúng": the shop re-confirmed the price today
+      prod.priceUpdatedAt = now;
     }
-    if (item.stockQty !== undefined && item.stockQty !== '') {
-      prod.stockQty = Math.max(0, roundStock(Number(item.stockQty) || 0));
+    if (next.stockQty !== undefined) {
+      prod.stockQty = Math.max(0, roundStock(next.stockQty));
+      // typing a stock above 0 puts the item back on sale unless the shop said otherwise; 0 takes it off
+      if (next.inStock === undefined) prod.inStock = prod.stockQty > 0;
     }
-    if (item.inStock !== undefined) {
-      prod.inStock = Boolean(item.inStock);
-    }
+    if (next.lowStockAt !== undefined) prod.lowStockAt = next.lowStockAt;
+    if (next.inStock !== undefined) prod.inStock = next.inStock;
     prod.updatedAt = now;
-    updatedCount++;
   }
-
   shop.updatedAt = now;
+  recordAuditLog(db, { actor: 'shop', action: 'PRODUCTS_BULK_UPDATED', shopId: shop.id, detail: `${plan.length} mặt hàng` });
   saveDb(db);
-  return res.json({ ok: true, updatedCount });
+  return res.json({ ok: true, updatedCount: plan.length, products: plan.map(({ prod }) => ({ ...prod, attention: productAttention(prod) })) });
 });
 
 app.patch('/api/shops/me/products/:productId/toggle-stock', requireMemberShop, (req, res) => {
@@ -1270,8 +1323,9 @@ app.patch('/api/shops/me/products/:productId/toggle-stock', requireMemberShop, (
 //    (Defined BEFORE /api/shops/:id so "me" is never shadowed)
 // ============================================================================
 app.get('/api/shops/me/products', requireMemberShop, (req, res) => {
-  const products = req.db.products.filter((p) => p.shopId === req.shop.id);
-  res.json({ products, total: products.length });
+  const products = req.db.products.filter((p) => p.shopId === req.shop.id).map((p) => ({ ...p, attention: productAttention(p) }));
+  const count = (k) => products.filter((p) => p.attention[k]).length;
+  res.json({ products, total: products.length, attention: { outOfStock: count('outOfStock'), lowStock: count('lowStock'), stalePrice: count('stalePrice'), stalePriceDays: STALE_PRICE_DAYS } });
 });
 
 app.post('/api/shops/me/products', requireMemberShop, (req, res) => {
@@ -2047,6 +2101,7 @@ app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, re
   if (order.paymentStatus === 'REFUNDED') {
     return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ, không cần chuyển khoản nữa.', code: 'PAYMENT_REFUNDED' });
   }
+  if (require('./utils/recon').dataProblem(order)) return res.status(409).json(require('./utils/recon').DATA_INVALID.error);
   if (order.dispute && order.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
   if (order.paymentMethod === 'CASH_COD') {
     return res.status(400).json({

@@ -212,6 +212,14 @@
 
       <div class="panel">
         <div class="panel-header">
+          <h2>📥 Việc cần xử lý <span id="inboxTotal"></span></h2>
+          <button class="btn btn-outline btn-xs" id="btnReloadInbox" type="button">Tải lại</button>
+        </div>
+        <div id="adminInbox" style="font-size:13px;"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
           <h2>📋 Danh sách Hồ sơ Đăng ký các Shop thành viên</h2>
           <div class="filters">
             <input type="search" id="shopSearchInput" placeholder="Tìm tên shop, chủ shop, SĐT, email, mã hộ KD..." style="min-width:260px;" />
@@ -572,6 +580,7 @@
       loadDirectoryAdmin();
       loadAiConfig();
       loadSmsConfig();
+      loadInbox();
       loadDisputes();
       loadDeclaredPayments();
       loadBackups();
@@ -793,6 +802,31 @@
         box.textContent = err.message;
       }
     }
+
+    const INBOX_LABEL = {
+      DATA_PROBLEM: '⛔ Dữ liệu tiền không hợp lệ (đã khóa)', DISPUTE_OPEN: '⚖️ Khiếu nại đang mở', REFUND_DUE: '💸 Tiền cần hoàn cho khách',
+      ORDER_WAITING: '⏰ Đơn chưa được shop nhận', PAYMENT_SHORT: '🧾 Khách chuyển thiếu', RECEIPT_TO_VERIFY: '🏦 Giao dịch shop khai chờ đối chiếu',
+      TRANSFER_TO_CHECK: '🔎 Khách báo đã chuyển, chưa ghi giao dịch', BACKUP_FAILED: '💾 Sao lưu tự động bị lỗi', BACKUP_OLD: '💾 Sao lưu quá cũ',
+      BACKUP_NOT_ENCRYPTED: '🔐 Sao lưu chưa mã hóa', BACKUP_NOT_OFFSITE: '📤 Sao lưu mã hóa chưa chép ra ngoài máy'
+    };
+    async function loadInbox() {
+      const box = document.getElementById('adminInbox');
+      try {
+        const { items, system, total } = await adminFetch('/api/admin/inbox');
+        document.getElementById('inboxTotal').textContent = total ? `(${total})` : '';
+        if (!total) return (box.innerHTML = '<div style="color:#166534;">✓ Không có việc nào đang chờ.</div>');
+        const tel = (p, who) => (p ? ` · <a href="tel:${escA(p)}">${who} ${escA(p)}</a> · <a href="https://zalo.me/${escA(p)}" target="_blank" rel="noopener">Zalo</a>` : '');
+        const groups = {};
+        for (const i of items) (groups[i.type] = groups[i.type] || []).push(i);
+        const sys = system.map((x) => `<div style="padding:6px 8px;border-radius:8px;margin-bottom:4px;background:${x.severity === 'high' ? '#fee2e2' : '#fef3c7'};"><strong>${INBOX_LABEL[x.type] || escA(x.type)}</strong>: ${escA(x.detail)}</div>`).join('');
+        box.innerHTML = sys + Object.entries(groups).map(([type, list]) => `<details ${list[0].severity === 'high' ? 'open' : ''} style="margin-bottom:6px;"><summary style="cursor:pointer;font-weight:600;padding:4px 0;">${INBOX_LABEL[type] || escA(type)} (${list.length})</summary>${list
+          .map((i) => `<div style="padding:4px 8px;border-left:3px solid ${i.severity === 'high' ? '#dc2626' : '#f59e0b'};margin:3px 0;">${i.kind === 'errand' ? 'Mua hộ' : 'Đơn'} <strong>#${escA(i.code)}</strong> · ${escA(i.shopName)} · ${escA(i.detail)}${tel(i.shopPhone, 'Shop')}${tel(i.customerPhone, 'Khách')}</div>`)
+          .join('')}</details>`).join('');
+      } catch (err) {
+        box.textContent = err.message;
+      }
+    }
+    document.getElementById('btnReloadInbox').addEventListener('click', loadInbox);
 
     async function loadDisputes() {
       const box = document.getElementById('disputesList');

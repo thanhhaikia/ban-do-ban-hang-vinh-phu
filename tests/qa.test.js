@@ -2202,12 +2202,59 @@ function assert(cond, msg) {
         shortOk && intentsOk && badOk && binOk && encOk,
         '172. Short transfer after "I paid": order back to UNPAID, QR re-opened for the amount due; server-issued refund intents (same request = same intent, replay, identical request flagged at any age, refund bank ref unique); invalid money data locks money operations; QR only for known bank BINs; encrypted backup round-trip, wrong key / tampering refused' + JSON.stringify([shortOk, intentsOk, badOk, binOk, encOk])
       );
+      // 173: V4.7.0 quick price / stock update (atomic, strict, conflict-safe), attention flags, Admin inbox173, pilot refund-ref rule, backup off-site check
+      const patchB = (items) => req('/api/shops/me/products/bulk', { method: 'PATCH', headers: v44H, body: JSON.stringify({ items }) });
+      const extra173 = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Nước mắm QA 173', price: 40000, unit: 'chai', stockQty: 3 }) });
+      const pid2 = extra173.data.product.id;
+      const sdb173 = store.loadDb();
+      sdb173.products.find((x) => x.id === pid2).priceUpdatedAt = new Date(Date.now() - 40 * 86400e3).toISOString();
+      sdb173.products.find((x) => x.id === pid2).createdAt = new Date(Date.now() - 40 * 86400e3).toISOString();
+      store.saveDb(sdb173);
+      const l1 = await req('/api/shops/me/products', { headers: v44H });
+      const p2 = l1.data.products.find((x) => x.id === pid2);
+      const p1 = l1.data.products.find((x) => x.id === pid);
+      const badBulk = await patchB([{ id: pid2, price: 45000 }, { id: pid, price: '12.5' }]);
+      const afterBad = (await req('/api/shops/me/products', { headers: v44H })).data.products.find((x) => x.id === pid2);
+      const foreign = await patchB([{ id: 'prod_not_mine', price: 1 }]);
+      const stale173 = await patchB([{ id: pid2, price: 45000, expectedUpdatedAt: '2000-01-01T00:00:00.000Z' }]);
+      const okBulk = await patchB([{ id: pid2, price: '45000', stockQty: '0', expectedUpdatedAt: p2.updatedAt || null }, { id: pid, priceConfirmed: true, expectedUpdatedAt: p1.updatedAt || null }]);
+      const a2 = okBulk.data.products.find((x) => x.id === pid2);
+      const back173 = await patchB([{ id: pid2, stockQty: 2.5 }]);
+      const b2 = back173.data.products[0];
+      const bulkOk =
+        p2.attention.lowStock === true && p2.attention.stalePrice === true && l1.data.attention.stalePrice >= 1 &&
+        badBulk.status === 400 && badBulk.data.code === 'BULK_INVALID' && afterBad.price === 40000 && foreign.status === 400 &&
+        stale173.status === 409 && stale173.data.code === 'BULK_CONFLICT' &&
+        okBulk.status === 200 && okBulk.data.updatedCount === 2 && a2.price === 45000 && a2.stockQty === 0 && a2.inStock === false && a2.attention.outOfStock === true && a2.attention.stalePrice === false &&
+        b2.stockQty === 2.5 && b2.inStock === true && b2.attention.lowStock === true;
+      const inbox173 = await req('/api/admin/inbox', { headers: admH });
+      const types173 = (inbox173.data.items || []).map((x) => x.type);
+      const inboxNoAuth = await req('/api/admin/inbox');
+      const inboxOk = inbox173.status === 200 && types173.includes('PAYMENT_SHORT') && types173.includes('DISPUTE_OPEN') && types173.includes('REFUND_DUE') && inbox173.data.items.some((x) => x.type === 'PAYMENT_SHORT' && x.code === c11) &&
+        inbox173.data.system.some((x) => x.type === 'BACKUP_NOT_ENCRYPTED') && inboxNoAuth.status === 401;
+      process.env.REQUIRE_REFUND_REF = '1';
+      const needRef = await post(ib + '/refund', { amount: '1', refundType: 'OVERPAY', note: 'Thiếu mã hoàn 173', idempotencyKey: 'test173-needref' }, admH);
+      delete process.env.REQUIRE_REFUND_REF;
+      process.env.BACKUP_KEY = 'ab'.repeat(32);
+      process.env.BACKUP_OFFSITE_DIR = '/nonexistent-offsite-173';
+      let offsiteRefused = false;
+      const bdir3 = require('path').join(require('os').tmpdir(), 'qa-off-' + Date.now());
+      try { await ops.backupDb(store.DB_PATH, bdir3, 3); } catch (_) { offsiteRefused = true; }
+      delete process.env.BACKUP_KEY;
+      delete process.env.BACKUP_OFFSITE_DIR;
+      const noLocalLeft = !fsx.existsSync(bdir3) || fsx.readdirSync(bdir3).length === 0;
+      const wq = require('../server/utils/vietqr').buildVietQr({ bankAccountNo: '0123456789', shopName: 'A' }, 5, 'A');
+      const dp = recon.dataProblem({ refundedAmount: 5, refunds: [{ amount: 5, goodsAmount: 2, overpayAmount: 2 }] }) && recon.dataProblem({ refundedAmount: null }) && recon.dataProblem({ bankReceipts: [{ ref: 'AB12', amount: 5 }, { ref: 'ab12', amount: 6 }] }) && !recon.dataProblem({ refundedAmount: 5, refunds: [{ amount: 5, goodsAmount: 5, overpayAmount: 0 }] });
+      assert(
+        bulkOk && inboxOk && needRef.data.code === 'REFUND_REF_REQUIRED' && offsiteRefused && noLocalLeft && wq.qrImageUrl === null && !!dp,
+        '173. V4.7.0: quick price/stock update is all-or-nothing, strict and conflict-safe; low-stock / out-of-stock / stale-price flags; Admin inbox lists short payments, disputes, refunds due and backup warnings; REQUIRE_REFUND_REF; unmounted off-site folder fails the backup before writing; no default bank for QR; stricter money-data checks' + JSON.stringify([bulkOk, inboxOk, needRef.data.code, offsiteRefused, noLocalLeft, wq.qrImageUrl, !!dp])
+      );
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 172;
+    const EXPECTED_ASSERTS = 173;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
