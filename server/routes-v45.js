@@ -342,7 +342,7 @@ module.exports = function registerV45Routes(app, deps) {
     const r = ai.normalizeConfigInput(req.body || {}, db.meta.aiConfig, getAuthSecret(db));
     if (r.error) return res.status(400).json({ error: r.error, code: 'AI_CONFIG_INVALID' });
     if (r.config.enabled && !ai.isActive(r.config)) {
-      return res.status(400).json({ error: 'Cần chọn nhà cung cấp và nhập API key trước khi bật trợ lý AI.', code: 'AI_KEY_REQUIRED' });
+      return res.status(400).json({ error: 'Cần chọn nhà cung cấp và nhập API key (nhà cung cấp tùy chỉnh cần thêm Base URL và Model) trước khi bật trợ lý AI.', code: 'AI_KEY_REQUIRED' });
     }
     db.meta.aiConfig = r.config;
     // only an explicit "resume" re-arms a budget halted by an over-reservation
@@ -350,7 +350,7 @@ module.exports = function registerV45Routes(app, deps) {
     recordAuditLog(db, {
       actor: 'admin',
       action: 'AI_CONFIG_UPDATED',
-      detail: `Nhà cung cấp ${r.config.provider || '(trống)'} · model ${r.config.model || 'mặc định'} · ${r.config.enabled ? 'BẬT' : 'TẮT'}${req.body && req.body.apiKey ? ' · đổi API key' : ''}${wasHalted ? ' · mở lại ngân sách AI đã tự ngắt' : ''}`
+      detail: `Nhà cung cấp ${r.config.provider || '(trống)'}${r.config.baseUrl ? ` (${r.config.baseUrl})` : ''} · model ${r.config.model || 'mặc định'} · ${r.config.enabled ? 'BẬT' : 'TẮT'}${req.body && req.body.apiKey ? ' · đổi API key' : ''}${wasHalted ? ' · mở lại ngân sách AI đã tự ngắt' : ''}`
     });
     saveDb(db);
     flushBroadcasts();

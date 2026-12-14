@@ -4162,7 +4162,35 @@ function assert(cond, msg) {
       }
     }
 
-    const EXPECTED_ASSERTS = 200;
+    {
+      const put = (b) => req('/api/admin/ai-config', { method: 'PUT', headers: admH, body: JSON.stringify(b) });
+      const before = (await req('/api/admin/ai-config', { headers: admH })).data.config;
+      const key2 = 'sk-gw-' + 'y'.repeat(24) + 'QRST';
+      const bad = await Promise.all(['http://api.xingchiapi.com/v1', 'https://127.0.0.1/v1', 'https://localhost/v1', 'https://gw.example.com:8443/v1', 'https://u:p@gw.example.com/v1', 'https://10.0.0.5/v1'].map((baseUrl) => put({ provider: 'custom', baseUrl, model: 'gpt-4o-mini', apiKey: key2 })));
+      const noUrl = await put({ provider: 'custom', baseUrl: '', model: 'gpt-4o-mini', apiKey: key2, enabled: true });
+      const set = await put({ provider: 'custom', baseUrl: 'https://API.xingchiapi.com/v1/chat/completions/', model: 'gpt-4o-mini', apiKey: key2, enabled: true, inputPricePerM: 0.15, outputPricePerM: 0.6, dailyBudgetUsd: 10000, monthlyBudgetUsd: 100000 });
+      let call = null;
+      ai.setAiFetcher(async (url, opts) => {
+        call = { url, opts, body: JSON.parse(opts.body) };
+        return { ok: true, json: async () => ({ choices: [{ message: { content: 'Có bia Tiger.' } }], usage: { prompt_tokens: 100, completion_tokens: 10 } }) };
+      });
+      const chat = await req('/api/chat', { method: 'POST', body: JSON.stringify({ message: 'bia tiger' }) });
+      ai.setAiFetcher(null);
+      const moved = await put({ baseUrl: 'https://other-gw.example.com/v1', enabled: false });
+      const back = await put({ provider: before.provider, model: before.model, baseUrl: '', enabled: false, dailyBudgetUsd: before.dailyBudgetUsd, monthlyBudgetUsd: before.monthlyBudgetUsd });
+      const all = {
+        badOk: bad.every((r) => r.status === 400),
+        noUrlOk: noUrl.status === 400,
+        setOk: set.status === 200 && set.data.config.baseUrl === 'https://api.xingchiapi.com/v1' && set.data.config.providers.some((p) => p.id === 'custom' && p.needsBaseUrl) && !JSON.stringify(set.data).includes(key2),
+        callOk: chat.data.mode === 'ai' && call && call.url === 'https://api.xingchiapi.com/v1/chat/completions' && call.opts.redirect === 'error' && call.opts.headers.Authorization === 'Bearer ' + key2 && call.body.model === 'gpt-4o-mini',
+        movedOk: moved.status === 200 && moved.data.config.hasKey === false && moved.data.config.priceKnown === false,
+        backOk: back.status === 200 && back.data.config.baseUrl === '' && ai.normalizeBaseUrl('https://openrouter.ai/api/v1') === 'https://openrouter.ai/api/v1'
+      };
+      if (process.env.QA_DBG || !Object.values(all).every(Boolean)) console.log('DBG201', JSON.stringify({ all, set: set.data, chat: chat.data, url: call && call.url }));
+      assert(Object.values(all).every(Boolean), '201. V4.9.8: custom OpenAI-compatible AI provider: Admin enters an https base URL on a public host (no http, IP, localhost, port or user), the key goes only to <base>/chat/completions without following redirects, a new URL clears the stored key and token prices, plus OpenRouter and Groq presets');
+    }
+
+    const EXPECTED_ASSERTS = 201;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

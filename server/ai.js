@@ -25,8 +25,45 @@ const PROVIDERS = {
     url: (model) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     defaultModel: 'gemini-1.5-flash',
     style: 'gemini'
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    url: () => 'https://openrouter.ai/api/v1/chat/completions',
+    defaultModel: 'openai/gpt-4o-mini',
+    style: 'openai'
+  },
+  groq: {
+    label: 'Groq',
+    url: () => 'https://api.groq.com/openai/v1/chat/completions',
+    defaultModel: 'llama-3.1-8b-instant',
+    style: 'openai'
+  },
+  custom: {
+    label: 'Tùy chỉnh (API tương thích OpenAI)',
+    url: (model, cfg) => `${cfg.baseUrl}/chat/completions`,
+    defaultModel: '',
+    style: 'openai',
+    needsBaseUrl: true
   }
 };
+
+// Admin-entered base URL for an OpenAI-compatible gateway: https on a public host name only
+function normalizeBaseUrl(raw) {
+  let v = String(raw || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+  if (!v || v.length > 200) return null;
+  let u;
+  try {
+    u = new URL(v);
+  } catch (_) {
+    return null;
+  }
+  const host = u.hostname.toLowerCase();
+  if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null;
+  if (u.port && u.port !== '443') return null;
+  if (!host.includes('.') || /^[\d.]+$/.test(host) || host.includes(':') || host.startsWith('[')) return null;
+  if (/(^|\.)(localhost|local|internal|lan|home|arpa)$/.test(host)) return null;
+  return `https://${host}${u.pathname.replace(/\/+$/, '')}`;
+}
 
 const MODEL_RE = /^[A-Za-z0-9._:\-/]{2,64}$/;
 const MAX_MESSAGE = 300;
@@ -68,6 +105,7 @@ function publicConfig(cfg) {
   return {
     provider: c.provider || '',
     model: c.model || '',
+    baseUrl: c.baseUrl || '',
     enabled: Boolean(c.enabled),
     hasKey: Boolean(c.encKey),
     keyHint: c.keyHint || '',
@@ -80,7 +118,7 @@ function publicConfig(cfg) {
     monthlyBudgetUsd: Number(c.monthlyBudgetUsd) || 0,
     priceKnown: priceKnown(c),
     updatedAt: c.updatedAt || null,
-    providers: Object.entries(PROVIDERS).map(([id, p]) => ({ id, label: p.label, defaultModel: p.defaultModel }))
+    providers: Object.entries(PROVIDERS).map(([id, p]) => ({ id, label: p.label, defaultModel: p.defaultModel, needsBaseUrl: Boolean(p.needsBaseUrl) }))
   };
 }
 
@@ -97,14 +135,25 @@ function normalizeConfigInput(body, existing, secret) {
     }
     out.provider = body.provider || '';
   }
-  const prevModel = `${existing ? existing.provider : ''}/${existing ? existing.model : ''}`;
+  const prevModel = `${existing ? existing.provider : ''}/${existing ? existing.model : ''}@${existing ? existing.baseUrl || '' : ''}`;
+  if (body.baseUrl !== undefined) {
+    const b = String(body.baseUrl || '').trim() ? normalizeBaseUrl(body.baseUrl) : '';
+    if (b === null) return { error: 'Base URL không hợp lệ: cần dạng https://tên-miền/v1 (không dùng IP, localhost hay cổng riêng).' };
+    if (b !== (out.baseUrl || '') && !body.apiKey) {
+      // a stored key is never sent to a new address: changing the URL requires entering the key again
+      delete out.encKey;
+      out.keyHint = '';
+    }
+    out.baseUrl = b;
+  }
+  if (!(PROVIDERS[out.provider] || {}).needsBaseUrl) out.baseUrl = '';
   if (body.model !== undefined) {
     const m = String(body.model || '').trim();
     if (m && !MODEL_RE.test(m)) return { error: 'Tên model không hợp lệ.' };
     out.model = m;
   }
   // token prices belong to one model: changing provider/model clears all of them; the new ones must be re-entered
-  if (`${out.provider || ''}/${out.model || ''}` !== prevModel) {
+  if (`${out.provider || ''}/${out.model || ''}@${out.baseUrl || ''}` !== prevModel) {
     out.inputPricePerM = 0;
     out.outputPricePerM = 0;
     out.cachedPricePerM = null;
@@ -137,7 +186,9 @@ function normalizeConfigInput(body, existing, secret) {
 }
 
 function isActive(cfg) {
-  return Boolean(cfg && cfg.enabled && cfg.encKey && PROVIDERS[cfg.provider]);
+  const p = cfg && PROVIDERS[cfg.provider];
+  if (!p || !cfg.enabled || !cfg.encKey) return false;
+  return !p.needsBaseUrl || Boolean(cfg.baseUrl && cfg.model);
 }
 
 // ---------------------------------------------------------------------------
@@ -268,7 +319,7 @@ function cleanTurn(t) {
 async function callProvider(cfg, secret, system, history, message) {
   const p = PROVIDERS[cfg.provider];
   const apiKey = decryptKey(cfg.encKey, secret);
-  if (!p || !apiKey) throw new Error('AI_NOT_CONFIGURED');
+  if (!p || !apiKey || (p.needsBaseUrl && (!cfg.baseUrl || !cfg.model))) throw new Error('AI_NOT_CONFIGURED');
   const model = cfg.model || p.defaultModel;
   const turns = [...history.slice(-MAX_HISTORY).map(cleanTurn), { role: 'user', content: message }];
   const ctrl = new AbortController();
@@ -287,9 +338,10 @@ async function callProvider(cfg, secret, system, history, message) {
         })
       });
     } else {
-      res = await fetcher(p.url(model), {
+      res = await fetcher(p.url(model, cfg), {
         method: 'POST',
         signal: ctrl.signal,
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
           model,
@@ -569,6 +621,7 @@ function verifyReply(text) {
 
 module.exports = {
   PROVIDERS,
+  normalizeBaseUrl,
   MAX_MESSAGE,
   MAX_HISTORY,
   setAiFetcher,

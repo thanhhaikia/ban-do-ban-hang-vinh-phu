@@ -2,6 +2,12 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.8
+
+- Trợ lý AI có thêm nhà cung cấp: OpenRouter, Groq và **Tùy chỉnh (API tương thích OpenAI)**. Loại Tùy chỉnh có ô Base URL (ví dụ `https://api.xingchiapi.com/v1`). Hệ thống tự thêm `/chat/completions` và bắt buộc phải nhập Model.
+- Base URL chỉ nhận https trên tên miền công khai: không nhận http, địa chỉ IP, localhost, cổng riêng hay user:pass. API key không đi theo chuyển hướng (redirect). Đổi Base URL thì key cũ và giá token bị xóa, phải nhập lại.
+- Test 201 bao các trường hợp trên.
+
 ## V4.9.7
 
 Lỗi tìm ra khi chạy thử V4.9.6 bằng trình duyệt Chrome thật với dịch vụ thông báo thật của Google (không phải bản giả lập).
