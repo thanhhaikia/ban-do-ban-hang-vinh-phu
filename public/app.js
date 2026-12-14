@@ -2106,6 +2106,7 @@
     const old = state.cart.items.slice();
     const shopId = state.cart.shopId;
     if (!shopId || !old.length) return [];
+    if (state.checkoutPromo.shopId && state.checkoutPromo.shopId !== shopId) state.checkoutPromo = { voucherCode: '', usePoints: false, balance: null };
     state.checkoutPromo.shopId = shopId; // the rebuild below empties the cart for a moment; the promotions stay with this shop
     const mine = ++reloadCartSeq;
     const sig = () => JSON.stringify([state.cart.shopId, state.cart.items.map((x) => [x.key, x.quantity, x.note || ''])]);
@@ -2134,8 +2135,10 @@
       else if (state.cart.shopSnapshot) {
         if (state.cart.shopSnapshot.vouchers === undefined && keep.vouchers) state.cart.shopSnapshot.vouchers = keep.vouchers;
         if (state.cart.shopSnapshot.loyalty === undefined && keep.loyalty) state.cart.shopSnapshot.loyalty = keep.loyalty;
+        const sigRebuilt = sig();
         await refreshCheckoutPromoData({ keepBalance: true });
-        if (mine !== reloadCartSeq || state.cart.shopId !== shopId) return [];
+        // the customer changed the cart while the promotions were read: a notice about the old cart would be wrong
+        if (mine !== reloadCartSeq || state.cart.shopId !== shopId || sig() !== sigRebuilt) return [];
         const after = currentCheckoutQuote().promoCalc;
         changes.push(
           ...window.SiriCartLogic.promoLoss(
@@ -2414,6 +2417,13 @@
     if (state.checkoutPromo.shopId && state.checkoutPromo.shopId !== shopId) state.checkoutPromo = { voucherCode: '', usePoints: false, balance: null };
     state.checkoutPromo.shopId = shopId;
     const dropBalance = () => Object.assign(state.checkoutPromo, { balance: null, pending: 0, balanceFor: '' });
+    // "use my points" was ticked for one phone number at one shop: it is not carried to another
+    if (state.checkoutPromo.ctx && state.checkoutPromo.ctx !== ctx) state.checkoutPromo.usePoints = false;
+    state.checkoutPromo.ctx = ctx;
+    const noPoints = () => {
+      dropBalance();
+      state.checkoutPromo.usePoints = false;
+    };
     // a points balance belongs to one shop and one phone number; it is only kept across a reload for that same pair
     if (!(opts.keepBalance && state.checkoutPromo.balanceFor === ctx)) dropBalance();
     const current = () => mine === promoSeq && state.cart.shopId === shopId && state.cart.shopSnapshot && phoneNow() === phone;
@@ -2430,14 +2440,16 @@
           body: { shopId, customerPhone: phone }
         });
         if (!current()) return;
-        if (bal.verified) {
+        if (bal.verified && window.SiriOtp.token(phone) === ptok) {
           state.checkoutPromo.balance = bal.balance;
           state.checkoutPromo.pending = bal.pendingPoints || 0;
           state.checkoutPromo.balanceFor = ctx;
-        } else dropBalance();
-      } else dropBalance(); // points switched off, or the phone is no longer verified: only a network error keeps the old balance
-    } catch (_) {
+        } else noPoints();
+      } else noPoints(); // points switched off, or the phone is no longer verified
+    } catch (err) {
       /* promotions are optional: checkout still works without them */
+      // only "no answer at all" (offline) keeps the balance on screen; an answer that is an error does not
+      if (current() && err && err.status) noPoints();
     }
     if (current()) renderCheckoutCart();
   }

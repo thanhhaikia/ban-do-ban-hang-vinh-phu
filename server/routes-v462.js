@@ -106,8 +106,8 @@ module.exports = function registerV462Routes(app, deps) {
     const db = loadDb();
     const rec = kinds[kind].find(db, req.params.code);
     const token = req.headers['x-tracking-token'] || (req.body && req.body.trackingToken);
-    if (!rec || !safeEqual(token, rec.trackingToken)) {
-      res.status(403).json({ error: 'Không có quyền với đơn này (thiếu mã theo dõi).', code: 'TRACKING_AUTH_REQUIRED' });
+    if (!rec || !require('./utils/tracking').trackingLive(rec) || !safeEqual(token, rec.trackingToken)) {
+      require('./utils/tracking').notFound(res);
       return {};
     }
     return { db, rec };

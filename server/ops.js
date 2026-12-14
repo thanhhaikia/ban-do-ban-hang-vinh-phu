@@ -223,6 +223,10 @@ function decryptFile(src, dest, key) {
 }
 
 // Online backup through SQLite's backup API (consistent even while the server is writing)
+// true when `inner` is a folder below `outer`
+const within = (inner, outer) => inner !== outer && (outer.endsWith(path.sep) ? inner.startsWith(outer) : inner.startsWith(outer + path.sep));
+const overlap = (a, b) => a === b || within(a, b) || within(b, a);
+
 async function backupDb(dbPath, dir, keepRaw = 14) {
   const k = Number(keepRaw);
   const keepValid = Number.isInteger(k) && k >= 1;
@@ -234,10 +238,18 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
   const offsite = key && process.env.BACKUP_OFFSITE_DIR ? process.env.BACKUP_OFFSITE_DIR : null;
   if (offsite) {
     if (!fs.existsSync(offsite) || !fs.statSync(offsite).isDirectory()) throw new Error(`BACKUP_OFFSITE_DIR ${offsite} is not available (not mounted?)`);
-    if (fs.realpathSync(offsite) === fs.realpathSync(path.dirname(realDb(dbPath)))) throw new Error('BACKUP_OFFSITE_DIR must not be the database folder');
     fs.accessSync(offsite, fs.constants.W_OK);
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // folders that overlap would let pruning, restore or one lost disk take the database and its copies together
+  const dbFolder = fs.realpathSync(path.dirname(realDb(dbPath)));
+  const localReal = fs.realpathSync(dir);
+  if (localReal === dbFolder || within(dbFolder, localReal)) throw new Error('BACKUP_DIR must not be the database folder or a folder that contains it');
+  if (offsite) {
+    const offReal = fs.realpathSync(offsite);
+    if (overlap(offReal, dbFolder)) throw new Error('BACKUP_OFFSITE_DIR must not be the database folder, inside it, or a folder that contains it');
+    if (overlap(offReal, localReal)) throw new Error('BACKUP_OFFSITE_DIR must not be the same as BACKUP_DIR, inside it, or a folder that contains it');
+  }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = path.join(dir, `db-${stamp}.sqlite`);
   const src = new Database(dbPath, { readonly: true, fileMustExist: true });

@@ -410,7 +410,7 @@ module.exports = function registerV45Routes(app, deps) {
     return (db.errands || []).find((e) => e.code === k) || null;
   }
   function customerAuth(req, errand) {
-    return errand && safeEqual(req.headers['x-tracking-token'] || (req.body && req.body.trackingToken), errand.trackingToken);
+    return errand && require('./utils/tracking').trackingLive(errand) && safeEqual(req.headers['x-tracking-token'] || (req.body && req.body.trackingToken), errand.trackingToken);
   }
 
   app.get('/api/errand-shops', (req, res) => {
@@ -616,14 +616,14 @@ module.exports = function registerV45Routes(app, deps) {
   app.get('/api/errands/:code', errandLimiter, (req, res) => {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
-    if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền xem yêu cầu này.', code: 'TRACKING_AUTH_REQUIRED' });
+    if (!e || !customerAuth(req, e)) return require('./utils/tracking').notFound(res);
     res.json({ errand: publicErrand(e) });
   });
 
   app.post('/api/errands/:code/accept', errandLimiter, (req, res) => {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
-    if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    if (!e || !customerAuth(req, e)) return require('./utils/tracking').notFound(res);
     if (e.paymentStatus === 'REFUNDED') return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ: chỉ còn hủy đơn.', code: 'ORDER_REFUNDED' });
     if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
     if (e.status !== 'QUOTED') return res.status(400).json({ error: 'Chỉ xác nhận được khi shop đã gửi báo giá.', code: 'ERRAND_NOT_QUOTED' });
@@ -654,7 +654,7 @@ module.exports = function registerV45Routes(app, deps) {
   app.post('/api/errands/:code/cancel', errandLimiter, (req, res) => {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
-    if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    if (!e || !customerAuth(req, e)) return require('./utils/tracking').notFound(res);
     if (e.dispute && e.dispute.status === 'OPEN') return res.status(409).json({ error: 'Đơn đang có khiếu nại: tạm khóa đổi trạng thái/thanh toán tới khi Admin xử lý.', code: 'DISPUTE_OPEN' });
     if (!['REQUESTED', 'QUOTED'].includes(e.status)) {
       return res.status(400).json({ error: 'Shop đã bắt đầu xử lý, vui lòng gọi shop để hủy.', code: 'ERRAND_CANNOT_CANCEL' });
@@ -937,7 +937,7 @@ module.exports = function registerV45Routes(app, deps) {
   app.get('/api/errands/:code/notifications', errandLimiter, (req, res) => {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
-    if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    if (!e || !customerAuth(req, e)) return require('./utils/tracking').notFound(res);
     const list = (db.notifications || [])
       .filter((n) => n.recipientType === 'CUSTOMER' && n.recipientId === e.code)
       .sort((a, b) => (Number(b.seq) || 0) - (Number(a.seq) || 0))
@@ -948,7 +948,7 @@ module.exports = function registerV45Routes(app, deps) {
   app.get('/api/errands/:code/receipt-image', errandLimiter, (req, res) => {
     const db = loadDb();
     const e = findErrand(db, req.params.code);
-    if (!e || !customerAuth(req, e)) return res.status(403).json({ error: 'Không có quyền.', code: 'TRACKING_AUTH_REQUIRED' });
+    if (!e || !customerAuth(req, e)) return require('./utils/tracking').notFound(res);
     res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
     res.json({ receiptImage: e.receiptImage || null });
   });

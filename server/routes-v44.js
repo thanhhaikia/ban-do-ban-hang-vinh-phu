@@ -250,7 +250,7 @@ module.exports = function registerV44Routes(app, deps) {
     const db = loadDb();
     const order = findOrderByCodeOrId(db, req.params.orderCode);
     if (!order || !hasStrictTrackingToken(req, order)) {
-      return res.status(403).json({ error: 'Không có quyền gửi yêu cầu đổi thưởng cho đơn này.', code: 'FORBIDDEN' });
+      return require('./utils/tracking').notFound(res);
     }
     if (order.dispute && order.dispute.status === 'OPEN') {
       return res.status(409).json({ error: 'Đơn đang có khiếu nại, chờ Admin xử lý.', code: 'DISPUTE_OPEN' });
@@ -321,7 +321,7 @@ module.exports = function registerV44Routes(app, deps) {
     const db = loadDb();
     const order = findOrderByCodeOrId(db, req.params.orderCode);
     if (!order || !hasStrictTrackingToken(req, order)) {
-      return res.status(403).json({ error: 'Không có quyền xem yêu cầu đổi thưởng của đơn này.', code: 'FORBIDDEN' });
+      return require('./utils/tracking').notFound(res);
     }
     res.json({ claims: (db.prizeClaims || []).filter((c) => c.orderId === order.id).map(formatClaim) });
   });

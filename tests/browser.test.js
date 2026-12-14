@@ -141,13 +141,39 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
     });
     assert(kept.code === 'SAME10' && kept.changes.length === 0 && /10\.000/.test(kept.shown), 'B8. reloading the cart keeps the picked voucher and still shows its discount');
 
-    console.log(`=== ALL ${passed}/8 BROWSER TESTS PASSED ===`);
-    if (passed !== 8) throw new Error('ASSERT COUNT MISMATCH');
+    // 5) "use my points" ticked for one phone number is not carried to the next number
+    await page.unroute('**/api/loyalty/balance');
+    await page.route('**/api/loyalty/balance', (r) => {
+      const phone = JSON.parse(r.request().postData() || '{}').customerPhone;
+      return r.fulfill({ json: { verified: true, balance: balances[phone] || 0, pendingPoints: 0 } });
+    });
+    await page.waitForSelector('#chkUsePoints');
+    await page.check('#chkUsePoints');
+    const ticked = (await promo()).usePoints;
+    await page.fill('#custPhone', '0901234567');
+    await page.dispatchEvent('#custPhone', 'change');
+    await page.waitForFunction(() => window.SiriApp.state.checkoutPromo.balance === 40);
+    assert(ticked === true && (await promo()).usePoints === false && !(await page.isChecked('#chkUsePoints')), 'B9. after the phone number changes the new number\'s points are not used until the customer ticks again');
+
+    // 6) the server answers with an error: the balance leaves the screen; no answer at all (offline) keeps it
+    await page.check('#chkUsePoints');
+    await page.unroute('**/api/loyalty/balance');
+    await page.route('**/api/loyalty/balance', (r) => r.abort());
+    await page.evaluate(() => window.SiriApp.reloadCartPrices());
+    const offline = await promo();
+    await page.unroute('**/api/loyalty/balance');
+    await page.route('**/api/loyalty/balance', (r) => r.fulfill({ status: 500, json: { error: 'x' } }));
+    await page.evaluate(() => window.SiriApp.reloadCartPrices());
+    const failed = await promo();
+    assert(offline.balance === 40 && offline.usePoints === true && failed.balance === null && failed.usePoints === false && (await page.$('#chkUsePoints')) === null, 'B10. an error answer from the server removes the balance and the points choice; being offline keeps them');
+
+    console.log(`=== ALL ${passed}/10 BROWSER TESTS PASSED ===`);
+    if (passed !== 10) throw new Error('ASSERT COUNT MISMATCH');
   } finally {
     await browser.close();
     await new Promise((resolve) => srv.close(resolve));
     try {
-      for (const f of [tempDbPath, tempSqlitePath, tempSqlitePath + '-wal', tempSqlitePath + '-shm']) if (fs.existsSync(f)) fs.unlinkSync(f);
+      for (const f of [tempDbPath, tempSqlitePath, tempSqlitePath + '-wal', tempSqlitePath + '-shm', tempSqlitePath + '.epoch', tempSqlitePath + '.lock.sqlite', tempSqlitePath + '.lock.sqlite-wal', tempSqlitePath + '.lock.sqlite-shm']) if (fs.existsSync(f)) fs.unlinkSync(f);
     } catch (_) {}
   }
 })().catch((e) => {

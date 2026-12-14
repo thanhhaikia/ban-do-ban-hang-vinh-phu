@@ -176,6 +176,8 @@ function maskBankAccount(acc) {
   return `${'*'.repeat(Math.max(4, s.length - 4))}${s.slice(-4)}`;
 }
 
+const tracking = require('./utils/tracking');
+
 function isOrderAccessAuthorized(req, order) {
   const token = extractBearerToken(req);
   if (token) {
@@ -191,7 +193,7 @@ function isOrderAccessAuthorized(req, order) {
       (req.body && req.body.trackingToken) ||
       ''
   ).trim();
-  if (order.trackingToken && suppliedToken) {
+  if (order.trackingToken && suppliedToken && tracking.trackingLive(order)) {
     const a = crypto.createHash('sha256').update(suppliedToken).digest();
     const b = crypto.createHash('sha256').update(String(order.trackingToken)).digest();
     if (crypto.timingSafeEqual(a, b)) return true;
@@ -2245,17 +2247,7 @@ function findOrderByCodeOrId(db, codeOrId) {
 app.get('/api/orders/:orderCode', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
-  if (!order) {
-    return res
-      .status(404)
-      .json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
-  }
-  if (!isOrderAccessAuthorized(req, order)) {
-    return res.status(403).json({
-      error: 'Cần mã xác thực đơn hàng (trackingToken) lưu trên thiết bị đã đặt đơn để xem chi tiết.',
-      code: 'TRACKING_AUTH_REQUIRED'
-    });
-  }
+  if (!order || !isOrderAccessAuthorized(req, order)) return tracking.notFound(res);
 
   // Preserve snapshotted VietQR bank account from order creation; strip sensitive tokens on lookup
   const safeOrder = sanitizeOrderForTracking(order);
@@ -2274,7 +2266,7 @@ app.get('/api/orders/:orderCode/reorder', orderLookupLimiter, (req, res) => {
   const order = findOrderByCodeOrId(db, req.params.orderCode);
   // one answer for "no such order" and "not your order": the route does not reveal which order codes exist
   if (!order || !isOrderAccessAuthorized(req, order)) {
-    return res.status(404).json({ error: 'Không tìm thấy đơn hàng này trên thiết bị của bạn. Chỉ thiết bị đã đặt đơn mới đặt lại được.', code: 'ORDER_NOT_FOUND' });
+    return tracking.notFound(res);
   }
   const shop = db.shops.find((s) => s.id === order.shopId && isShopPubliclyVisible(s));
   if (!shop) return res.status(409).json({ error: 'Cửa hàng của đơn này hiện không còn nhận đơn trên bản đồ.', code: 'SHOP_UNAVAILABLE' });
@@ -2332,17 +2324,7 @@ app.get('/api/orders/:orderCode/reorder', orderLookupLimiter, (req, res) => {
 app.post('/api/orders/:orderCode/confirm-transfer', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
-  if (!order) {
-    return res
-      .status(404)
-      .json({ error: `Không tìm thấy đơn hàng với mã "${req.params.orderCode}".` });
-  }
-  if (!isOrderAccessAuthorized(req, order)) {
-    return res.status(403).json({
-      error: 'Không có quyền xác nhận chuyển khoản cho đơn hàng này (thiếu trackingToken của đơn).',
-      code: 'TRACKING_AUTH_REQUIRED'
-    });
-  }
+  if (!order || !isOrderAccessAuthorized(req, order)) return tracking.notFound(res);
   if (order.paymentStatus === 'REFUNDED') {
     return res.status(400).json({ error: 'Đơn đã hoàn tiền toàn bộ, không cần chuyển khoản nữa.', code: 'PAYMENT_REFUNDED' });
   }
@@ -2635,7 +2617,7 @@ function hasStrictTrackingToken(req, order) {
       (req.body && req.body.trackingToken) ||
       ''
   ).trim();
-  return Boolean(token && order.trackingToken && safeEqualStr(token, order.trackingToken));
+  return Boolean(token && order.trackingToken && tracking.trackingLive(order) && safeEqualStr(token, order.trackingToken));
 }
 
 app.get('/api/shops/me/notifications', requireMemberShop, (req, res) => {
@@ -2679,15 +2661,7 @@ app.patch('/api/shops/me/notifications/read-all', requireMemberShop, (req, res) 
 app.get('/api/orders/:orderCode/notifications', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
-  if (!order) {
-    return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
-  }
-  if (!hasStrictTrackingToken(req, order)) {
-    return res.status(403).json({
-      error: 'Cần mã trackingToken hợp lệ của đơn hàng để xem thông báo tiến trình.',
-      code: 'TRACKING_TOKEN_REQUIRED'
-    });
-  }
+  if (!order || !hasStrictTrackingToken(req, order)) return tracking.notFound(res);
   const list = (db.notifications || []).filter(
     (n) => n.recipientType === 'CUSTOMER' && n.recipientId === order.orderCode
   );
@@ -2704,10 +2678,7 @@ app.get('/api/orders/:orderCode/notifications', orderLookupLimiter, (req, res) =
 app.patch('/api/orders/:orderCode/notifications/:id/read', orderLookupLimiter, (req, res) => {
   const db = loadDb();
   const order = findOrderByCodeOrId(db, req.params.orderCode);
-  if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
-  if (!hasStrictTrackingToken(req, order)) {
-    return res.status(403).json({ error: 'Thiếu trackingToken hợp lệ.', code: 'TRACKING_TOKEN_REQUIRED' });
-  }
+  if (!order || !hasStrictTrackingToken(req, order)) return tracking.notFound(res);
   const notif = (db.notifications || []).find(
     (n) => n.id === req.params.id && n.recipientType === 'CUSTOMER' && n.recipientId === order.orderCode
   );

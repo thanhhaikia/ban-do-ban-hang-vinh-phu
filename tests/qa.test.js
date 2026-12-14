@@ -187,8 +187,8 @@ function assert(cond, msg) {
       body: JSON.stringify({ transferNote: 'Fake' })
     });
     assert(
-      unauthTrack.status === 403 && unauthConfirm.status === 403,
-      '12. Order lookup & confirm-transfer reject unauthenticated requests (403)'
+      unauthTrack.status === 404 && unauthConfirm.status === 404,
+      '12. Order lookup & confirm-transfer reject unauthenticated requests (404, same answer as an unknown order)'
     );
     assert(
       ord1.data.order.trackingToken === undefined &&
@@ -622,7 +622,7 @@ function assert(cond, msg) {
     });
     const custTypes = (custWithTok.data.notifications || []).map((n) => n.type);
     assert(
-      custNoTok.status === 403 &&
+      custNoTok.status === 404 &&
         custWithTok.status === 200 &&
         custTypes.includes('ORDER_CONFIRMED') &&
         custTypes.includes('ORDER_SHIPPING') &&
@@ -931,8 +931,8 @@ function assert(cond, msg) {
       `/api/orders/${v43Order.orderCode}/notifications?token=${encodeURIComponent(v43Token)}`
     );
     assert(
-      queryTokOrder.status === 403 && queryTokNotif.status === 403,
-      '50. Query-string ?token= rejected (403) on order lookup & notifications (header-only)'
+      queryTokOrder.status === 404 && queryTokNotif.status === 404,
+      '50. Query-string ?token= rejected (404) on order lookup & notifications (header-only)'
     );
 
     // 51. Legacy DB string "false" for showPhone/showZalo is parsed safely on read
@@ -1102,7 +1102,7 @@ function assert(cond, msg) {
     const noTokClaim = await req('/api/orders/' + earnOrd.data.order.orderCode + '/prize-claims', { method: 'POST', body: JSON.stringify({ productId: pid, prizeCode: 'ABC1' }) });
     const claim1 = await req('/api/orders/' + earnOrd.data.order.orderCode + '/prize-claims', { method: 'POST', headers: prizeTok, body: JSON.stringify({ productId: pid, prizeCode: 'abc1' }) });
     const claimDup = await req('/api/orders/' + earnOrd.data.order.orderCode + '/prize-claims', { method: 'POST', headers: prizeTok, body: JSON.stringify({ productId: pid, prizeCode: 'ABC1' }) });
-    assert(earlyClaim.data.code === 'ORDER_NOT_COMPLETED' && noTokClaim.status === 403 && claim1.status === 201 && claimDup.status === 409, '70. Prize claim needs completed order + tracking token; same prize code cannot be claimed twice');
+    assert(earlyClaim.data.code === 'ORDER_NOT_COMPLETED' && noTokClaim.status === 404 && claim1.status === 201 && claimDup.status === 409, '70. Prize claim needs completed order + tracking token; same prize code cannot be claimed twice');
     const skipClaim = await req('/api/shops/me/prize-claims/' + claim1.data.claim.id, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'REDEEMED' }) });
     const apprClaim = await req('/api/shops/me/prize-claims/' + claim1.data.claim.id, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'APPROVED' }) });
     const doneClaim = await req('/api/shops/me/prize-claims/' + claim1.data.claim.id, { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'REDEEMED' }) });
@@ -1147,7 +1147,7 @@ function assert(cond, msg) {
 
     const phoneLookup = await req('/api/orders/' + trCode + '?phone=0911000030');
     const phoneLookupBody = await req('/api/orders/' + trCode + '/confirm-transfer', { method: 'POST', body: JSON.stringify({ customerPhone: '0911000030' }) });
-    assert(phoneLookup.status === 403 && phoneLookupBody.status === 403, '79. Order lookup / transfer confirmation no longer accept an unverified phone instead of the tracking token');
+    assert(phoneLookup.status === 404 && phoneLookupBody.status === 404, '79. Order lookup / transfer confirmation no longer accept an unverified phone instead of the tracking token');
 
     const conflictOrd = await mkOrder({ paymentMethod: 'VIETQR_NOW' }, '0911000031', 1);
     const conflict = await req('/api/orders/' + conflictOrd.data.order.orderCode + '/status', { method: 'PATCH', headers: v44H, body: JSON.stringify({ status: 'CANCELLED', paymentStatus: 'PAID' }) });
@@ -1232,7 +1232,7 @@ function assert(cond, msg) {
     const eNoTok = await req('/api/errands/' + eCode);
     const eView = await req('/api/errands/' + eCode, { headers: eTok });
     const shopList = await req('/api/shops/me/errands', { headers: v44H });
-    assert(errNew.status === 201 && /^CH[0-9A-F]{6}$/.test(eCode) && eNoTok.status === 403 && eView.status === 200 && eView.data.errand.customerPhone === undefined && eView.data.errand.trackingToken === undefined && shopList.data.errands.some((x) => x.code === eCode && x.customerPhone === '0911000041'), '90. Customer list saved with item notes / max price; tracking needs the token; shop sees the request');
+    assert(errNew.status === 201 && /^CH[0-9A-F]{6}$/.test(eCode) && eNoTok.status === 404 && eView.status === 200 && eView.data.errand.customerPhone === undefined && eView.data.errand.trackingToken === undefined && shopList.data.errands.some((x) => x.code === eCode && x.customerPhone === '0911000041'), '90. Customer list saved with item notes / max price; tracking needs the token; shop sees the request');
     const acceptEarly = await req('/api/errands/' + eCode + '/accept', { method: 'POST', headers: eTok, body: '{}' });
     const q1 = await req('/api/shops/me/errands/' + eId + '/quote', { method: 'PATCH', headers: v44H, body: JSON.stringify({ lines: [{ unitPrice: 10000 }, { unitPrice: 180000 }], shippingFee: 15000 }) });
     const acceptStale = await req('/api/errands/' + eCode + '/accept', { method: 'POST', headers: eTok, body: JSON.stringify({ quoteVersion: 0 }) });
@@ -1248,7 +1248,7 @@ function assert(cond, msg) {
     const custNotifs = await req('/api/errands/' + eCode + '/notifications', { headers: eTok });
     const custNotifsNoTok = await req('/api/errands/' + eCode + '/notifications');
     const custImg = await req('/api/errands/' + eCode + '/receipt-image', { headers: eTok });
-    assert(delivNoReceipt.data.code === 'ERRAND_RECEIPT_REQUIRED' && overReceipt.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && badImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && receipt.status === 200 && deliv.status === 200 && done.data.errand.status === 'COMPLETED' && done.data.errand.actualTotal === 18000 + 175000 + 20000 + 15000 && custImg.data.receiptImage.startsWith('data:image/jpeg') && doneNoPay.data.code === 'ERRAND_PAYMENT_CONFIRM_REQUIRED' && done.data.errand.paymentStatus === 'PAID' && custNotifsNoTok.status === 403 && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_COMPLETED') && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_QUOTED'), '92. Real receipt required before delivery, cannot exceed the accepted quote; final total = actual goods + fees; customer can see the receipt photo');
+    assert(delivNoReceipt.data.code === 'ERRAND_RECEIPT_REQUIRED' && overReceipt.data.code === 'ERRAND_RECEIPT_OVER_QUOTE' && badImg.data.code === 'ERRAND_RECEIPT_IMAGE_INVALID' && receipt.status === 200 && deliv.status === 200 && done.data.errand.status === 'COMPLETED' && done.data.errand.actualTotal === 18000 + 175000 + 20000 + 15000 && custImg.data.receiptImage.startsWith('data:image/jpeg') && doneNoPay.data.code === 'ERRAND_PAYMENT_CONFIRM_REQUIRED' && done.data.errand.paymentStatus === 'PAID' && custNotifsNoTok.status === 404 && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_COMPLETED') && custNotifs.data.notifications.some((n) => n.type === 'ERRAND_QUOTED'), '92. Real receipt required before delivery, cannot exceed the accepted quote; final total = actual goods + fees; customer can see the receipt photo');
     const o1 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
     const o2 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
     const o3 = await req('/api/errands', { method: 'POST', body: JSON.stringify({ ...errBase, customerPhone: '0911000042', items: [{ name: 'Bún', quantity: 1 }] }) });
@@ -1553,7 +1553,7 @@ function assert(cond, msg) {
     const dComplete2 = await setStatus(dCode, 'COMPLETED');
     const dRecv = await post('/api/orders/' + dCode + '/confirm-received', {}, dTok);
     const dNotifs = store.loadDb().notifications.filter((n) => n.orderCode === dCode && /DISPUTE/.test(n.type));
-    assert(dNoTok.status === 403 && dOpen.status === 201 && dTwice.data.code === 'DISPUTE_OPEN' && dComplete.status === 409 && dComplete.data.code === 'DISPUTE_OPEN' && dRow && dNoNote.data.code === 'DISPUTE_NOTE_REQUIRED' && dUnpaid.data.code === 'REFUND_PAYMENT_UNVERIFIED' && dTooMuch.data.code === 'REFUND_AMOUNT_INVALID' && dResolve.data.dispute.refundAmount === 10000 && dComplete2.status === 200 && dRecv.data.ok === true && dNotifs.length === 4, '136. Customer dispute (tracking token required) blocks completion until Admin records the outcome/refund; both sides are notified; customer can confirm receipt');
+    assert(dNoTok.status === 404 && dOpen.status === 201 && dTwice.data.code === 'DISPUTE_OPEN' && dComplete.status === 409 && dComplete.data.code === 'DISPUTE_OPEN' && dRow && dNoNote.data.code === 'DISPUTE_NOTE_REQUIRED' && dUnpaid.data.code === 'REFUND_PAYMENT_UNVERIFIED' && dTooMuch.data.code === 'REFUND_AMOUNT_INVALID' && dResolve.data.dispute.refundAmount === 10000 && dComplete2.status === 200 && dRecv.data.ok === true && dNotifs.length === 4, '136. Customer dispute (tracking token required) blocks completion until Admin records the outcome/refund; both sides are notified; customer can confirm receipt');
 
     const bk = await req('/api/admin/backups', { method: 'POST', headers: admH, body: '{}' });
     const bkList = await req('/api/admin/backups', { headers: admH });
@@ -1861,7 +1861,7 @@ function assert(cond, msg) {
     const susAuthMe = await req('/api/auth/me', { headers: v44H });
     await req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: 'approved' }) });
     const minimal = (x) => x && !x.products && !x.bankAccountNo && !x.phone;
-    assert(scratch.meta.aiBudget.halted && scratch.meta.aiBudget.halted.reason === 'UNKNOWN_RESERVATION' && anonTransfer.data.code === 'TRACKING_AUTH_REQUIRED' && (susLogin.status === 403 || minimal(susLogin.data.shop)) && minimal(susAuthMe.data.shop), '163. Unknown AI reservation halts paid AI; dispute state hidden before auth; a suspended shop only gets a minimal profile from login and /api/auth/me');
+    assert(scratch.meta.aiBudget.halted && scratch.meta.aiBudget.halted.reason === 'UNKNOWN_RESERVATION' && anonTransfer.data.code === 'ORDER_NOT_FOUND' && (susLogin.status === 403 || minimal(susLogin.data.shop)) && minimal(susAuthMe.data.shop), '163. Unknown AI reservation halts paid AI; dispute state hidden before auth; a suspended shop only gets a minimal profile from login and /api/auth/me');
 
     }
     {
@@ -2519,7 +2519,87 @@ function assert(cond, msg) {
       );
     }
 
-    const EXPECTED_ASSERTS = 186;
+    // 187. V4.8.0: the customer's tracking token expires 90 days after a closed order went quiet; every refusal looks the same
+    {
+      const T = require('../server/utils/tracking');
+      const dbT = require('../server/store').loadDb();
+      const closed = dbT.orders.find((o) => ['COMPLETED', 'CANCELLED'].includes(o.status) && o.trackingToken && !(o.dispute && o.dispute.status === 'OPEN'));
+      const open = dbT.orders.find((o) => ['PENDING', 'CONFIRMED', 'SHIPPING'].includes(o.status) && o.trackingToken);
+      const tk = (o) => ({ headers: { 'x-tracking-token': o.trackingToken } });
+      const before = await req(`/api/orders/${closed.orderCode}`, tk(closed));
+      const unknown = await req('/api/orders/DH-NO-SUCH-ORDER', tk(closed));
+      const wrong = await req(`/api/orders/${closed.orderCode}`, { headers: { 'x-tracking-token': 'f'.repeat(24) } });
+      const realNow = Date.now;
+      let late, lateNotif, lateReorder, lateTransfer, openLate, at89;
+      try {
+        Date.now = () => realNow() + 89 * 86400000;
+        at89 = await req(`/api/orders/${closed.orderCode}`, tk(closed));
+        Date.now = () => realNow() + 91 * 86400000;
+        late = await req(`/api/orders/${closed.orderCode}`, tk(closed));
+        lateNotif = await req(`/api/orders/${closed.orderCode}/notifications`, tk(closed));
+        lateReorder = await req(`/api/orders/${closed.orderCode}/reorder`, tk(closed));
+        lateTransfer = await req(`/api/orders/${closed.orderCode}/confirm-transfer`, { method: 'POST', headers: tk(closed).headers, body: JSON.stringify({}) });
+        openLate = await req(`/api/orders/${open.orderCode}`, tk(open));
+      } finally {
+        Date.now = realNow;
+      }
+      const same = (r) => r.status === 404 && JSON.stringify(r.data) === JSON.stringify(T.NOT_FOUND);
+      const old = new Date(realNow() - 200 * 86400000).toISOString();
+      assert(
+        before.status === 200 && at89.status === 200 && same(unknown) && same(wrong) && same(late) && same(lateNotif) && same(lateReorder) && same(lateTransfer) &&
+          openLate.status === 200 &&
+          T.trackingLive({ status: 'COMPLETED', createdAt: old, dispute: { status: 'OPEN', openedAt: old } }) === true &&
+          T.trackingLive({ status: 'COMPLETED', createdAt: old, refunds: [{ at: new Date(realNow() - 5 * 86400000).toISOString() }] }) === true &&
+          T.trackingLive({ status: 'CANCELLED', createdAt: old, note: new Date(realNow() + 9e9).toISOString() }) === false &&
+          T.trackingLive({ status: 'SHIPPING', createdAt: old }) === true,
+        '187. V4.8.0: tracking token of a closed order expires after 90 quiet days; unknown order, wrong token and expired token get the identical 404; open orders and open disputes never expire'
+      );
+    }
+
+    // 188. V4.8.0: backup folders may not overlap the database folder or each other
+    {
+      const ops = require('../server/ops');
+      const fsx = require('fs');
+      const pth = require('path');
+      const store = require('../server/store');
+      const dbFolder = pth.dirname(store.DB_PATH);
+      const root = pth.join(__dirname, '.qa-overlap-' + Date.now()); // outside the database folder
+      const local = pth.join(root, 'local');
+      const apart = pth.join(root, 'apart');
+      fsx.mkdirSync(pth.join(local, 'inner'), { recursive: true });
+      fsx.mkdirSync(apart, { recursive: true });
+      const refused = async (dir, offsite, make) => {
+        process.env.BACKUP_KEY = 'ab'.repeat(32);
+        if (make) fsx.mkdirSync(offsite, { recursive: true });
+        if (offsite) process.env.BACKUP_OFFSITE_DIR = offsite;
+        try {
+          await ops.backupDb(store.DB_PATH, dir, 3);
+          return '';
+        } catch (e) {
+          return String(e.message);
+        } finally {
+          delete process.env.BACKUP_KEY;
+          delete process.env.BACKUP_OFFSITE_DIR;
+          if (make) fsx.rmSync(offsite, { recursive: true, force: true });
+        }
+      };
+      const r1 = await refused(dbFolder);
+      const r2 = await refused(local, local);
+      const r3 = await refused(local, pth.join(local, 'inner'));
+      const r4 = await refused(local, root);
+      const r5 = await refused(local, dbFolder);
+      const r6 = await refused(local, pth.join(dbFolder, 'backups-off-' + Date.now()), true);
+      const leftovers = fsx.readdirSync(local).filter((f) => f !== 'inner').length + fsx.readdirSync(pth.join(local, 'inner')).length + fsx.readdirSync(root).filter((f) => !['local', 'apart'].includes(f)).length;
+      const ok = await refused(local, apart);
+      const wrote = fsx.readdirSync(apart).some((f) => f.endsWith('.enc')) && fsx.readdirSync(local).some((f) => f.endsWith('.sqlite'));
+      fsx.rmSync(root, { recursive: true, force: true });
+      assert(
+        /BACKUP_DIR must not/.test(r1) && /same as BACKUP_DIR/.test(r2) && /same as BACKUP_DIR/.test(r3) && /same as BACKUP_DIR/.test(r4) && /database folder/.test(r5) && /database folder/.test(r6) && leftovers === 0 && ok === '' && wrote,
+        '188. V4.8.0: a backup is refused, with nothing written, when BACKUP_DIR is the database folder or BACKUP_OFFSITE_DIR overlaps the database folder or BACKUP_DIR; separate folders still work'
+      );
+    }
+
+    const EXPECTED_ASSERTS = 188;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
