@@ -513,7 +513,7 @@
         <input type="number" class="er-amount" min="0" step="500" placeholder="Tiền thực tế" value="${esc(it.actualAmount != null ? it.actualAmount : '')}" ${it.available === false ? 'disabled' : ''} /></div>`
       )
       .join('');
-    return `<div class="errand-card" data-errand-id="${esc(e.id)}" data-payment="${esc(e.paymentMethod || 'CASH_COD')}">
+    return `<div class="errand-card" data-errand-id="${esc(e.id)}" data-errand-code="${esc(e.code)}" data-payment="${esc(e.paymentMethod || 'CASH_COD')}">
       <div class="errand-head"><strong>#${esc(e.code)} · ${esc(e.customerName)}</strong><span class="errand-status st-${esc(e.status)}">${esc(VI_ST[e.status] || e.status)}</span></div>
       <div class="errand-meta">📞 <a href="tel:${esc(e.customerPhone)}">${esc(e.customerPhone)}</a> · 📍 ${esc(e.address)} (${esc(e.distanceKm)} km)
         ${e.deliverAt ? `<br>⏰ Nhận lúc ${esc(new Date(e.deliverAt).toLocaleString('vi-VN'))}` : ''}${e.receiveNote ? `<br>📝 ${esc(e.receiveNote)}` : ''}

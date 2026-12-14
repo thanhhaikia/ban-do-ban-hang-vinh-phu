@@ -4108,14 +4108,18 @@
     const sub = await browserPushSub();
     const owner = pushOwner();
     if (!sub && !owner) return;
-    if (sub && token) {
+    const endpoint = sub && sub.endpoint;
+    // stop alerts in this browser first; the server copy is removed after, even if the network is slow
+    await dropBrowserPush();
+    if (endpoint && token) {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const t = ctrl && setTimeout(() => ctrl.abort(), 4000);
       try {
         await fetch('/api/shops/me/webpush/remove', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ endpoint: sub.endpoint }),
+          body: JSON.stringify({ endpoint }),
+          keepalive: true,
           signal: ctrl ? ctrl.signal : undefined
         });
       } catch (_) {
@@ -4123,7 +4127,6 @@
         if (t) clearTimeout(t);
       }
     }
-    await dropBrowserPush();
   }
   // signed in as another shop on this browser (or the session ended): the old shop's alerts stop here
   function pushOwnerCheck(shopId) {
@@ -4156,7 +4159,7 @@
     const thisId = owner && owner.shopId === shopId ? owner.deviceId : '';
     // the server keeps the device but the browser lost its address (cleared data, uninstalled): it receives nothing
     const lost = !!thisId && webpushHasSub === false;
-    const thisOn = !!thisId && !lost && st.devices.some((d) => d.id === thisId && d.active);
+    const thisOn = !!thisId && !lost && pushEnv().permission === 'granted' && st.devices.some((d) => d.id === thisId && d.active);
     let tip = '';
     let canEnable = false;
     if (!st.available) box.textContent = 'Hệ thống chưa bật thông báo trên điện thoại. Bạn vẫn nhận thông báo đơn mới trong Kênh Chủ Shop.';
@@ -4279,7 +4282,9 @@
     showToast('Đã bật thông báo đơn mới trên máy này. Bấm "Gửi thử" để kiểm tra.', 'success');
   }
   function disableWebpushHere() {
-    return pushSerial(disableHere);
+    const btn = document.getElementById('btnWebpushOff');
+    btn.disabled = true;
+    return pushSerial(disableHere).finally(() => (btn.disabled = false));
   }
   async function disableHere() {
     const token = state.merchantToken;
@@ -4361,7 +4366,20 @@
     pendingMerchantLink = null;
     openMerchantPortal();
     if (link.kind === 'errand') {
+      const token = state.merchantToken;
       switchDashTab('errands');
+      if (link.code && window.SiriV45) {
+        await window.SiriV45.loadShopErrands();
+        if (state.merchantToken !== token) return;
+        const card = Array.from(document.querySelectorAll('#dashErrandList [data-errand-code]')).find((el) => el.getAttribute('data-errand-code') === link.code);
+        if (!card) {
+          showToast(`Yêu cầu #${link.code} không thuộc cửa hàng đang đăng nhập hoặc không còn trong danh sách.`, 'error');
+          return;
+        }
+        card.classList.add('merchant-order-highlight');
+        card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        setTimeout(() => card.classList.remove('merchant-order-highlight'), 6000);
+      }
       return;
     }
     switchDashTab('orders');

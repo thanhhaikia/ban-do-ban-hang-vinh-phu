@@ -518,6 +518,7 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
       await p5.click('#btnMerchantLogout');
       await p5.waitForFunction(() => window.__unsubs >= 1 && !localStorage.getItem('vp_push_owner_v1'));
       const idbOff = (await p5.evaluate(() => new Promise((res) => { const r = indexedDB.open('siri-push', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => { const g = r.result.transaction('kv').objectStore('kv').get('device'); g.onsuccess = () => { r.result.close(); res(g.result || null); }; }; }))) === null;
+      for (let i = 0; i < 50 && subsNow().length; i++) await new Promise((r) => setTimeout(r, 100));
       const goneOnServer = subsNow().length === 0;
       await p6.waitForFunction(() => document.getElementById('merchantBtnLabel').textContent === 'Kênh Chủ Shop');
       await lateAnswer;

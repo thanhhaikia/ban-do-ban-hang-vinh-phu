@@ -11,6 +11,7 @@ Sửa các điểm C nêu ở V4.9.2 (1 P0, 4 P1, 3 P2). Phía trình duyệt v�
 - **Đăng ký xong mà phiên đã đổi (C, P1)**: không ghi máy này cho shop cũ; máy chủ gỡ máy đó và trình duyệt hủy địa chỉ vừa tạo.
 - **Service worker kiểm máy nhận (C, P1)**: mỗi thông báo mang mã máy đăng ký; trang ghi mã máy hiện tại vào IndexedDB khi bật và xóa khi tắt/đăng xuất. Thông báo viết cho máy khác chỉ hiện "Cửa hàng có thông báo mới" và mở `/?merchant=1`, không có mã đơn hay tổng tiền.
 - **Trạng thái "đang nhận" đối chiếu trình duyệt (C, P1)**: máy chủ còn máy này nhưng trình duyệt đã mất đăng ký thì báo "đã mất đăng ký" và hiện nút bật lại.
+- **Theo B (V4.9.2)**: đăng xuất hủy đăng ký trong trình duyệt trước, rồi mới báo máy chủ (có `keepalive`); "Máy này đang nhận" chỉ hiện khi trình duyệt vẫn cho phép thông báo; nút "Tắt trên máy này" khóa trong lúc gửi; link Đi chợ hộ trong thông báo tô viền đúng yêu cầu, yêu cầu của shop khác thì báo không thuộc cửa hàng.
 - **Nhỏ (C)**: manifest có `id`; nút gửi thử báo "Đã đưa thông báo thử vào hàng chờ"; bấm thông báo mở trang của shop, không chọn nhầm tab `/admin`.
 - **Test 200 và B15** kiểm thêm các điểm trên (câu trả lời trễ của phiên cũ, mã máy trong IndexedDB, service worker với máy khác và tab Admin). Mutation: bỏ kiểm phiên hoặc bỏ kiểm mã máy thì test lỗi.
 
