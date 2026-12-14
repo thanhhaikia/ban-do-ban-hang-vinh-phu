@@ -34,7 +34,8 @@ const HTTP_TIMEOUT_MS = 8000;
 const MAX_ENDPOINT = 1024;
 const EVENTS = { ORDER_CREATED: 'ORDER_NEW', ERRAND_NEW: 'ERRAND_NEW' };
 const PAY_LABEL = { CASH_COD: 'Tiền mặt khi nhận hàng', TRANSFER_ON_DELIVERY: 'Chuyển khoản khi nhận hàng', VIETQR_NOW: 'VietQR trả trước' };
-const EXACT_HOSTS = ['fcm.googleapis.com', 'updates.push.services.mozilla.com'];
+// jmt17.google.com: the address current Chrome hands out (seen on real Chrome); only that one host, not *.google.com
+const EXACT_HOSTS = ['fcm.googleapis.com', 'jmt17.google.com', 'updates.push.services.mozilla.com'];
 const SUFFIX_HOSTS = ['.push.apple.com', '.notify.windows.com'];
 
 const env = (k) => String(process.env[`WEBPUSH_${k}`] || '').trim();

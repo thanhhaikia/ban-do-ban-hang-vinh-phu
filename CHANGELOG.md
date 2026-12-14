@@ -2,6 +2,14 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.7
+
+Lỗi tìm ra khi chạy thử V4.9.6 bằng Chrome thật với dịch vụ thông báo thật của Google (không phải bản giả lập).
+
+- Chrome thật bị từ chối khi bật thông báo: Chrome hiện cấp địa chỉ nhận thông báo trên máy chủ `jmt17.google.com`, trong khi danh sách máy chủ được phép chỉ có `fcm.googleapis.com`. Chủ shop bấm "Bật thông báo trên máy này" thì nhận lỗi "Đăng ký thông báo không hợp lệ". Đã thêm đúng một tên máy chủ này (không mở cho mọi `*.google.com`), có test cho cả chiều được phép và chiều bị từ chối.
+- Sau khi sửa, thử lại trên Chrome thật (máy tính): bật thông báo, gửi thử, đơn giả lúc đã đóng trang, bấm thông báo mở đúng trang đơn hàng của shop đều đạt. Thông báo chỉ ghi "Cửa hàng có đơn mới", không có thông tin khách.
+- Chưa thử: Chrome Android và Safari iPhone thật.
+
 ## V4.9.6
 
 Sửa các điểm nhỏ B và C nêu khi duyệt V4.9.5 (B và C đều đã duyệt V4.9.5 cho thử điện thoại thật với đơn giả).
