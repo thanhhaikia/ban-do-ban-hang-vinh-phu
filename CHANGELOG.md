@@ -2,6 +2,28 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.4
+
+Sửa các điểm B, C và D nêu ở V4.8.3, và tách phần dùng chung để bản sau thêm kênh Zalo. Bản này chưa có Zalo.
+
+- **Danh sách chạy thử** (`TELEGRAM_PILOT_SHOPS`): shop ngoài danh sách không được liên kết, không được ghi tin vào hàng chờ, không được gửi tin và không gửi được tin thử, kể cả shop đã liên kết từ trước.
+- **Đổi mật khẩu**: liên kết Telegram và mã liên kết đang chờ của shop bị hủy; shop liên kết lại. Mã lấy trước khi đổi mật khẩu không dùng được.
+- **Shop bị tạm ngưng hoặc từ chối**: liên kết bị hủy, không tự có lại khi shop được duyệt lại.
+- **Admin tắt liên kết từng shop**: `/admin` > Telegram có danh sách shop đang liên kết và nút "Tắt liên kết".
+- **Tin chờ gắn với liên kết lúc ghi**: shop chuyển sang chat Telegram khác thì tin đang chờ bị hủy, không gửi sang chat mới. "Gửi lại tin lỗi" cũng chỉ gửi lại tin của liên kết còn nguyên.
+- **Bot chưa được xác nhận thì không làm gì**: máy chủ không gửi tin, không hỏi tin mới, không đăng ký hay gỡ webhook cho tới khi Telegram xác nhận đúng bot. Bước nào lỗi được thử lại mỗi phút; lỗi hiện ở `/admin` và trong "Việc cần xử lý".
+- **Mã bot bị thu hồi (401 / 404)**: cả kênh dừng và báo Admin; tin đang chờ được giữ lại (trong 24 giờ) thay vì bị đánh dấu lỗi hàng loạt.
+- **Quá tải (429)**: áp dụng cho cả tin trả lời của bot, và nghỉ đúng thời gian Telegram báo (trước đây tối đa 1 giờ).
+- **Gửi lại tin lỗi**: chỉ chạy khi kênh đang sẵn sàng; tin được gửi lại có thêm 24 giờ.
+- **Lấy mã để chuyển sang Telegram khác**: không còn làm 403 của chat cũ bị bỏ qua; mã mới không bị ẩn sau 5 giây trên màn hình shop.
+- **Kênh Chủ Shop**: bấm "Lấy mã" hai lần nhanh chỉ gửi một yêu cầu; câu trả lời đến sau khi đăng xuất không hiện cho shop đăng nhập sau; shop thấy lý do liên kết bị tắt (đổi mật khẩu, Ban quản trị tắt, bị tạm ngưng).
+- **Khôi phục dữ liệu**: xóa thêm phần máy chủ ghi nhớ về bot (tin đã nhận, thời gian nghỉ, lỗi).
+- **Mã liên kết** gắn với kênh và với shop.
+- **Cấu trúc**: `server/notify.js` chứa phần dùng chung (liên kết, hàng chờ, gửi lại, nhật ký, Admin); `server/telegram.js` chỉ còn phần riêng của Telegram.
+- **Thay đổi hành vi**: khóa chống trùng của tin đổi thành `SỰ_KIỆN:telegram:shop:mã đơn`; liên kết tạo ở V4.8.3 phải liên kết lại.
+- **Test**: 193 kiểm tra máy chủ, 13 kiểm tra trình duyệt. Kiểm tra trình duyệt mới (B13) chạy trên màn hình điện thoại với mã liên kết thật do máy chủ cấp.
+- **Chưa làm**: kênh Zalo (bản sau), chạy nhiều máy chủ. Telegram vẫn chỉ kiểm bằng bot giả lập, chưa gửi tin thật.
+
 ## V4.8.3
 
 Sửa các điểm B, C và D nêu ở V4.8.2 trước khi bật bot Telegram thật, và một lỗi giao diện trên điện thoại.

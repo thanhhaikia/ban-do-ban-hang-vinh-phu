@@ -481,6 +481,7 @@ module.exports = function registerV462Routes(app, deps) {
     }
     const tg = require('./telegram').adminSummary(db);
     if (tg.dead) system.push({ type: 'TELEGRAM_FAILED', severity: 'medium', detail: `${tg.dead} thông báo Telegram cho shop không gửi được (xem mục Telegram)`, at: null });
+    if (tg.botError) system.push({ type: 'TELEGRAM_FAILED', severity: 'high', detail: `Bot Telegram chưa sẵn sàng (${tg.botError}): không gửi và không liên kết được`, at: null });
     if (tg.pollError) system.push({
     type: 'TELEGRAM_FAILED',
     severity: 'high',

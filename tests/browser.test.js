@@ -256,8 +256,84 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
       );
     }
 
-    console.log(`=== ALL ${passed}/12 BROWSER TESTS PASSED ===`);
-    if (passed !== 12) throw new Error('ASSERT COUNT MISMATCH');
+    // 9) the same box against the real server (the chat app is faked in-process): a real code, a move to another chat, a late answer
+    {
+      const tg = require('../server/telegram');
+      tg.setTransport(async (method) => {
+        if (method === 'getMe') return { status: 200, data: { ok: true, result: { username: 'b13_bot' } } };
+        return { status: 200, data: { ok: true, result: method === 'getUpdates' ? [] : { message_id: 1 } } };
+      });
+      const phone = await browser.newContext({ locale: 'vi-VN', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      const p3 = await phone.newPage();
+      const errors = [];
+      p3.on('pageerror', (e) => errors.push(String(e)));
+      await p3.goto(base + '/');
+      const login = async (id) => {
+        if (!(await p3.isVisible('#merchantLoginForm'))) await p3.click('#btnOpenMerchant');
+        await p3.waitForSelector('#merchantLoginForm', { state: 'visible' });
+        await p3.fill('#loginIdentifier', id);
+        await p3.fill('#loginPassword', '123456');
+        await p3.click('#merchantLoginForm button[type="submit"]');
+        await p3.waitForSelector('#merchantDashboardView', { state: 'visible' });
+        await p3.click('[data-dash-tab="profile"]');
+        await p3.waitForSelector('#dashTabProfile', { state: 'visible' });
+      };
+      const reload = async () => {
+        const done = p3.waitForResponse((r) => /\/api\/shops\/me\/telegram$/.test(r.url()) && r.request().method() === 'GET');
+        await p3.click('#btnTelegramReload');
+        await done;
+        await p3.waitForTimeout(100);
+      };
+      const shownCode = async () => ((await p3.isVisible('#telegramCodeBox')) ? (await p3.textContent('#telegramCodeBox strong')).trim() : '');
+      const getCode = async () => {
+        const done = p3.waitForResponse((r) => /telegram\/link-code$/.test(r.url()));
+        await p3.click('#btnTelegramCode');
+        await done;
+        await p3.waitForSelector('#telegramCodeBox strong', { state: 'visible' });
+        return shownCode();
+      };
+      await login('0905111222');
+      await p3.waitForFunction(() => /Chưa liên kết/.test(document.getElementById('telegramStatus').textContent));
+      const code1 = await getCode();
+      await reload();
+      const staysWhileWaiting = (await shownCode()) === code1;
+      tg.applyUpdates([{ update_id: 7001, message: { chat: { id: 4101, type: 'private' }, text: code1 } }]);
+      await reload();
+      await p3.waitForFunction(() => /Đã liên kết/.test(document.getElementById('telegramStatus').textContent));
+      const goneOnceLinked = (await shownCode()) === '';
+      // move to another chat: the new code stays on screen across status checks, until it is used
+      const code2 = await getCode();
+      await reload();
+      await reload();
+      const staysWhenLinked = (await shownCode()) === code2 && code2 !== code1;
+      tg.applyUpdates([{ update_id: 7002, message: { chat: { id: 4102, type: 'private' }, text: code2 } }]);
+      await reload();
+      const goneAfterMove = (await shownCode()) === '';
+      // a late answer: the shop asks for a code, signs out before it arrives, and another shop signs in
+      await p3.route('**/api/shops/me/telegram/link-code', async (r) => {
+        await new Promise((res) => setTimeout(res, 1500));
+        await r.continue();
+      });
+      await p3.click('#btnTelegramCode');
+      await p3.click('#btnMerchantLogout');
+      await p3.waitForSelector('#merchantDashboardView', { state: 'hidden' });
+      await login('0905222333');
+      await p3.waitForTimeout(2200);
+      const lateNotShown = (await shownCode()) === '';
+      await p3.unroute('**/api/shops/me/telegram/link-code');
+      const code3 = await getCode();
+      const ownCode = /^[0-9A-F]{10}$/.test(code3) && code3 !== code2;
+      const fits = await p3.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
+      await phone.close();
+      tg.setTransport(null);
+      assert(
+        /^[0-9A-F]{10}$/.test(code1) && staysWhileWaiting && goneOnceLinked && staysWhenLinked && goneAfterMove && lateNotShown && ownCode && fits && errors.length === 0,
+        'B13. on a phone screen against the real server: a real link code is shown and stays while waiting, disappears once linked; a code to move to another chat stays until used; a code answered after sign-out is not shown to the next shop'
+      );
+    }
+
+    console.log(`=== ALL ${passed}/13 BROWSER TESTS PASSED ===`);
+    if (passed !== 13) throw new Error('ASSERT COUNT MISMATCH');
   } finally {
     await browser.close();
     await new Promise((resolve) => srv.close(resolve));

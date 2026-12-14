@@ -3830,7 +3830,8 @@
     const box = document.getElementById('telegramStatus');
     const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
     const codeBox = document.getElementById('telegramCodeBox');
-    if (t.linked || !t.available || !t.codePending || codeBox.dataset.shopId !== String((state.merchantShop && state.merchantShop.id) || '')) clearTelegramCode();
+    // a linked shop may ask for a code to move to another chat: the code stays until it is used or expires
+    if (!t.available || !t.codePending || codeBox.dataset.shopId !== String((state.merchantShop && state.merchantShop.id) || '')) clearTelegramCode();
     show('btnTelegramCode', t.available);
     show('btnTelegramTest', t.linked);
     show('btnTelegramUnlink', t.linked);
@@ -3840,7 +3841,8 @@
     } else if (t.linked) {
       box.textContent = `✅ Đã liên kết${t.linkedAt ? ' từ ' + new Date(t.linkedAt).toLocaleString('vi-VN') : ''}. Có đơn mới, bạn sẽ nhận tin nhắn Telegram gồm mã đơn, tổng tiền và hình thức thanh toán.${t.failed ? ` Có ${t.failed} tin không gửi được.` : ''}`;
     } else {
-      box.textContent = (t.unlinkedReason === 'BLOCKED' ? '⚠️ Liên kết đã tắt vì bot bị chặn trên Telegram. ' : '') + 'Chưa liên kết. Liên kết để nhận tin nhắn Telegram ngay khi có đơn mới, không cần mở sẵn trang web.';
+      const why = { BLOCKED: '⚠️ Liên kết đã tắt vì bot bị chặn trên Telegram. ', PASSWORD: '⚠️ Liên kết đã tắt vì mật khẩu cửa hàng vừa được đổi. ', RELINK: '⚠️ Liên kết đã tắt vì mật khẩu cửa hàng đã đổi. ', ADMIN: '⚠️ Ban quản trị đã tắt liên kết Telegram của cửa hàng. ', SUSPENDED: '⚠️ Liên kết đã tắt khi cửa hàng bị tạm ngưng. ' };
+      box.textContent = (why[t.unlinkedReason] || '') + 'Chưa liên kết. Liên kết để nhận tin nhắn Telegram ngay khi có đơn mới, không cần mở sẵn trang web.';
     }
   }
 
@@ -3864,9 +3866,14 @@
     document.getElementById('btnTelegramReload').addEventListener('click', loadTelegramStatus);
     document.getElementById('btnTelegramCode').addEventListener('click', async () => {
       const token = state.merchantToken;
+      const btn = document.getElementById('btnTelegramCode');
+      if (btn.disabled) return;
+      // one request at a time: a second code would cancel the first while it is still on screen
+      btn.disabled = true;
       try {
         const r = await apiRequest('/api/shops/me/telegram/link-code', { method: 'POST', auth: true });
-        if (!token || state.merchantToken !== token) return clearTelegramCode();
+        // answered after sign-out or for the previous shop: not shown, and whatever the current shop has on screen stays
+        if (!token || state.merchantToken !== token) return;
         codeBox.dataset.shopId = String((state.merchantShop && state.merchantShop.id) || '');
         // while the code is on screen, look every 5 seconds whether the link was made (the code lives 10 minutes)
         clearInterval(telegramCodeTimer);
@@ -3899,7 +3906,9 @@
           codeBox.appendChild(a);
         }
       } catch (err) {
-        showToast(err.message, 'error');
+        if (state.merchantToken === token) showToast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
       }
     });
     document.getElementById('btnTelegramTest').addEventListener('click', async () => {

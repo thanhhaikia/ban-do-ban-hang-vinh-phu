@@ -319,6 +319,8 @@ async function restoreDb(file, dbPath) {
       for (const table of ['phone_sessions', 'otp_challenges', 'telegram_outbox', 'telegram_links']) {
         if (t.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) t.prepare(`DELETE FROM ${table}`).run();
       }
+      // what the server remembered about the bot's updates, pauses and errors belongs to the time of the backup
+      t.prepare("DELETE FROM meta WHERE key LIKE 'telegram%' AND key NOT LIKE '%Quota%'").run();
       t.pragma('wal_checkpoint(TRUNCATE)');
     } finally {
       t.close();

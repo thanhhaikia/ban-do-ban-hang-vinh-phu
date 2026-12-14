@@ -2639,6 +2639,7 @@ function assert(cond, msg) {
       let script = [];
       tg.setTransport(async (method, payload) => {
         if (method === 'getMe') return { status: 200, data: { ok: true, result: { username: 'qa_siri_bot' } } };
+        if (method === 'deleteWebhook' || method === 'setWebhook') return { status: 200, data: { ok: true, result: true } };
         calls.push({ method, payload });
         const next = script.shift();
         if (next === 'throw') throw new Error('network down');
@@ -2816,6 +2817,7 @@ function assert(cond, msg) {
       let script = [];
       tg.setTransport(async (method, payload) => {
         if (method === 'getMe') return { status: 200, data: { ok: true, result: { username: 'qa_siri_bot' } } };
+        if (method === 'deleteWebhook' || method === 'setWebhook') return { status: 200, data: { ok: true, result: true } };
         calls.push({ method, payload });
         const next = script.shift();
         if (typeof next === 'function') return next();
@@ -2842,7 +2844,7 @@ function assert(cond, msg) {
       }];
       await tg.processOutbox();
       const stRelink = await status();
-      const relinkOk = rowA.status === 'DEAD' && stRelink.linked === true && store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop).chatId === 222;
+      const relinkOk = rowA.status === 'CANCELLED' && rowA.lastError === 'LINK_CHANGED' && stRelink.linked === true && store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop).chatId === 222;
 
       // the shop is suspended between two sends of the same round: the second alert is cancelled, not sent
       const oB = await mkOrder({}, '0911000191');
@@ -2937,10 +2939,10 @@ function assert(cond, msg) {
       const o1 = await mkOrder({}, '0911000192');
       const row1 = box().find((m) => m.orderCode === o1.data.order.orderCode);
       const shopName = store.loadDb().shops.find((x) => x.id === v44Shop).shopName;
-      const named = row1.text.includes(shopName) && row1.dedupeKey === `ORDER_NEW:${v44Shop}:${o1.data.order.orderCode}` && !/0911000192/.test(row1.text);
+      const named = row1.text.includes(shopName) && row1.dedupeKey === `ORDER_NEW:telegram:${v44Shop}:${o1.data.order.orderCode}` && !/0911000192/.test(row1.text);
 
-      // a wrong token kills the alert at once; after the fix the Admin puts it back in the queue and it is sent
-      script = [{ status: 401, data: { ok: false, description: 'Unauthorized' } }];
+      // a refused message is dead at once; after the fix the Admin puts it back in the queue and it is sent
+      script = [{ status: 400, data: { ok: false, description: 'Bad Request: message is too long' } }];
       await tg.processOutbox();
       const dead = row1.status === 'DEAD';
       const noAuth = await req('/api/admin/telegram/requeue', { method: 'POST' });
@@ -2962,7 +2964,166 @@ function assert(cond, msg) {
       );
     }
 
-    const EXPECTED_ASSERTS = 192;
+    // 193. V4.8.4: pilot list on every path, links tied to the password, alerts tied to their link, channel gate, cooldown for replies, admin unlink
+    {
+      const tg = require('../server/telegram');
+      const store = require('../server/store');
+      let me = { status: 200, data: { ok: true, result: { username: 'qa_siri_bot' } } };
+      let hook = { status: 200, data: { ok: true, result: true } };
+      let script = [];
+      const calls = [];
+      tg.setTransport(async (method, payload) => {
+        calls.push({ method, payload });
+        if (method === 'getMe') return me;
+        if (method === 'deleteWebhook' || method === 'setWebhook') return hook;
+        return script.shift() || { status: 200, data: { ok: true, result: method === 'getUpdates' ? [] : { message_id: 9 } } };
+      });
+      const sends = () => calls.filter((c) => c.method === 'sendMessage').length;
+      let H = v44H;
+      const codeReq = () => req('/api/shops/me/telegram/link-code', { method: 'POST', headers: H });
+      const status = async () => (await req('/api/shops/me/telegram', { headers: H })).data;
+      const box = () => store.loadDb().telegramOutbox || [];
+      const rowOf = (o) => box().find((m) => m.orderCode === o.data.order.orderCode);
+      const upd = (id, chat, text) => ({ update_id: id, message: { chat: { id: chat, type: 'private' }, text } });
+      const linkTo = async (id, chat) => tg.applyUpdates([upd(id, chat, (await codeReq()).data.code)]);
+
+      // a code for another chat does not change which chat is linked, and the old chat's block still unlinks
+      await linkTo(930001, 501);
+      const v0 = store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop).version;
+      const c2 = await codeReq();
+      const keepVersion = store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop).version === v0 && c2.data.linked === true && c2.data.codePending === true;
+      const oBlk = await mkOrder({}, '0911000193');
+      script = [{ status: 403, data: { ok: false, description: 'Forbidden: bot was blocked by the user' } }];
+      await tg.processOutbox();
+      const blockUnlinks = keepVersion && rowOf(oBlk).status === 'DEAD' && (await status()).unlinkedReason === 'BLOCKED';
+
+      // removed from the pilot list after linking: nothing queued, nothing sent, no test message
+      await linkTo(930002, 502);
+      const oP = await mkOrder({}, '0911000193');
+      process.env.TELEGRAM_PILOT_SHOPS = 'some-other-shop';
+      const n0 = box().length;
+      const oP2 = await mkOrder({}, '0911000193');
+      const s0 = sends();
+      const rPilot = await tg.processOutbox();
+      const pilotTest = await req('/api/shops/me/telegram/test', { method: 'POST', headers: H });
+      const pilotSt = await status();
+      delete process.env.TELEGRAM_PILOT_SHOPS;
+      const pilotOk = oP2.status === 201 && box().length === n0 && rowOf(oP).status === 'CANCELLED' && rPilot.sent === 0 && sends() === s0 && pilotTest.status === 503 && pilotSt.linked === false && pilotSt.available === false;
+
+      // an alert belongs to the link it was written for: after a move to another chat it is cancelled, not sent there
+      const oMove = await mkOrder({}, '0911000193');
+      await linkTo(930003, 503);
+      const s1 = sends();
+      await tg.processOutbox();
+      const moveOk = rowOf(oMove).status === 'CANCELLED' && rowOf(oMove).lastError === 'LINK_CHANGED' && sends() === s1 && rowOf(oMove).linkVersion !== store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop).version;
+
+      // the bot is not confirmed, or the update channel is not set up: nothing is sent, polled or requeued; it recovers by itself
+      const oGate = await mkOrder({}, '0911000193');
+      me = { status: 500, data: { ok: false, description: 'Internal' } };
+      await tg.ensureBot(true);
+      const s2 = calls.length;
+      const gate1 = await tg.processOutbox();
+      await tg.pollOnce();
+      const gatedBot = gate1.sent === 0 && calls.length === s2 && rowOf(oGate).status === 'PENDING';
+      me = { status: 200, data: { ok: true, result: { username: 'qa_siri_bot' } } };
+      await tg.ensureBot(true);
+      hook = { status: 0, data: { description: 'NETWORK' } };
+      await tg.setupUpdates(true);
+      const s3 = sends();
+      const gate2 = await tg.processOutbox();
+      const polled = calls.filter((c) => c.method === 'getUpdates').length;
+      await tg.pollOnce();
+      const admGate = (await req('/api/admin/telegram', { headers: admH })).data;
+      const inboxGate = (await req('/api/admin/inbox', { headers: admH })).data;
+      const rqGate = await req('/api/admin/telegram/requeue', { method: 'POST', headers: admH });
+      const gatedHook = gate2.sent === 0 && sends() === s3 && calls.filter((c) => c.method === 'getUpdates').length === polled && admGate.ready === false && /deleteWebhook/.test(admGate.hookError) && inboxGate.system.some((x) => x.type === 'TELEGRAM_FAILED' && /deleteWebhook/.test(x.detail)) && rqGate.status === 409;
+      hook = { status: 200, data: { ok: true, result: true } };
+      await tg.setupUpdates(true);
+      const gate3 = await tg.processOutbox();
+      const gateOk = gatedBot && gatedHook && gate3.sent === 1 && rowOf(oGate).status === 'SENT';
+
+      // a revoked token stops the channel; the alert waits instead of dying
+      const oHalt = await mkOrder({}, '0911000193');
+      script = [{ status: 401, data: { ok: false, description: 'Unauthorized' } }];
+      await tg.processOutbox();
+      const admHalt = (await req('/api/admin/telegram', { headers: admH })).data;
+      const haltOk = rowOf(oHalt).status === 'PENDING' && rowOf(oHalt).attempts === 0 && admHalt.ready === false && /401/.test(admHalt.botError);
+      await tg.ensureBot(true);
+      await tg.setupUpdates(true);
+      rowOf(oHalt).nextAt = new Date(Date.now() - 1000).toISOString();
+      await tg.processOutbox();
+
+      // a 429 on a reply pauses the whole bot, for as long as Telegram says (more than an hour here)
+      const sendsBefore429 = sends();
+      script = [{ status: 429, data: { ok: false, parameters: { retry_after: 7200 } } }];
+      process.env.TELEGRAM_WEBHOOK_SECRET = 'qa-webhook-secret-193';
+      const prevBase = process.env.PUBLIC_BASE_URL;
+      const noHttps = !(await tg.setupUpdates(true)) && sends() === sendsBefore429;
+      process.env.PUBLIC_BASE_URL = 'https://qa.example';
+      await tg.setupUpdates(true);
+      await req('/api/telegram/webhook', { method: 'POST', headers: { 'x-telegram-bot-api-secret-token': 'qa-webhook-secret-193' }, body: JSON.stringify(upd(930010, 999, 'hello')) });
+      await new Promise((r) => setTimeout(r, 100));
+      const oCool = await mkOrder({}, '0911000193');
+      const s4 = sends();
+      await req('/api/telegram/webhook', { method: 'POST', headers: { 'x-telegram-bot-api-secret-token': 'qa-webhook-secret-193' }, body: JSON.stringify(upd(930011, 999, 'hello again')) });
+      await new Promise((r) => setTimeout(r, 100));
+      const rCool = await tg.processOutbox();
+      const until = Date.parse(store.loadDb().meta.telegramCooldownUntil) - Date.now();
+      const coolOk = noHttps && rCool.sent === 0 && sends() === s4 && until > 3600 * 1000 && until <= 7200 * 1000 && rowOf(oCool).status === 'PENDING';
+      store.loadDb().meta.telegramCooldownUntil = null;
+      store.saveDb(store.loadDb());
+      delete process.env.TELEGRAM_WEBHOOK_SECRET;
+      if (prevBase === undefined) delete process.env.PUBLIC_BASE_URL; else process.env.PUBLIC_BASE_URL = prevBase;
+      await tg.setupUpdates(true);
+
+      // Admin cuts one shop off
+      const admList = (await req('/api/admin/telegram', { headers: admH })).data;
+      const cutNoAuth = await req('/api/admin/telegram/links/' + v44Shop, { method: 'DELETE' });
+      const cut = await req('/api/admin/telegram/links/' + v44Shop, { method: 'DELETE', headers: admH });
+      const cutSt = await status();
+      const cutOk = admList.links.some((l) => l.shopId === v44Shop && l.active) && !/chatId|503/.test(JSON.stringify(admList.links)) && cutNoAuth.status === 401 && cut.status === 200 && cutSt.linked === false && cutSt.unlinkedReason === 'ADMIN' && rowOf(oCool).status === 'CANCELLED';
+
+      // password change: the link and a code issued before it both end
+      await linkTo(930004, 504);
+      const oldCode = await codeReq();
+      const pw = await req('/api/shops/me', { method: 'PATCH', headers: H, body: JSON.stringify({ password: 'Matkhau-v44-moi', currentPassword: 'Matkhau-v44shop' }) });
+      H = { Authorization: 'Bearer ' + pw.data.token };
+      const pwSt = await status();
+      const oldCodeReply = tg.applyUpdates([upd(930005, 505, oldCode.data.code)]);
+      const n1 = box().length;
+      const oPw = await mkOrder({}, '0911000193');
+      const pwOk = pw.status === 200 && pwSt.linked === false && pwSt.unlinkedReason === 'PASSWORD' && /không đúng/.test(oldCodeReply[0].text) && (await status()).linked === false && oPw.status === 201 && box().length === n1;
+
+      // suspension: the link is removed, and stays removed after the shop is approved again
+      await linkTo(930006, 506);
+      const verify = (st) => req('/api/admin/shops/' + v44Shop + '/verification', { method: 'PATCH', headers: admH, body: JSON.stringify({ verificationStatus: st, reason: 'qa' }) });
+      await verify('suspended');
+      await verify('approved');
+      const suspSt = await status();
+      const suspOk = suspSt.linked === false && suspSt.unlinkedReason === 'SUSPENDED';
+      const acts = store.loadDb().auditLogs.filter((x) => x.shopId === v44Shop && x.action === 'TELEGRAM_UNLINKED').map((x) => x.detail);
+      const auditOk = ['by admin', 'password changed', 'shop suspended or rejected'].every((d) => acts.includes(d));
+
+      // restore forgets what the server remembered about the bot
+      store.saveDb(store.loadDb());
+      const ops = require('../server/ops');
+      const bk = await ops.backupDb(store.DB_PATH, path.join(os.tmpdir(), `qa-tg-bk193-${process.pid}`), 3);
+      const rdb = path.join(os.tmpdir(), `qa-tg-restore193-${process.pid}`, 'db.sqlite');
+      fs.mkdirSync(path.dirname(rdb), { recursive: true });
+      await ops.restoreDb(bk.path, rdb);
+      const Database = require('better-sqlite3');
+      const rd = new Database(rdb, { readonly: true });
+      const metaLeft = rd.prepare("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'telegram%'").get().n;
+      rd.close();
+      const liveMeta = Object.keys(store.loadDb().meta).filter((k) => /^telegram/.test(k)).length;
+      tg.setTransport(null);
+      assert(
+        blockUnlinks && pilotOk && moveOk && gateOk && haltOk && coolOk && cutOk && pwOk && suspOk && auditOk && metaLeft === 0 && liveMeta > 0,
+        '193. V4.8.4: Telegram: the pilot list stops queueing, sending and test messages; an alert is never sent to a chat linked after it was written; nothing is sent or polled until getMe and the update channel both pass, and a revoked token pauses instead of killing alerts; a 429 on a reply pauses the bot for the full time; Admin can unlink one shop; a password change or suspension ends the link and any code; restore clears Telegram state'
+      );
+    }
+
+    const EXPECTED_ASSERTS = 193;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

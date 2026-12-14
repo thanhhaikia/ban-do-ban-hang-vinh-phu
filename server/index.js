@@ -406,7 +406,7 @@ function createNotification(db, { recipientType, recipientId, orderId, orderCode
     db.notifications = db.notifications.slice(0, 500);
   }
   // new order / new errand: queue the shop owner's Telegram alert in the same save
-  require('./telegram').enqueueForNotification(db, notif);
+  require('./notify').enqueueForNotification(db, notif);
   return notif;
 }
 
@@ -1047,6 +1047,8 @@ function handleUpdateMyShop(req, res) {
   let securityNotif = null;
   if (patch.tokenVersion) {
     recordAuditLog(db, { actor: `shop:${shop.id}`, action: 'PASSWORD_CHANGED', shopId: shop.id, shopName: shop.shopName, detail: `IP ${req.ip || ''} · thu hồi mọi phiên cũ` });
+    // whoever holds the linked chat may be the reason for the change: order alerts stop until the shop links again
+    require('./notify').revokeShop(db, shop.id, 'PASSWORD', recordAuditLog);
     securityNotif = createNotification(db, { recipientType: 'SHOP', recipientId: shop.id, type: 'SECURITY', title: 'Mật khẩu vừa được đổi', message: 'Mọi thiết bị khác đã bị đăng xuất. Nếu không phải bạn đổi, hãy liên hệ Ban quản trị ngay.' });
   }
   saveDb(db);
@@ -2876,7 +2878,10 @@ app.patch('/api/admin/shops/:id/verification', requireAdmin, (req, res) => {
   const reason = String((req.body && req.body.reason) || '').trim();
   const prevStatus = shop.verificationStatus || 'approved';
   shop.verificationStatus = nextStatus;
-  if (['suspended', 'rejected'].includes(nextStatus)) closeShopStreams(shop.id);
+  if (['suspended', 'rejected'].includes(nextStatus)) {
+    closeShopStreams(shop.id);
+    require('./notify').revokeShop(db, shop.id, 'SUSPENDED', recordAuditLog);
+  }
   shop.verifiedMember = nextStatus === 'approved';
   shop.verificationNote = reason;
   shop.updatedAt = new Date().toISOString();

@@ -1,0 +1,680 @@
+'use strict';
+
+/**
+ * V4.8.4: order alerts for shop owners over a chat app, one "channel" per app (Telegram today).
+ * Everything the apps have in common lives here; what differs (addresses, the shape of an incoming
+ * message, what each error means) lives in the adapter that createChannel() receives.
+ *
+ * - A shop links its private chat with a one-time code (10 minutes, only its HMAC is stored). The code and
+ *   the link belong to one channel, one shop and one password: changing the password ends both.
+ * - An alert is written to the outbox in the same database save as the order, once per event (dedupeKey),
+ *   and remembers which link it was written for: it is never sent to a chat linked later.
+ * - A background worker sends the outbox; placing an order never waits for the app and never fails because of it.
+ * - Nothing is sent or received until the app has confirmed which bot this server speaks for.
+ * - Delivery is at-least-once: a crash between "sent" and "saved" can repeat one message.
+ * - The message carries the shop name, order code, total and payment method only.
+ */
+const crypto = require('crypto');
+const { loadDb, saveDb, getAuthSecret } = require('./store');
+const { isDevMode } = require('./config');
+
+const CODE_TTL_MS = 10 * 60 * 1000;
+const MAX_ATTEMPTS = 8;
+const MAX_AGE_MS = 24 * 3600 * 1000;
+const KEEP_DONE_MS = 14 * 24 * 3600 * 1000;
+const LEASE_MS = 60 * 1000;
+const HTTP_TIMEOUT_MS = 8000;
+const SEEN_KEEP_MS = 8 * 24 * 3600 * 1000;
+const SEEN_MAX = 1000;
+const MAX_COOLDOWN_MS = 24 * 3600 * 1000;
+const EVENTS = { ORDER_CREATED: 'ORDER_NEW', ERRAND_NEW: 'ERRAND_NEW' };
+const PAY_LABEL = { CASH_COD: 'Tiền mặt khi nhận hàng', TRANSFER_ON_DELIVERY: 'Chuyển khoản khi nhận hàng', VIETQR_NOW: 'VietQR trả trước' };
+
+const nowIso = () => new Date().toISOString();
+const vnd = (n) => `${(Number(n) || 0).toLocaleString('vi-VN')}đ`;
+const shopOk = (s) => !!s && s.active !== false && !['suspended', 'rejected'].includes(s.verificationStatus);
+const tvOf = (s) => Number(s && s.tokenVersion) || 0;
+
+function backoffMs(attempts) {
+  // waits after attempt 1..7: 10s, 30s, 2m, 10m, 30m, 1h, 3h (about 5 hours in all, inside the 24-hour limit)
+  const steps = [10, 30, 120, 600, 1800, 3600, 10800];
+  const base = steps[Math.min(steps.length, Math.max(1, attempts)) - 1] * 1000;
+  return base + Math.floor(Math.random() * base * 0.1);
+}
+
+const channels = [];
+
+function createChannel(a) {
+  const NAME = a.name; // 'telegram'
+  const ENV = a.name.toUpperCase();
+  const env = (k) => String(process.env[`${ENV}_${k}`] || '').trim();
+  const mk = (k) => `${NAME}${k}`; // key in db.meta
+  const isMine = (r) => (r.channel || 'telegram') === NAME;
+
+  const botToken = () => env('BOT_TOKEN');
+  const configured = () => a.tokenOk(botToken());
+  // tests and development never talk to the real service unless a transport is injected
+  let transport = null;
+  // <NAME>_ENABLED=0 switches the whole channel off without removing the token
+  const enabled = () => !/^(0|false|off|no)$/i.test(env('ENABLED'));
+  const available = () => enabled() && (configured() || !!transport);
+  const canSend = () => enabled() && (!!transport || (configured() && !isDevMode()));
+  // pilot list: when set, only these shops may link, be sent to, or test
+  const pilotShops = () => env('PILOT_SHOPS').split(',').map((x) => x.trim()).filter(Boolean);
+  const shopAllowed = (shopId) => !pilotShops().length || pilotShops().includes(shopId);
+  // the code is bound to the channel and to the shop: it opens nothing anywhere else
+  const hmac = (shopId, code) => crypto.createHmac('sha256', `${a.idPrefix}-link:${getAuthSecret()}`).update(`${shopId}:${code}`).digest('hex');
+  const webhookSecret = () => (/^[\w-]{16,256}$/.test(env('WEBHOOK_SECRET')) ? env('WEBHOOK_SECRET') : '');
+  const baseUrl = () => String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+
+  function allLinks(db) {
+    db.telegramLinks = Array.isArray(db.telegramLinks) ? db.telegramLinks : [];
+    return db.telegramLinks;
+  }
+  function allOutbox(db) {
+    db.telegramOutbox = Array.isArray(db.telegramOutbox) ? db.telegramOutbox : [];
+    return db.telegramOutbox;
+  }
+  const links = (db) => allLinks(db).filter(isMine);
+  const outbox = (db) => allOutbox(db).filter(isMine);
+  const linkOf = (db, shopId) => links(db).find((l) => l.shopId === shopId);
+  const shopOf = (db, shopId) => (db.shops || []).find((s) => s.id === shopId);
+  const ver = (l) => Number(l && l.version) || 0;
+  // a link is good for sending only while the shop is active, on the pilot list, and has not changed its password
+  const linkLive = (db, link) => {
+    const shop = link && shopOf(db, link.shopId);
+    return !!link && !!link.chatId && shopOk(shop) && shopAllowed(link.shopId) && Number(link.tv) === tvOf(shop);
+  };
+  const cooling = (db) => Date.parse((db.meta && db.meta[mk('CooldownUntil')]) || '') > Date.now();
+
+  let audit = () => {};
+
+  async function httpCall(method, payload) {
+    if (transport) return transport(method, payload);
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), HTTP_TIMEOUT_MS + (payload && payload.timeout ? payload.timeout * 1000 : 0));
+    try {
+      const r = await fetch(a.url(botToken(), method), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+        signal: ctl.signal
+      });
+      const data = await r.json().catch(() => ({}));
+      return { status: r.status, data };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function safeCall(method, payload) {
+    try {
+      return (await httpCall(method, payload)) || { status: 0, data: { description: 'NO_RESPONSE' } };
+    } catch (err) {
+      return { status: 0, data: { description: err && err.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK' } };
+    }
+  }
+
+  // ---- bot identity ----
+  // The bot name shown to shops comes from the service (getMe), never from configuration alone: a wrong
+  // name would send shops, and their one-time codes, to somebody else's bot.
+  let bot = { username: null, checkedAt: 0, error: null };
+  let hookState = { ok: false, error: null, checkedAt: 0 };
+  async function ensureBot(force) {
+    if (!canSend()) return false;
+    if (!force && bot.username && !bot.error) return true;
+    if (!force && Date.now() - bot.checkedAt < 55 * 1000) return false;
+    bot.checkedAt = Date.now();
+    const res = await safeCall('getMe', {});
+    const name = a.botName(res);
+    if (!name) {
+      bot = { username: null, checkedAt: bot.checkedAt, error: `getMe ${res.status} ${String((res.data && res.data.description) || '').slice(0, 80)}`.trim() };
+      return false;
+    }
+    const want = env('BOT_USERNAME').replace(/^@/, '');
+    if (want && want.toLowerCase() !== name.toLowerCase()) {
+      bot = { username: null, checkedAt: bot.checkedAt, error: `${ENV}_BOT_USERNAME khác với bot của ${ENV}_BOT_TOKEN` };
+      return false;
+    }
+    bot = { username: name, checkedAt: bot.checkedAt, error: null };
+    return true;
+  }
+
+  // Tells the service how this server takes updates, so the two sides cannot disagree silently.
+  // Only ever called for a bot that getMe has confirmed.
+  async function setupUpdates(force) {
+    if (!bot.username) return false;
+    if (!force && hookState.ok) return true;
+    if (!force && Date.now() - hookState.checkedAt < 55 * 1000) return false;
+    const secret = webhookSecret();
+    const at = Date.now();
+    if (env('WEBHOOK_SECRET') && !secret) {
+      hookState = { ok: false, checkedAt: at, error: `${ENV}_WEBHOOK_SECRET phải dài 16–256 ký tự (chữ, số, _ hoặc -)` };
+      return false;
+    }
+    if (secret && !/^https:\/\//.test(baseUrl())) {
+      hookState = { ok: false, checkedAt: at, error: 'webhook cần PUBLIC_BASE_URL dạng https://' };
+      return false;
+    }
+    const what = secret ? 'setWebhook' : 'deleteWebhook';
+    const res = await safeCall(what, secret ? a.hookPayload(`${baseUrl()}${a.hookPath}`, secret) : {});
+    const ok = a.hookOk(res);
+    hookState = { ok, checkedAt: at, error: ok ? null : `${what} ${res.status} ${String((res.data && res.data.description) || '').slice(0, 80)}`.trim() };
+    return ok;
+  }
+  // nothing is sent and nothing is polled before both steps succeeded; each is retried about once a minute
+  const ready = async () => (await ensureBot()) && (await setupUpdates());
+  const isReady = () => canSend() && !!bot.username && hookState.ok;
+
+  // ---- linking ----
+  function createLinkCode(db, shopId) {
+    const code = crypto.randomBytes(5).toString('hex').toUpperCase();
+    let link = linkOf(db, shopId);
+    if (!link) {
+      link = { id: NAME === 'telegram' ? shopId : `${NAME}:${shopId}`, channel: NAME, shopId, chatId: null, linkedAt: null, createdAt: nowIso() };
+      allLinks(db).push(link);
+    }
+    link.codeHash = hmac(shopId, code);
+    link.codeTv = tvOf(shopOf(db, shopId));
+    link.codeExpiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
+    link.updatedAt = nowIso();
+    return { code, expiresAt: link.codeExpiresAt };
+  }
+
+  function unlink(db, shopId, reason) {
+    const link = linkOf(db, shopId);
+    if (!link) return false;
+    const had = !!link.chatId;
+    Object.assign(link, { chatId: null, linkedAt: null, codeHash: null, codeExpiresAt: null, unlinkedReason: reason || 'SHOP', version: ver(link) + 1, updatedAt: nowIso() });
+    for (const m of outbox(db)) if (m.shopId === shopId && m.status === 'PENDING') Object.assign(m, { status: 'CANCELLED', lastError: 'UNLINKED', leaseUntil: null, updatedAt: nowIso() });
+    return had;
+  }
+
+  // what the shop may see about its own link: never the chat id
+  function statusFor(db, shopId) {
+    const link = linkOf(db, shopId);
+    const mine = outbox(db).filter((m) => m.shopId === shopId);
+    const live = linkLive(db, link);
+    return {
+      available: available() && shopAllowed(shopId),
+      botUsername: bot.username || null,
+      linked: live,
+      linkedAt: (live && link.linkedAt) || null,
+      unlinkedReason: link && !live ? link.unlinkedReason || (link.chatId ? 'RELINK' : null) : null,
+      codePending: !!(link && link.codeHash && Date.parse(link.codeExpiresAt) > Date.now()),
+      pending: mine.filter((m) => m.status === 'PENDING').length,
+      failed: mine.filter((m) => m.status === 'DEAD').length
+    };
+  }
+
+  // wrong codes per chat: 5 per 10 minutes
+  const wrongCodes = new Map();
+  function tooManyWrong(chatId) {
+    const now = Date.now();
+    const e = wrongCodes.get(chatId);
+    if (wrongCodes.size > 2000) for (const [k, v] of wrongCodes) if (now > v.resetAt) wrongCodes.delete(k);
+    return !!e && now <= e.resetAt && e.count >= 5;
+  }
+  function noteWrong(chatId) {
+    const now = Date.now();
+    const e = wrongCodes.get(chatId);
+    if (!e || now > e.resetAt) wrongCodes.set(chatId, { count: 1, resetAt: now + CODE_TTL_MS });
+    else e.count += 1;
+  }
+
+  // One incoming update (webhook or polling). Returns the reply to send, if any. Never throws.
+  function handleUpdate(db, update) {
+    const u = a.parse(update);
+    db.meta = db.meta || {};
+    if (!u || u.id == null) return null;
+    // Updates can arrive out of order and numbering can restart, so "already handled" is a list of
+    // recent ids, not "lower than the highest seen".
+    const now = Date.now();
+    const seen = (Array.isArray(db.meta[mk('SeenUpdates')]) ? db.meta[mk('SeenUpdates')] : []).filter((x) => now - x.at < SEEN_KEEP_MS).slice(-SEEN_MAX);
+    if (seen.some((x) => x.id === u.id)) return null;
+    seen.push({ id: u.id, at: now });
+    db.meta[mk('SeenUpdates')] = seen;
+    db.meta[mk('LastUpdateId')] = u.id;
+    db.meta[mk('LastUpdateAt')] = nowIso();
+    // groups and channels are refused: an order alert must reach one person
+    if (u.chatId == null || typeof u.text !== 'string' || !u.private) return null;
+    const chatId = u.chatId;
+    const reply = (text) => ({ chatId, text });
+    const text = u.text.trim().slice(0, 100);
+    if (/^\/?stop\b/i.test(text)) {
+      let n = 0;
+      for (const l of links(db)) {
+        if (l.chatId === chatId && unlink(db, l.shopId, 'STOP')) {
+          n += 1;
+          audit(db, { actor: 'shop', action: `${ENV}_UNLINKED`, shopId: l.shopId, detail: `/stop in ${a.label}` });
+        }
+      }
+      return reply(n ? 'Đã hủy liên kết. Bạn sẽ không nhận thông báo đơn mới ở đây nữa.' : 'Chat này chưa liên kết với cửa hàng nào.');
+    }
+    const m = text.match(/^(?:\/start(?:@\w+)?\s+)?([0-9A-Fa-f]{10})$/);
+    if (!m) return a.helpReply === false ? null : reply(`Mở Kênh Chủ Shop > Hồ sơ > Thông báo ${a.label}, bấm "Lấy mã liên kết" rồi gửi mã đó vào đây.`);
+    if (tooManyWrong(chatId)) return reply('Bạn nhập sai mã quá nhiều lần. Vui lòng thử lại sau 10 phút.');
+    const code = m[1].toUpperCase();
+    const link = links(db).find((l) => {
+      if (!l.codeHash) return false;
+      const h = hmac(l.shopId, code);
+      return l.codeHash.length === h.length && crypto.timingSafeEqual(Buffer.from(l.codeHash), Buffer.from(h));
+    });
+    const shop = link && shopOf(db, link.shopId);
+    // the code dies with the password it was issued under
+    if (!link || !(Date.parse(link.codeExpiresAt) > Date.now()) || !shopOk(shop) || !shopAllowed(link.shopId) || Number(link.codeTv) !== tvOf(shop)) {
+      noteWrong(chatId);
+      return reply('Mã không đúng hoặc đã hết hạn. Vui lòng lấy mã mới trong Kênh Chủ Shop.');
+    }
+    // alerts written for the previous chat are not carried over to the new one
+    if (link.chatId !== chatId) for (const o of outbox(db)) if (o.shopId === link.shopId && o.status === 'PENDING') Object.assign(o, { status: 'CANCELLED', lastError: 'LINK_CHANGED', leaseUntil: null, updatedAt: nowIso() });
+    Object.assign(link, { chatId, linkedAt: nowIso(), tv: tvOf(shop), codeHash: null, codeExpiresAt: null, codeTv: null, unlinkedReason: null, version: ver(link) + 1, updatedAt: nowIso() });
+    audit(db, { actor: 'shop', action: `${ENV}_LINKED`, shopId: link.shopId, detail: 'one-time code used' });
+    return reply(`Đã liên kết với cửa hàng "${String(shop.shopName || '').slice(0, 80)}". Bạn sẽ nhận thông báo khi có đơn mới. Gửi /stop để hủy.`);
+  }
+
+  // ---- outbox ----
+  function buildText(db, event, rec, shopId) {
+    const shop = shopOf(db, shopId);
+    const at = shop && shop.shopName ? `\nCửa hàng: ${String(shop.shopName).slice(0, 80)}` : '';
+    const open = /^https:\/\//.test(baseUrl()) ? `\nMở Kênh Chủ Shop để xử lý: ${baseUrl()}/` : '\nMở Kênh Chủ Shop để xử lý.';
+    if (event === 'TEST') return `Siri Nono: tin nhắn thử. Thông báo đơn mới qua ${a.label} đang hoạt động.${at}`;
+    if (event === 'ERRAND_NEW') return `Siri Nono: Yêu cầu Đi chợ hộ mới #${rec.code}${at}${rec.budget ? `\nNgân sách: ${vnd(rec.budget)}` : ''}${open}`;
+    return `Siri Nono: Đơn hàng mới #${rec.orderCode}${at}\nTổng tiền: ${vnd(rec.totalAmount)}\nThanh toán: ${PAY_LABEL[rec.paymentMethod] || 'Khác'}${open}`;
+  }
+
+  function push(db, shopId, event, code, text) {
+    // nothing is queued while nothing can be sent (no token, switched off, development):
+    // otherwise a pile of old alerts would go out the moment sending is turned on
+    if (!canSend()) return null;
+    const link = linkOf(db, shopId);
+    if (!linkLive(db, link)) return null;
+    const dedupeKey = event === 'TEST' ? `TEST:${NAME}:${shopId}:${Date.now()}` : `${event}:${NAME}:${shopId}:${code}`;
+    const dup = outbox(db).find((m) => m.dedupeKey === dedupeKey);
+    if (dup) return dup;
+    const row = { id: `${a.idPrefix}_${crypto.randomBytes(8).toString('hex')}`, channel: NAME, dedupeKey, shopId, linkVersion: ver(link), event, orderCode: code || '', text, status: 'PENDING', attempts: 0, nextAt: nowIso(), leaseUntil: null, lastError: null, messageId: null, createdAt: nowIso(), updatedAt: nowIso() };
+    allOutbox(db).push(row);
+    return row;
+  }
+
+  // called from createNotification, before the order is saved: the alert is stored together with the order
+  function enqueueForNotification(db, notif) {
+    try {
+      const event = notif && notif.recipientType === 'SHOP' && EVENTS[notif.type];
+      if (!event) return null;
+      const rec = event === 'ORDER_NEW' ? (db.orders || []).find((o) => o.id === notif.orderId) : (db.errands || []).find((e) => e.id === notif.orderId);
+      if (!rec) return null;
+      return push(db, notif.recipientId, event, rec.orderCode || rec.code, buildText(db, event, rec, notif.recipientId));
+    } catch (_) {
+      return null; // an alert must never break an order
+    }
+  }
+
+  const enqueueTest = (db, shopId) => push(db, shopId, 'TEST', '', buildText(db, 'TEST', null, shopId));
+
+  // why a waiting alert may no longer be sent, or '' when it may
+  function stale(db, m) {
+    const link = linkOf(db, m.shopId);
+    if (!linkLive(db, link)) return 'SHOP_OR_LINK_INACTIVE';
+    if (ver(link) !== Number(m.linkVersion)) return 'LINK_CHANGED';
+    return '';
+  }
+  const bornAt = (m) => Date.parse(m.requeuedAt || m.createdAt);
+
+  function noteCooldown(db, waitSec) {
+    const wait = Math.min(MAX_COOLDOWN_MS, Math.max(1, Number(waitSec) || 30) * 1000);
+    db.meta = db.meta || {};
+    db.meta[mk('429')] = (Number(db.meta[mk('429')]) || 0) + 1;
+    db.meta[mk('CooldownUntil')] = new Date(Date.now() + wait).toISOString();
+    return wait;
+  }
+  // the service no longer accepts this bot (token revoked, wrong address): stop everything until getMe passes again
+  function halt(why) {
+    bot = { username: null, checkedAt: Date.now(), error: why };
+    hookState = { ok: false, error: null, checkedAt: 0 };
+  }
+
+  let running = false;
+  // Sends what is due. Returns { sent, retried, dead, cancelled }.
+  async function processOutbox() {
+    const out = { sent: 0, retried: 0, dead: 0, cancelled: 0 };
+    if (running || !canSend()) return out;
+    running = true;
+    try {
+      if (!(await ready())) return out;
+      const now = Date.now();
+      let db = loadDb();
+      let dirty = false;
+      const close = (m, status, err) => {
+        Object.assign(m, { status, lastError: err || null, leaseUntil: null, updatedAt: nowIso() });
+        dirty = true;
+      };
+      const due = [];
+      for (const m of outbox(db)) {
+        if (m.status !== 'PENDING') continue;
+        if (now - bornAt(m) > MAX_AGE_MS) {
+          close(m, 'DEAD', 'EXPIRED');
+          out.dead += 1;
+          continue;
+        }
+        const why = stale(db, m);
+        if (why) {
+          close(m, 'CANCELLED', why);
+          out.cancelled += 1;
+          continue;
+        }
+        if (Date.parse(m.nextAt) > now || (m.leaseUntil && Date.parse(m.leaseUntil) > now)) continue;
+        if (due.length < 20) due.push(m.id);
+      }
+      const before = allOutbox(db).length;
+      db.telegramOutbox = allOutbox(db).filter((m) => !isMine(m) || m.status === 'PENDING' || now - Date.parse(m.updatedAt || m.createdAt) < KEEP_DONE_MS);
+      if (db.telegramOutbox.length !== before) dirty = true;
+      if (dirty) saveDb(db);
+      // the service said "too many requests": the limit is for the whole bot, so nothing is sent until it passes
+      if (cooling(db)) return out;
+
+      for (const id of due) {
+        db = loadDb();
+        let m = outbox(db).find((x) => x.id === id);
+        if (!m || m.status !== 'PENDING') continue;
+        // checked again right before each send: the shop may have been suspended or unlinked a moment ago
+        const why = stale(db, m);
+        if (why) {
+          Object.assign(m, { status: 'CANCELLED', lastError: why, leaseUntil: null, updatedAt: nowIso() });
+          out.cancelled += 1;
+          saveDb(db);
+          continue;
+        }
+        const link = linkOf(db, m.shopId);
+        const sentTo = { chatId: link.chatId, version: ver(link) };
+        m.attempts += 1;
+        m.leaseUntil = new Date(Date.now() + LEASE_MS).toISOString();
+        m.updatedAt = nowIso();
+        saveDb(db);
+        const res = await safeCall('sendMessage', a.sendPayload(link.chatId, m.text));
+        db = loadDb();
+        m = outbox(db).find((x) => x.id === id);
+        if (!m || m.status !== 'PENDING') continue;
+        const linkNow = linkOf(db, m.shopId);
+        const sameLink = !!linkNow && linkNow.chatId === sentTo.chatId && ver(linkNow) === sentTo.version;
+        const r = a.classify(res);
+        const err = `${res.status} ${String(r.desc || '').slice(0, 120)}`.trim();
+        if (r.kind === 'sent') {
+          Object.assign(m, { status: 'SENT', messageId: r.messageId || null, sentAt: nowIso(), leaseUntil: null, lastError: null, updatedAt: nowIso() });
+          out.sent += 1;
+        } else if (r.kind === 'rate') {
+          // rate limited: wait as told; this is not the message's fault, so it does not use up an attempt
+          const wait = noteCooldown(db, r.wait);
+          Object.assign(m, { attempts: m.attempts - 1, nextAt: new Date(Date.now() + wait).toISOString(), leaseUntil: null, lastError: '429', updatedAt: nowIso() });
+          out.retried += 1;
+          saveDb(db);
+          break; // the limit is per bot: stop this round
+        } else if (r.kind === 'halt') {
+          // the bot itself was refused: the alert waits (inside its 24 hours) and Admin is told
+          Object.assign(m, { attempts: m.attempts - 1, nextAt: new Date(Date.now() + 60 * 1000).toISOString(), leaseUntil: null, lastError: err, updatedAt: nowIso() });
+          out.retried += 1;
+          saveDb(db);
+          halt(`sendMessage ${err}`);
+          break;
+        } else if (r.kind === 'unlink' || r.kind === 'dead') {
+          Object.assign(m, { status: 'DEAD', leaseUntil: null, lastError: err, updatedAt: nowIso() });
+          out.dead += 1;
+          // the owner blocked the bot or the chat is gone: stop sending to it, but only when the answer
+          // is about the chat that is still linked: a re-linked shop keeps its new chat
+          if (r.kind === 'unlink' && sameLink && unlink(db, m.shopId, 'BLOCKED')) {
+            audit(db, { actor: 'system', action: `${ENV}_UNLINKED`, shopId: m.shopId, detail: 'bot blocked or chat gone' });
+          }
+        } else if (m.attempts >= MAX_ATTEMPTS) {
+          Object.assign(m, { status: 'DEAD', leaseUntil: null, lastError: err, updatedAt: nowIso() });
+          out.dead += 1;
+        } else {
+          Object.assign(m, { nextAt: new Date(Date.now() + backoffMs(m.attempts)).toISOString(), leaseUntil: null, lastError: err, updatedAt: nowIso() });
+          out.retried += 1;
+        }
+        saveDb(db);
+      }
+    } catch (err) {
+      console.error(`[${NAME}] outbox round failed:`, String(err && err.message).slice(0, 200));
+    } finally {
+      running = false;
+    }
+    return out;
+  }
+
+  // an answer to somebody writing to the bot: same gate, same cooldown as the alerts
+  async function sendReply(r) {
+    if (!r || !isReady() || cooling(loadDb())) return false;
+    const c = a.classify(await safeCall('sendMessage', a.sendPayload(r.chatId, r.text)));
+    if (c.kind === 'rate') {
+      const db = loadDb();
+      noteCooldown(db, c.wait);
+      saveDb(db);
+    }
+    return c.kind === 'sent'; // a lost reply only means the owner asks again
+  }
+
+  function applyUpdates(updates) {
+    const db = loadDb();
+    const replies = [];
+    const snap = () => JSON.stringify([db.meta && db.meta[mk('SeenUpdates')], links(db), outbox(db).map((m) => m.status)]);
+    const before = snap();
+    for (const u of updates) {
+      try {
+        const r = handleUpdate(db, u);
+        if (r) replies.push(r);
+      } catch (_) {
+        /* skip a malformed update */
+      }
+    }
+    if (snap() !== before) saveDb(db);
+    return replies;
+  }
+
+  function notePollError(err) {
+    const db = loadDb();
+    db.meta = db.meta || {};
+    const cur = db.meta[mk('PollError')] || null;
+    if ((cur && cur.error) === err) return;
+    db.meta[mk('PollError')] = err ? { error: err, since: nowIso() } : null;
+    saveDb(db);
+  }
+
+  let polling = false;
+  async function pollOnce() {
+    if (polling || !canSend() || webhookSecret()) return 0;
+    polling = true;
+    try {
+      if (!(await ready())) return 0;
+      const res = await safeCall('getUpdates', a.pollRequest(loadDb().meta || {}));
+      const p = a.pollResult(res);
+      // e.g. 401 (token revoked) or 409 (a webhook is still registered): linking is dead until fixed, so Admin must see it
+      notePollError(p.ok ? null : `${res.status} ${String((res.data && res.data.description) || '').slice(0, 120)}`.trim());
+      // a webhook is registered after all: set the update channel up again on the next round
+      if (!p.ok && p.resetHook) hookState = { ok: false, error: null, checkedAt: 0 };
+      if (!p.ok && p.halt) halt(`getUpdates ${res.status}`);
+      if (!p.list.length) return 0;
+      for (const r of applyUpdates(p.list)) await sendReply(r);
+      return p.list.length;
+    } catch (_) {
+      return 0;
+    } finally {
+      polling = false;
+    }
+  }
+
+  function adminSummary(db) {
+    const box = outbox(db);
+    const pending = box.filter((m) => m.status === 'PENDING');
+    const oldest = pending.reduce((x, m) => (!x || m.createdAt < x ? m.createdAt : x), null);
+    const shops = new Map((db.shops || []).map((s) => [s.id, s.shopName]));
+    const meta = db.meta || {};
+    return {
+      channel: NAME,
+      configured: configured(),
+      enabled: enabled(),
+      pilotShops: pilotShops().length,
+      sending: canSend(),
+      ready: isReady(),
+      botUsername: bot.username,
+      // botError: either step failed; hookError tells the two apart
+      botError: canSend() ? bot.error || hookState.error || null : null,
+      hookError: canSend() ? hookState.error || null : null,
+      pollError: (!webhookSecret() && meta[mk('PollError')]) || null,
+      cooldownUntil: cooling(db) ? meta[mk('CooldownUntil')] : null,
+      mode: webhookSecret() ? 'webhook' : 'polling',
+      linkedShops: links(db).filter((l) => l.chatId).length,
+      // which shops are linked, so Admin can cut one off; never the chat id
+      links: links(db)
+        .filter((l) => l.chatId)
+        .map((l) => ({ shopId: l.shopId, shopName: shops.get(l.shopId) || '', linkedAt: l.linkedAt, active: linkLive(db, l) })),
+      pending: pending.length,
+      oldestPendingAt: oldest,
+      dead: box.filter((m) => m.status === 'DEAD').length,
+      sent: box.filter((m) => m.status === 'SENT').length,
+      rateLimited: Number(meta[mk('429')]) || 0,
+      failures: box
+        .filter((m) => m.status === 'DEAD')
+        .sort((x, y) => (x.updatedAt < y.updatedAt ? 1 : -1))
+        .slice(0, 20)
+        .map((m) => ({ shopId: m.shopId, shopName: shops.get(m.shopId) || '', event: m.event, orderCode: m.orderCode, attempts: m.attempts, error: m.lastError, at: m.updatedAt }))
+    };
+  }
+
+  function registerRoutes(app, { requireMemberShop, requireAdmin, createRateLimiter, recordAuditLog }) {
+    audit = recordAuditLog;
+    const linkLimiter = createRateLimiter(Number(env('LINK_LIMIT')) || 10, 15 * 60 * 1000);
+    const hookLimiter = createRateLimiter(600, 60 * 1000);
+    const lastTest = new Map();
+    const off = (res) => res.status(503).json({ error: `Hệ thống chưa bật thông báo ${a.label}.`, code: `${ENV}_NOT_CONFIGURED` });
+    const me = `/api/shops/me/${NAME}`;
+
+    app.get(me, requireMemberShop, (req, res) => res.json(statusFor(loadDb(), req.shop.id)));
+
+    app.post(`${me}/link-code`, requireMemberShop, linkLimiter, async (req, res) => {
+      if (!available() || !shopAllowed(req.shop.id)) return off(res);
+      const tv = tvOf(req.shop);
+      // no code is handed out until the service has confirmed which bot this server speaks for
+      if (!(await ready())) return res.status(503).json({ error: `Chưa kết nối được với bot ${a.label}. Vui lòng thử lại sau ít phút.`, code: `${ENV}_BOT_UNVERIFIED` });
+      const db = loadDb();
+      // the wait above took time: the sign-in that asked must still be good (password not changed, shop not suspended)
+      const shop = shopOf(db, req.shop.id);
+      if (!shopOk(shop) || tvOf(shop) !== tv) return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', code: 'SESSION_EXPIRED' });
+      const r = createLinkCode(db, req.shop.id);
+      recordAuditLog(db, { actor: 'shop', action: `${ENV}_LINK_CODE`, shopId: req.shop.id, detail: 'issued' });
+      saveDb(db);
+      res.status(201).json({ ...r, ...statusFor(db, req.shop.id) });
+    });
+
+    app.post(`${me}/test`, requireMemberShop, linkLimiter, (req, res) => {
+      if (!available() || !shopAllowed(req.shop.id)) return off(res);
+      const db = loadDb();
+      const last = lastTest.get(req.shop.id) || 0;
+      if (Date.now() - last < 60 * 1000) return res.status(429).json({ error: 'Mỗi phút chỉ gửi thử được một lần.', code: 'RATE_LIMITED' });
+      if (!canSend()) return res.status(503).json({ error: `Máy chủ đang ở chế độ thử, không gửi tin ${a.label} thật.`, code: `${ENV}_NOT_SENDING` });
+      const row = enqueueTest(db, req.shop.id);
+      if (!row) return res.status(409).json({ error: `Cửa hàng chưa liên kết ${a.label}.`, code: `${ENV}_NOT_LINKED` });
+      lastTest.set(req.shop.id, Date.now());
+      recordAuditLog(db, { actor: 'shop', action: `${ENV}_TEST`, shopId: req.shop.id, detail: 'queued' });
+      saveDb(db);
+      res.status(202).json({ queued: true });
+    });
+
+    app.delete(me, requireMemberShop, (req, res) => {
+      const db = loadDb();
+      const had = unlink(db, req.shop.id, 'SHOP');
+      if (had) recordAuditLog(db, { actor: 'shop', action: `${ENV}_UNLINKED`, shopId: req.shop.id, detail: 'by shop' });
+      saveDb(db);
+      res.json(statusFor(db, req.shop.id));
+    });
+
+    app.get(`/api/admin/${NAME}`, requireAdmin, (req, res) => res.json(adminSummary(loadDb())));
+
+    // Admin cuts one shop off (lost phone, staff left); the shop can link again with a new code
+    app.delete(`/api/admin/${NAME}/links/:shopId`, requireAdmin, (req, res) => {
+      const db = loadDb();
+      const shopId = String(req.params.shopId || '');
+      if (!linkOf(db, shopId)) return res.status(404).json({ error: `Cửa hàng này chưa liên kết ${a.label}.` });
+      unlink(db, shopId, 'ADMIN');
+      recordAuditLog(db, { actor: 'admin', action: `${ENV}_UNLINKED`, shopId, detail: 'by admin' });
+      saveDb(db);
+      res.json(adminSummary(db));
+    });
+
+    // after the cause is fixed (token, network): failed alerts younger than 24 hours go back in the queue,
+    // each with a fresh 24 hours, and only those that may still be sent to the link they were written for
+    app.post(`/api/admin/${NAME}/requeue`, requireAdmin, (req, res) => {
+      if (!isReady()) return res.status(409).json({ error: `Kênh ${a.label} chưa sẵn sàng gửi. Sửa nguyên nhân trước rồi thử lại.`, code: `${ENV}_NOT_READY` });
+      const db = loadDb();
+      let n = 0;
+      for (const m of outbox(db)) {
+        if (m.status !== 'DEAD' || m.event === 'TEST' || Date.now() - Date.parse(m.createdAt) > MAX_AGE_MS) continue;
+        if (stale(db, m)) continue;
+        Object.assign(m, { status: 'PENDING', attempts: 0, nextAt: nowIso(), requeuedAt: nowIso(), leaseUntil: null, updatedAt: nowIso() });
+        n += 1;
+      }
+      if (n) {
+        recordAuditLog(db, { actor: 'admin', action: `${ENV}_REQUEUE`, detail: `${n} alerts` });
+        saveDb(db);
+      }
+      res.json({ requeued: n, ...adminSummary(db) });
+    });
+
+    // the service calls this only when <NAME>_WEBHOOK_SECRET is set; the secret header is the only credential
+    app.post(a.hookPath, hookLimiter, (req, res) => {
+      const secret = webhookSecret();
+      const given = String(req.headers[a.hookHeader] || '');
+      const x = crypto.createHash('sha256').update(given).digest();
+      const y = crypto.createHash('sha256').update(secret).digest();
+      if (!secret || !enabled() || !crypto.timingSafeEqual(x, y)) return res.status(404).json({ error: 'Không tìm thấy API endpoint.' });
+      const replies = applyUpdates([req.body || {}]);
+      res.json({ ok: true });
+      replies.reduce((p, r) => p.then(() => sendReply(r)), Promise.resolve());
+    });
+  }
+
+  let timers = [];
+  function startWorker() {
+    if (timers.length || !configured() || !enabled() || isDevMode()) return false;
+    const check = () => ready().then((ok) => {
+      if (!ok) console.error(`[${NAME}] not ready:`, bot.error || hookState.error || 'waiting');
+    });
+    check();
+    // each failed step is tried again here; processOutbox and pollOnce do nothing until both passed
+    timers.push(setInterval(() => { if (!isReady()) check(); }, 60 * 1000));
+    timers.push(setInterval(processOutbox, 3000));
+    if (!webhookSecret()) timers.push(setInterval(pollOnce, a.pollEveryMs || 3000));
+    timers.forEach((t) => t.unref());
+    console.log(`[${NAME}] order alerts on (${webhookSecret() ? 'webhook' : 'polling'})`);
+    return true;
+  }
+
+  function setTransport(fn) {
+    if (process.env.NODE_ENV !== 'test') throw new Error('setTransport is for tests only');
+    transport = fn;
+    bot = { username: null, checkedAt: 0, error: null };
+    hookState = { ok: false, error: null, checkedAt: 0 };
+  }
+
+  const ch = { name: NAME, label: a.label, ensureBot, setupUpdates, registerRoutes, startWorker, enqueueForNotification, processOutbox, pollOnce, handleUpdate, applyUpdates, statusFor, adminSummary, setTransport, configured, buildText, unlink, linkOf };
+  channels.push(ch);
+  return ch;
+}
+
+// every channel gets the alert; each decides for itself whether the shop is linked there
+function enqueueForNotification(db, notif) {
+  return channels.map((c) => c.enqueueForNotification(db, notif)).filter(Boolean);
+}
+
+// the shop changed its password or was suspended / rejected: whoever holds the linked chat stops getting alerts
+function revokeShop(db, shopId, reason, audit) {
+  let n = 0;
+  for (const c of channels) {
+    const had = c.unlink(db, shopId, reason);
+    if (had) {
+      n += 1;
+      if (audit) audit(db, { actor: 'system', action: `${c.name.toUpperCase()}_UNLINKED`, shopId, detail: reason === 'PASSWORD' ? 'password changed' : 'shop suspended or rejected' });
+    }
+  }
+  return n;
+}
+
+module.exports = { createChannel, channels, enqueueForNotification, revokeShop, backoffMs, MAX_ATTEMPTS };
