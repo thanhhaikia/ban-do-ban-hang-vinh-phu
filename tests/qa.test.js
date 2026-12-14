@@ -4095,7 +4095,31 @@ function assert(cond, msg) {
           await wp.processOutbox();
           const pL = sent[sent.length - 1].payload;
           await W3('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: false }) });
-          const linkOk = !!SAFE && pL.url === '/?merchantOrder=' + oL.data.order.orderCode && SAFE.test(pL.url) && SAFE.test('/?merchant=1') && !SAFE.test('https://evil.example/') && !SAFE.test('//evil.example/?merchant=1') && !SAFE.test('/?merchantOrder=x&token=1') && !SAFE.test('/?merchant=1#x') && !SAFE.test('/?merchantOrder=a"b');
+          const swSays = async (payload, device, wins) => {
+            const L = {};
+            const shown = [];
+            const posted = [];
+            let opened = null;
+            const later = (f) => setTimeout(f, 0);
+            const idb = { open() { const r = {}; later(() => { r.result = { close() {}, transaction() { return { objectStore() { return { get() { const g = {}; later(() => { g.result = device; if (g.onsuccess) g.onsuccess(); }); return g; } }; } }; } }; if (r.onsuccess) r.onsuccess(); }); return r; } };
+            const self = { addEventListener: (n, f) => (L[n] = f), skipWaiting() {}, location: { origin: 'https://sirinono.vn' }, registration: { showNotification: async (t, o) => shown.push({ t, o }) }, clients: { claim: async () => {}, matchAll: async () => (wins || []).map((w) => ({ ...w, postMessage: (m) => posted.push({ to: w.url, m }), focus: async () => {} })), openWindow: async (u) => (opened = u) } };
+            require('vm').runInNewContext(swSrc, { self, indexedDB: idb, URL, setTimeout });
+            let wait;
+            L.push({ data: { json: () => payload }, waitUntil: (x) => (wait = x) });
+            await wait;
+            if (wins) {
+              L.notificationclick({ notification: { close() {}, data: shown[0].o.data }, waitUntil: (x) => (wait = x) });
+              await wait;
+            }
+            return { shown: shown[0], posted, opened };
+          };
+          const mineSw = await swSays(pL, pL.d);
+          const otherSw = await swSays(pL, 'wps_other');
+          const noneSw = await swSays({ ...pL, d: undefined }, pL.d);
+          const clickAdm = await swSays(pL, pL.d, [{ url: 'https://sirinono.vn/admin', focused: true }, { url: 'https://sirinono.vn/', visibilityState: 'visible' }]);
+          const clickOnlyAdm = await swSays(pL, pL.d, [{ url: 'https://sirinono.vn/admin', focused: true }]);
+          const swOwnerOk = typeof pL.d === 'string' && (store.loadDb().pushSubscriptions || []).some((x) => x.id === pL.d) && mineSw.shown.o.body === pL.body && mineSw.shown.o.data.url === pL.url && [otherSw, noneSw].every((x) => !x.shown.o.body.includes(oL.data.order.orderCode) && x.shown.o.data.url === '/?merchant=1' && x.shown.t === 'Siri Nono') && clickAdm.posted.length === 1 && clickAdm.posted[0].to === 'https://sirinono.vn/' && clickAdm.posted[0].m.url === pL.url && clickOnlyAdm.posted.length === 0 && clickOnlyAdm.opened === pL.url && /"id": "\/"/.test(JSON.stringify(mf, null, 1));
+          const linkOk = swOwnerOk && !!SAFE && pL.url === '/?merchantOrder=' + oL.data.order.orderCode && SAFE.test(pL.url) && SAFE.test('/?merchant=1') && !SAFE.test('https://evil.example/') && !SAFE.test('//evil.example/?merchant=1') && !SAFE.test('/?merchantOrder=x&token=1') && !SAFE.test('/?merchant=1#x') && !SAFE.test('/?merchantOrder=a"b');
 
           // two different public keys never share the cached answer of the pair check (bytes, not text)
           let pa = null;
@@ -4120,10 +4144,10 @@ function assert(cond, msg) {
           const inboxOk = !!vapidItem(inboxBad) && vapidItem(inboxBad).severity === 'high' && !vapidItem(inboxGood);
 
           const all200 = { swOk, mfOk, linkOk, pairHexOk, inboxOk };
-          if (process.env.QA_DBG || !Object.values(all200).every(Boolean)) console.log('DBG200', JSON.stringify({ all200, pL, ct: swRes.headers.get('content-type') }));
+          if (process.env.QA_DBG || !Object.values(all200).every(Boolean)) console.log('DBG200', JSON.stringify({ all200, pL, swOwnerOk, ct: swRes.headers.get('content-type') }));
           assert(
             Object.values(all200).every(Boolean),
-            '200. V4.9.2: /sw.js served fresh (no-cache, scope /) and caches nothing; manifest with real 192/512 icons linked from the page; alert links are the shop\'s own pages and the service worker refuses any other link; the VAPID pair check compares bytes so a changed public key is never taken as the checked one; a bad VAPID pair is a high item in the Admin inbox'
+            '200. V4.9.2: /sw.js served fresh (no-cache, scope /) and caches nothing; manifest with real 192/512 icons linked from the page; alert links are the shop\'s own pages and the service worker refuses any other link; an alert written for another device id shows only the plain text and link; a click goes to the shop page, never the Admin page; the VAPID pair check compares bytes so a changed public key is never taken as the checked one; a bad VAPID pair is a high item in the Admin inbox'
           );
         }
 

@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.3
+
+Sửa các điểm C nêu ở V4.9.2 (1 P0, 4 P1, 3 P2). Phía trình duyệt vẫn chỉ kiểm bằng Chromium tự động, Web Push thật vẫn tắt.
+
+- **Câu trả lời của phiên cũ không hiện cho phiên mới (C, P0)**: mọi yêu cầu của chủ shop ghi lại phiên lúc gửi; câu trả lời về khi phiên đã đổi (đăng xuất, tab khác đổi shop) bị bỏ, không ghi vào danh sách đơn, sản phẩm, khuyến mãi, Đi chợ hộ hay khung thông báo, không hiện lỗi.
+- **Bật, tắt, đăng xuất, đổi shop chạy lần lượt (C, P1)**: bước cũ không hủy được đăng ký mới. Bật thông báo chỉ dùng lại địa chỉ của đúng shop đó với đúng khóa máy chủ; địa chỉ khác phải hủy được thì mới tạo địa chỉ mới.
+- **Đăng ký xong mà phiên đã đổi (C, P1)**: không ghi máy này cho shop cũ; máy chủ gỡ máy đó và trình duyệt hủy địa chỉ vừa tạo.
+- **Service worker kiểm máy nhận (C, P1)**: mỗi thông báo mang mã máy đăng ký; trang ghi mã máy hiện tại vào IndexedDB khi bật và xóa khi tắt/đăng xuất. Thông báo viết cho máy khác chỉ hiện "Cửa hàng có thông báo mới" và mở `/?merchant=1`, không có mã đơn hay tổng tiền.
+- **Trạng thái "đang nhận" đối chiếu trình duyệt (C, P1)**: máy chủ còn máy này nhưng trình duyệt đã mất đăng ký thì báo "đã mất đăng ký" và hiện nút bật lại.
+- **Nhỏ (C)**: manifest có `id`; nút gửi thử báo "Đã đưa thông báo thử vào hàng chờ"; bấm thông báo mở trang của shop, không chọn nhầm tab `/admin`.
+- **Test 200 và B15** kiểm thêm các điểm trên (câu trả lời trễ của phiên cũ, mã máy trong IndexedDB, service worker với máy khác và tab Admin). Mutation: bỏ kiểm phiên hoặc bỏ kiểm mã máy thì test lỗi.
+
 ## V4.9.2
 
 Chủ shop tự bật thông báo đơn mới trên điện thoại (Web Push) trong Kênh Chủ Shop > Hồ sơ. B và C đã duyệt V4.9.1 và cho làm bản này. Phía trình duyệt mới kiểm bằng Chromium tự động; chưa thử trên Chrome Android, Safari iPhone thật và chưa gửi qua dịch vụ thông báo thật.

@@ -3,6 +3,7 @@
   "short_name": "Siri Nono",
   "description": "Tìm hàng gần nhà, đặt giao tận nơi; chủ shop nhận thông báo đơn mới.",
   "lang": "vi",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

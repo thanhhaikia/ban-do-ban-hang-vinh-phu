@@ -492,6 +492,7 @@
       $('errNote').value = s.note;
       listBox.innerHTML = data.errands.length ? data.errands.map(shopErrandCard).join('') : '<div class="empty-state-compact">Chưa có yêu cầu mua hộ nào.</div>';
     } catch (err) {
+      if (err.sessionChanged) return;
       listBox.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
     }
   }

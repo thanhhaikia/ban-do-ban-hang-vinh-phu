@@ -205,12 +205,14 @@ const topicOf = (key) => crypto.createHash('sha256').update(key).digest('base64u
 
 // what the phone shows is decided when it is sent, with the shop's choice at that moment; the stored row never holds
 // the order code or total
+// `d` names the device it was written for: the service worker shows only the plain text when this browser now
+// belongs to another registration (signed out, other shop)
 function payloadFor(db, m) {
-  if (m.event === 'TEST') return m.payload;
+  if (m.event === 'TEST') return JSON.stringify({ ...JSON.parse(m.payload), d: m.subId });
   const rec = m.event === 'ORDER_NEW'
     ? (db.orders || []).find((o) => o.orderCode === m.orderCode && o.shopId === m.shopId)
     : (db.errands || []).find((e) => e.code === m.orderCode && e.shopId === m.shopId);
-  return JSON.stringify({ ...buildPayload(db, m.event, rec || null, m.shopId), tag: m.topic });
+  return JSON.stringify({ ...buildPayload(db, m.event, rec || null, m.shopId), tag: m.topic, d: m.subId });
 }
 
 function push(db, shopId, sub, event, code, payload) {

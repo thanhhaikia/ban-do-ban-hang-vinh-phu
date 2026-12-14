@@ -490,9 +490,11 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
       const onServer = subsNow().length === 1 && !!owner && subsNow()[0].shopId === owner.shopId && subsNow()[0].id === owner.deviceId;
       const swOk = await p5.evaluate(async () => !!(await navigator.serviceWorker.getRegistration('/')));
       const offShown = await p5.isVisible('#btnWebpushOff');
+      // the service worker reads this to decide whether an alert may show order details
+      const idbOn = (await p5.evaluate(() => new Promise((res) => { const r = indexedDB.open('siri-push', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => { const g = r.result.transaction('kv').objectStore('kv').get('device'); g.onsuccess = () => { r.result.close(); res(g.result || null); }; }; }))) === owner.deviceId;
 
       await p5.click(`[data-webpush-test="${owner.deviceId}"]`);
-      await p5.waitForFunction(() => /Đã gửi thông báo thử/.test(document.getElementById('toastContainer').textContent));
+      await p5.waitForFunction(() => /Đã đưa thông báo thử vào hàng chờ/.test(document.getElementById('toastContainer').textContent));
       await wp.processOutbox();
       const testOk = sent.some((x) => x.ep === fakeSub.endpoint && x.payload.url === '/?merchant=1');
 
@@ -500,18 +502,35 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
       const p6 = await phone.newPage();
       await p6.goto(base + '/');
       await p6.waitForFunction(() => /^Shop:/.test(document.getElementById('merchantBtnLabel').textContent));
+      // the second tab asks for its orders, the answer comes late: by then the first tab has signed out
+      await p6.route('**/api/shops/me/orders', async (route) => {
+        await new Promise((r) => setTimeout(r, 2500));
+        const late = { id: 'ord_late', orderCode: 'VP-LATE01', shopId: owner.shopId, status: 'PENDING', paymentStatus: 'UNPAID', paymentMethod: 'COD', customerName: 'Khach Tre', customerPhone: '0900000001', deliveryAddress: 'Thon Tre', items: [], subtotal: 1000, shippingFee: 0, totalAmount: 1000, createdAt: new Date().toISOString() };
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ orders: [late] }) }).catch(() => {});
+      });
+      const ordersAsked = p6.waitForRequest((r) => /\/api\/shops\/me\/orders$/.test(r.url()));
+      await p6.click('#btnOpenMerchant');
+      await p6.waitForSelector('#merchantDashboardView', { state: 'visible' });
+      await p6.click('[data-dash-tab="orders"]');
+      await ordersAsked;
+      const listBefore = await p6.textContent('#dashOrdersList');
+      const lateAnswer = p6.waitForResponse((r) => /\/api\/shops\/me\/orders$/.test(r.url()));
       await p5.click('#btnMerchantLogout');
       await p5.waitForFunction(() => window.__unsubs >= 1 && !localStorage.getItem('vp_push_owner_v1'));
+      const idbOff = (await p5.evaluate(() => new Promise((res) => { const r = indexedDB.open('siri-push', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => { const g = r.result.transaction('kv').objectStore('kv').get('device'); g.onsuccess = () => { r.result.close(); res(g.result || null); }; }; }))) === null;
       const goneOnServer = subsNow().length === 0;
       await p6.waitForFunction(() => document.getElementById('merchantBtnLabel').textContent === 'Kênh Chủ Shop');
+      await lateAnswer;
+      await p6.waitForTimeout(300);
+      const lateIgnored = !/VP-LATE01|Khach Tre/.test(await p6.textContent('#dashOrdersList')) && (await p6.textContent('#dashOrdersList')) === listBefore && (await p6.textContent('#dashOrderCount')) !== '1';
       const fits = await p5.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
       await phone.close();
       wp.setTransport(null);
-      const all = { guidesOk, cleaned, regOk, onServer, swOk, offShown, testOk, goneOnServer, fits, noErr: errors.length === 0 };
+      const all = { guidesOk, cleaned, regOk, onServer, swOk, offShown, idbOn, testOk, idbOff, goneOnServer, lateIgnored, fits, noErr: errors.length === 0 };
       if (!Object.values(all).every(Boolean)) console.log('DBG B15', JSON.stringify({ all, zalo, iph, errors }));
       assert(
         Object.values(all).every(Boolean),
-        'B15. Web Push on a phone screen against the real server: Zalo and iPhone (not on the home screen) get their own steps and no button; an alert link opened signed out asks to sign in and, once in, says the order is not this shop\'s; turning on registers this browser for this shop and "Gửi thử" reaches it; signing out removes it on the server and in the browser, and a second tab signs out too'
+        'B15. Web Push on a phone screen against the real server: Zalo and iPhone (not on the home screen) get their own steps and no button; an alert link opened signed out asks to sign in and, once in, says the order is not this shop\'s; turning on registers this browser for this shop and "Gửi thử" reaches it; signing out removes it on the server and in the browser (and the device id the service worker checks), a second tab signs out too and a late order list of the old session is not shown'
       );
     }
 

@@ -540,7 +540,7 @@
 
   function showToast(message, type = 'info') {
     const container = document.getElementById('toastContainer');
-    if (!container) return;
+    if (!container || !message) return;
     const el = document.createElement('div');
     el.className = `toast ${type === 'error' ? 'toast-error' : type === 'warning' ? 'toast-warning' : ''}`;
     el.textContent = message;
@@ -584,9 +584,18 @@
     if (options.body && !(options.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json';
     }
+    const sentToken = options.auth ? state.merchantToken : null;
     if (options.auth && state.merchantToken) {
       headers['Authorization'] = `Bearer ${state.merchantToken}`;
     }
+    // an answer for a shop session that ended or changed meanwhile (sign-out, other tab) never reaches the page
+    const stale = () => {
+      if (options.auth && state.merchantToken !== sentToken) {
+        const err = new Error('');
+        err.sessionChanged = true;
+        throw err;
+      }
+    };
 
     const response = await fetch(path, {
       method: options.method || 'GET',
@@ -610,6 +619,7 @@
       }
     }
 
+    stale();
     if (!response.ok) {
       const err = new Error((data && data.error) || `Lỗi kết nối máy chủ (${response.status})`);
       err.status = response.status;
@@ -3694,6 +3704,7 @@
       document.getElementById('dashOrderCount').textContent = String(state.merchantOrders.length);
       renderMerchantOrdersList();
     } catch (err) {
+      if (err.sessionChanged) return;
       document.getElementById('dashOrdersList').innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
     }
   }
@@ -4016,7 +4027,45 @@
       return null;
     }
   };
-  const setPushOwner = (o) => (o ? localStorage.setItem(PUSH_OWNER_KEY, JSON.stringify(o)) : localStorage.removeItem(PUSH_OWNER_KEY));
+  // the service worker reads the device id from IndexedDB: an alert written for another registration shows no details
+  function idbDevice(id) {
+    return new Promise((resolve) => {
+      try {
+        const r = indexedDB.open('siri-push', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('kv');
+        r.onerror = () => resolve();
+        r.onsuccess = () => {
+          const db = r.result;
+          try {
+            const tx = db.transaction('kv', 'readwrite');
+            if (id) tx.objectStore('kv').put(id, 'device');
+            else tx.objectStore('kv').delete('device');
+            tx.oncomplete = tx.onerror = tx.onabort = () => {
+              db.close();
+              resolve();
+            };
+          } catch (_) {
+            db.close();
+            resolve();
+          }
+        };
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+  function setPushOwner(o) {
+    if (o) localStorage.setItem(PUSH_OWNER_KEY, JSON.stringify(o));
+    else localStorage.removeItem(PUSH_OWNER_KEY);
+    return typeof indexedDB === 'undefined' ? Promise.resolve() : idbDevice(o ? o.deviceId : null);
+  }
+  // turning on, turning off, signing out and switching shop run one after another: an older step never undoes a newer one
+  let pushChain = Promise.resolve();
+  function pushSerial(fn) {
+    const run = pushChain.then(() => fn());
+    pushChain = run.catch(() => {});
+    return run;
+  }
   function pushEnv() {
     const ua = navigator.userAgent || '';
     const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -4039,9 +4088,11 @@
       return null;
     }
   }
+  // a browser address that could not be dropped is never reused: turning on makes a new one (see enableWebpush)
   async function dropBrowserPush() {
     const sub = await browserPushSub();
-    setPushOwner(null);
+    await setPushOwner(null);
+    webpushHasSub = false;
     if (sub) {
       try {
         await sub.unsubscribe();
@@ -4050,7 +4101,10 @@
   }
   // signing out: the server forgets this browser (with the token being signed out) and the browser drops its address,
   // so even an alert already accepted by the push service cannot reach the next person; offline, the address still dies
-  async function releasePushOnLogout(token) {
+  function releasePushOnLogout(token) {
+    return pushSerial(() => releasePush(token));
+  }
+  async function releasePush(token) {
     const sub = await browserPushSub();
     const owner = pushOwner();
     if (!sub && !owner) return;
@@ -4074,7 +4128,7 @@
   // signed in as another shop on this browser (or the session ended): the old shop's alerts stop here
   function pushOwnerCheck(shopId) {
     const o = pushOwner();
-    if (o && o.shopId !== shopId) dropBrowserPush();
+    if (o && o.shopId !== shopId) pushSerial(dropBrowserPush);
   }
   const b64uToBytes = (s) => {
     const pad = '='.repeat((4 - (s.length % 4)) % 4);
@@ -4090,6 +4144,7 @@
   }
 
   let webpushState = null;
+  let webpushHasSub = null; // does the browser itself still hold a push address (null: not checked)
   function renderWebpush(st) {
     webpushState = st;
     const env = pushEnv();
@@ -4099,7 +4154,9 @@
     const shopId = String((state.merchantShop && state.merchantShop.id) || '');
     const owner = pushOwner();
     const thisId = owner && owner.shopId === shopId ? owner.deviceId : '';
-    const thisOn = !!thisId && st.devices.some((d) => d.id === thisId && d.active);
+    // the server keeps the device but the browser lost its address (cleared data, uninstalled): it receives nothing
+    const lost = !!thisId && webpushHasSub === false;
+    const thisOn = !!thisId && !lost && st.devices.some((d) => d.id === thisId && d.active);
     let tip = '';
     let canEnable = false;
     if (!st.available) box.textContent = 'Hệ thống chưa bật thông báo trên điện thoại. Bạn vẫn nhận thông báo đơn mới trong Kênh Chủ Shop.';
@@ -4107,7 +4164,9 @@
     else {
       box.textContent = thisOn
         ? '✅ Máy này đang nhận thông báo đơn mới, kể cả khi đã tắt trang web. Hãy bấm "Gửi thử" để chắc chắn điện thoại hiện thông báo.'
-        : 'Máy này chưa nhận thông báo. Bật để điện thoại báo ngay khi có đơn mới, không cần mở sẵn trang web.';
+        : lost
+          ? '⚠️ Trình duyệt này đã mất đăng ký nhận thông báo (có thể do xóa dữ liệu trình duyệt). Bấm "Bật thông báo trên máy này" để bật lại.'
+          : 'Máy này chưa nhận thông báo. Bật để điện thoại báo ngay khi có đơn mới, không cần mở sẵn trang web.';
       if (env.inApp) tip = `Bạn đang mở trang trong ${env.inApp}. Trình duyệt bên trong ${env.inApp} không nhận được thông báo. Bấm nút ⋯ (góc trên bên phải) rồi chọn "Mở bằng trình duyệt" (Chrome hoặc Safari), đăng nhập lại và bật ở đó.`;
       else if (env.ios && !env.standalone) tip = 'Trên iPhone/iPad (iOS 16.4 trở lên): mở trang này bằng Safari → bấm nút Chia sẻ (ô vuông có mũi tên lên) → chọn "Thêm vào MH chính" → mở biểu tượng Siri Nono vừa thêm ngoài màn hình chính → đăng nhập Kênh Chủ Shop rồi bật thông báo tại đây.';
       else if (!env.secure) tip = 'Thông báo chỉ hoạt động khi trang được mở bằng địa chỉ https://.';
@@ -4130,7 +4189,7 @@
       `<div style="font-weight:600;margin-bottom:4px;">Máy đang nhận thông báo (${st.devices.length}/${st.max}):</div>` +
       st.devices
         .map((d) => {
-          const me = d.id === thisId ? ' <strong>(máy này)</strong>' : '';
+          const me = d.id === thisId ? (lost ? ' <strong>(máy này, đã mất đăng ký)</strong>' : ' <strong>(máy này)</strong>') : '';
           const when = d.lastOkAt ? ` · lần nhận gần nhất ${new Date(d.lastOkAt).toLocaleString('vi-VN')}` : '';
           const stt = d.active ? '' : ' · ⚠️ hết hiệu lực, cần bật lại trên máy đó';
           return `<div class="webpush-device" data-device="${esc(d.id)}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px solid #e2e8f0;">
@@ -4145,10 +4204,12 @@
     if (!document.getElementById('webpushStatus') || !state.merchantToken) return;
     const token = state.merchantToken;
     try {
-      const st = await apiRequest('/api/shops/me/webpush', { auth: true });
-      if (state.merchantToken === token) renderWebpush(st);
+      const [st, sub] = await Promise.all([apiRequest('/api/shops/me/webpush', { auth: true }), browserPushSub()]);
+      if (state.merchantToken !== token) return;
+      webpushHasSub = 'serviceWorker' in navigator ? !!sub : null;
+      renderWebpush(st);
     } catch (err) {
-      if (state.merchantToken === token) document.getElementById('webpushStatus').textContent = 'Không tải được trạng thái thông báo: ' + err.message;
+      if (state.merchantToken === token && !err.sessionChanged) document.getElementById('webpushStatus').textContent = 'Không tải được trạng thái thông báo: ' + err.message;
     }
   }
   async function enableWebpush() {
@@ -4158,7 +4219,6 @@
     if (!token || !st || !st.publicKey) return;
     const btn = document.getElementById('btnWebpushOn');
     btn.disabled = true;
-    let created = null;
     try {
       // asked first, straight from the tap: Safari only asks inside the tap itself
       const perm = await Notification.requestPermission();
@@ -4166,40 +4226,62 @@
         showToast('Bạn chưa cho phép thông báo nên máy này chưa nhận được.', 'error');
         return renderWebpush(st);
       }
-      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-      await navigator.serviceWorker.ready;
-      const key = b64uToBytes(st.publicKey);
-      let sub = await reg.pushManager.getSubscription();
-      const owner = pushOwner();
-      // a browser address made for another shop or another server key is never reused
-      if (sub && ((owner && owner.shopId !== shopId) || !sameKey(sub.options && sub.options.applicationServerKey, key))) {
-        await sub.unsubscribe();
-        sub = null;
-      }
-      if (!sub) sub = created = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-      if (state.merchantToken !== token) {
-        if (created) await created.unsubscribe();
-        return;
-      }
-      const r = await apiRequest('/api/shops/me/webpush', { method: 'POST', auth: true, body: { subscription: sub.toJSON(), label: deviceLabel() } });
-      setPushOwner({ shopId, deviceId: r.deviceId });
-      created = null;
-      if (state.merchantToken === token) {
-        renderWebpush(r);
-        showToast('Đã bật thông báo đơn mới trên máy này. Bấm "Gửi thử" để kiểm tra.', 'success');
-      }
+      await pushSerial(() => subscribeHere(token, shopId, st));
     } catch (err) {
       showToast(err.message || 'Không bật được thông báo trên máy này.', 'error');
     } finally {
+      btn.disabled = false;
+    }
+  }
+  async function subscribeHere(token, shopId, st) {
+    if (state.merchantToken !== token) return;
+    const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    await navigator.serviceWorker.ready;
+    const key = b64uToBytes(st.publicKey);
+    let sub = await reg.pushManager.getSubscription();
+    const owner = pushOwner();
+    // only this shop's own address with the current server key is reused; anything else is dropped first
+    if (sub && !(owner && owner.shopId === shopId && sameKey(sub.options && sub.options.applicationServerKey, key))) {
+      await setPushOwner(null);
+      if (!(await sub.unsubscribe())) throw new Error('Trình duyệt không hủy được đăng ký cũ. Tải lại trang rồi thử lại.');
+      sub = null;
+    }
+    let created = null;
+    if (!sub) sub = created = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    // the session ended (or changed) while the browser was asked: the new address dies, the server forgets it
+    const giveBack = async () => {
+      try {
+        await fetch('/api/shops/me/webpush/remove', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ endpoint: sub.endpoint }) });
+      } catch (_) {}
+      await setPushOwner(null);
+      webpushHasSub = false;
+      try {
+        await sub.unsubscribe();
+      } catch (_) {}
+    };
+    if (state.merchantToken !== token) return giveBack();
+    let r;
+    try {
+      r = await apiRequest('/api/shops/me/webpush', { method: 'POST', auth: true, body: { subscription: sub.toJSON(), label: deviceLabel() } });
+    } catch (err) {
+      if (err.sessionChanged) return giveBack();
       if (created) {
         try {
           await created.unsubscribe();
         } catch (_) {}
       }
-      btn.disabled = false;
+      throw err;
     }
+    await setPushOwner({ shopId, deviceId: r.deviceId });
+    if (state.merchantToken !== token) return giveBack();
+    webpushHasSub = true;
+    renderWebpush(r);
+    showToast('Đã bật thông báo đơn mới trên máy này. Bấm "Gửi thử" để kiểm tra.', 'success');
   }
-  async function disableWebpushHere() {
+  function disableWebpushHere() {
+    return pushSerial(disableHere);
+  }
+  async function disableHere() {
     const token = state.merchantToken;
     const sub = await browserPushSub();
     const owner = pushOwner();
@@ -4207,6 +4289,7 @@
       if (sub) await apiRequest('/api/shops/me/webpush/remove', { method: 'POST', auth: true, body: { endpoint: sub.endpoint } });
       else if (owner && owner.deviceId) await apiRequest('/api/shops/me/webpush/remove', { method: 'POST', auth: true, body: { id: owner.deviceId } });
     } catch (err) {
+      if (err.sessionChanged) return;
       showToast(err.message, 'error');
     }
     await dropBrowserPush();
@@ -4237,7 +4320,7 @@
       if (t) {
         try {
           await apiRequest('/api/shops/me/webpush/test', { method: 'POST', auth: true, body: { id: t.getAttribute('data-webpush-test') } });
-          showToast('Đã gửi thông báo thử tới máy đó. Thường hiện sau vài giây; nếu không thấy, kiểm tra cài đặt thông báo của điện thoại.', 'success');
+          showToast('Đã đưa thông báo thử vào hàng chờ gửi tới máy đó. Thường hiện sau vài giây; nếu không thấy, kiểm tra cài đặt thông báo của điện thoại.', 'success');
         } catch (err) {
           showToast(err.message, 'error');
         }
@@ -4247,7 +4330,7 @@
         try {
           const r = await apiRequest('/api/shops/me/webpush/remove', { method: 'POST', auth: true, body: { id } });
           const owner = pushOwner();
-          if (owner && owner.deviceId === id) await dropBrowserPush();
+          if (owner && owner.deviceId === id) await pushSerial(dropBrowserPush);
           if (state.merchantToken === token) renderWebpush(r);
         } catch (err) {
           showToast(err.message, 'error');
