@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.4
+
+Sửa góp ý của C (1 P0, 3 P1, 2 P2) và B (2 P2) cho V4.9.3. B duyệt V4.9.3; C duyệt có điều kiện. Cả hai đồng ý thử trên điện thoại thật với 1 shop thử và đơn giả.
+
+- **Xóa dữ liệu shop khỏi trang khi đổi phiên (C, P0)**: đăng xuất, tab khác đổi shop, hoặc đăng nhập shop khác thì danh sách đơn, sản phẩm, voucher, Đi chợ hộ, danh sách máy nhận thông báo bị xóa khỏi trang ngay, không chờ dữ liệu mới.
+- **Khóa chung giữa các tab (C, P1)**: bật/tắt/đăng xuất/đổi shop dùng Web Locks (`navigator.locks`, khóa `siri-push`), các tab của cùng trình duyệt chạy lần lượt.
+- **Đăng ký về muộn khi phiên đã đổi (C, P1; B, P2)**: hủy đăng ký trong trình duyệt trước, rồi mới báo máy chủ (keepalive, tối đa 4 giây).
+- **Thông báo đang hiện trên màn hình (C, P1)**: đăng xuất, tắt hoặc đổi shop thì đóng các thông báo đang hiện, vì chúng có thể có mã đơn.
+- **Nhỏ**: đăng ký tạo bằng khóa VAPID cũ được tính là mất đăng ký (C); IndexedDB chậm quá 1,5 giây thì service worker hiện chữ chung (C); "đã mất đăng ký" và nút "Tắt trên máy này" chỉ hiện khi máy còn trên máy chủ hoặc trình duyệt còn đăng ký (B).
+- **B15** kiểm thêm: đăng xuất xóa danh sách đơn và danh sách máy khỏi trang, đóng thông báo đang hiện. Mutation bỏ bước xóa thì B15 lỗi.
+- **Chưa làm**: link Đi chợ hộ trong thông báo tải danh sách 2 lần (B, P2, chỉ thừa một yêu cầu).
+
 ## V4.9.3
 
 Sửa các điểm C nêu ở V4.9.2 (1 P0, 4 P1, 3 P2). Phía trình duyệt vẫn chỉ kiểm bằng Chromium tự động, Web Push thật vẫn tắt.

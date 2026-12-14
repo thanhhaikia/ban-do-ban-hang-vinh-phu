@@ -3318,6 +3318,7 @@
         body: { login, password }
       });
       clearAlertCodes();
+      clearMerchantPrivateView();
       pushOwnerCheck(String(data.shop.id));
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
@@ -3391,6 +3392,7 @@
       });
 
       clearAlertCodes();
+      clearMerchantPrivateView();
       pushOwnerCheck(String(data.shop.id));
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
@@ -3415,8 +3417,21 @@
     }
   }
 
+  // the signed-in shop's orders, products, vouchers, errands and devices leave the page as soon as the session changes
+  function clearMerchantPrivateView() {
+    ['dashOrdersList', 'dashProductsList', 'dashVoucherList', 'dashErrandList', 'webpushDevices', 'webpushStatus'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '';
+    });
+    ['dashOrderCount', 'dashProductCount'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = '0';
+    });
+  }
+
   function handleMerchantLogout() {
     releasePushOnLogout(state.merchantToken);
+    clearMerchantPrivateView();
     stopShopNotifPolling();
     clearAlertCodes();
     webpushState = null;
@@ -4057,12 +4072,15 @@
   function setPushOwner(o) {
     if (o) localStorage.setItem(PUSH_OWNER_KEY, JSON.stringify(o));
     else localStorage.removeItem(PUSH_OWNER_KEY);
-    return typeof indexedDB === 'undefined' ? Promise.resolve() : idbDevice(o ? o.deviceId : null);
+    if (typeof indexedDB === 'undefined') return Promise.resolve();
+    return Promise.race([idbDevice(o ? o.deviceId : null), new Promise((r) => setTimeout(r, 1500))]);
   }
   // turning on, turning off, signing out and switching shop run one after another: an older step never undoes a newer one
+  // other tabs of this browser too: they share one push address, so the steps also take a browser-wide lock
   let pushChain = Promise.resolve();
   function pushSerial(fn) {
-    const run = pushChain.then(() => fn());
+    const step = () => (navigator.locks && navigator.locks.request ? navigator.locks.request('siri-push', () => fn()) : fn());
+    const run = pushChain.then(step);
     pushChain = run.catch(() => {});
     return run;
   }
@@ -4098,6 +4116,11 @@
         await sub.unsubscribe();
       } catch (_) {}
     }
+    // alerts already on screen may hold the old shop's order details: they go too
+    try {
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration('/') : null;
+      if (reg && reg.getNotifications) (await reg.getNotifications()).forEach((n) => n.close());
+    } catch (_) {}
   }
   // signing out: the server forgets this browser (with the token being signed out) and the browser drops its address,
   // so even an alert already accepted by the push service cannot reach the next person; offline, the address still dies
@@ -4111,21 +4134,23 @@
     const endpoint = sub && sub.endpoint;
     // stop alerts in this browser first; the server copy is removed after, even if the network is slow
     await dropBrowserPush();
-    if (endpoint && token) {
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const t = ctrl && setTimeout(() => ctrl.abort(), 4000);
-      try {
-        await fetch('/api/shops/me/webpush/remove', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ endpoint }),
-          keepalive: true,
-          signal: ctrl ? ctrl.signal : undefined
-        });
-      } catch (_) {
-      } finally {
-        if (t) clearTimeout(t);
-      }
+    if (endpoint && token) await removeOnServer(token, endpoint);
+  }
+  // with the token of the session that registered it; a slow network never holds the next step for more than 4 s
+  async function removeOnServer(token, endpoint) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctrl && setTimeout(() => ctrl.abort(), 4000);
+    try {
+      await fetch('/api/shops/me/webpush/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ endpoint }),
+        keepalive: true,
+        signal: ctrl ? ctrl.signal : undefined
+      });
+    } catch (_) {
+    } finally {
+      if (t) clearTimeout(t);
     }
   }
   // signed in as another shop on this browser (or the session ended): the old shop's alerts stop here
@@ -4158,7 +4183,8 @@
     const owner = pushOwner();
     const thisId = owner && owner.shopId === shopId ? owner.deviceId : '';
     // the server keeps the device but the browser lost its address (cleared data, uninstalled): it receives nothing
-    const lost = !!thisId && webpushHasSub === false;
+    const inServer = !!thisId && st.devices.some((d) => d.id === thisId);
+    const lost = inServer && webpushHasSub === false;
     const thisOn = !!thisId && !lost && pushEnv().permission === 'granted' && st.devices.some((d) => d.id === thisId && d.active);
     let tip = '';
     let canEnable = false;
@@ -4180,7 +4206,7 @@
     guide.textContent = tip;
     guide.classList.toggle('hidden', !tip);
     show('btnWebpushOn', canEnable && !thisOn);
-    show('btnWebpushOff', !!thisId || (canEnable && thisOn));
+    show('btnWebpushOff', inServer || webpushHasSub === true);
     show('webpushDetailsRow', st.available && st.allowed);
     document.getElementById('webpushDetails').checked = !!st.showDetails;
     const list = document.getElementById('webpushDevices');
@@ -4209,7 +4235,8 @@
     try {
       const [st, sub] = await Promise.all([apiRequest('/api/shops/me/webpush', { auth: true }), browserPushSub()]);
       if (state.merchantToken !== token) return;
-      webpushHasSub = 'serviceWorker' in navigator ? !!sub : null;
+      // an address made with an older server key receives nothing either
+      webpushHasSub = 'serviceWorker' in navigator ? !!sub && (!st.publicKey || sameKey(sub.options && sub.options.applicationServerKey, b64uToBytes(st.publicKey))) : null;
       renderWebpush(st);
     } catch (err) {
       if (state.merchantToken === token && !err.sessionChanged) document.getElementById('webpushStatus').textContent = 'Không tải được trạng thái thông báo: ' + err.message;
@@ -4253,14 +4280,9 @@
     if (!sub) sub = created = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     // the session ended (or changed) while the browser was asked: the new address dies, the server forgets it
     const giveBack = async () => {
-      try {
-        await fetch('/api/shops/me/webpush/remove', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ endpoint: sub.endpoint }) });
-      } catch (_) {}
-      await setPushOwner(null);
-      webpushHasSub = false;
-      try {
-        await sub.unsubscribe();
-      } catch (_) {}
+      const endpoint = sub.endpoint;
+      await dropBrowserPush();
+      await removeOnServer(token, endpoint);
     };
     if (state.merchantToken !== token) return giveBack();
     let r;
@@ -4425,6 +4447,7 @@
       state.merchantShop = null;
       state.merchantOrders = [];
       webpushState = null;
+      clearMerchantPrivateView();
       document.getElementById('merchantDashboardView').classList.add('hidden');
       document.getElementById('merchantGuestView').classList.remove('hidden');
       updateMerchantHeaderButton();

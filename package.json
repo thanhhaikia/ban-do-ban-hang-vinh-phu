@@ -1,6 +1,6 @@
 {
   "name": "ban-do-ban-hang-vinh-phu-binh-trung",
-  "version": "4.9.3",
+  "version": "4.9.4",
   "description": "Bản đồ bán hàng thực tế khu vực Vinh Phú, Bình Trung, Thăng Bình, Quảng Nam (bán kính 50km) - Kết nối cửa hàng thành viên, tìm kiếm mặt hàng gần nhất, danh mục dừa & ăn vặt, trang Admin duyệt hồ sơ & thanh toán VietQR",
   "main": "server/index.js",
   "scripts": {

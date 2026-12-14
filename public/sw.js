@@ -9,7 +9,11 @@ const clip = (s, n) => String(s == null ? '' : s).slice(0, n);
 const PLAIN = { title: 'Siri Nono', body: 'Cửa hàng có thông báo mới. Mở Kênh Chủ Shop để xem.', url: '/?merchant=1' };
 
 // the page writes the registration this browser belongs to (IndexedDB is shared with the page)
+// a slow or broken IndexedDB counts as "not this device": the plain text is shown
 function ownDevice() {
+  return Promise.race([readDevice(), new Promise((r) => setTimeout(() => r(null), 1500))]);
+}
+function readDevice() {
   return new Promise((resolve) => {
     try {
       const r = indexedDB.open('siri-push', 1);
