@@ -80,11 +80,11 @@
   async function refresh() {
     const productIds = Object.keys(fav.products);
     const shopIds = Object.keys(fav.shops);
+    const mine = ++refreshSeq; // also when nothing is saved, so a lookup still on its way is dropped
     if (!productIds.length && !shopIds.length) {
       live = { products: {}, shops: {} };
       return true;
     }
-    const mine = ++refreshSeq;
     try {
       const r = await A().apiRequest('/api/favorites/lookup', { method: 'POST', body: { productIds, shopIds } });
       if (mine !== refreshSeq) return !stale; // a newer lookup is on its way: this answer is old

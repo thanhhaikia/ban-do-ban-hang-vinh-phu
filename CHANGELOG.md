@@ -2,6 +2,21 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.8
+
+Sửa các lỗi nhỏ C và D nêu ở V4.7.7.
+
+- **Giỏ nạp lại giữ khuyến mãi (D)**: voucher và điểm khách đã chọn được giữ và đọc lại từ máy chủ. Cái nào không còn áp dụng thì báo rõ ("Voucher X không còn áp dụng", "Số điểm dùng được giảm từ A xuống B").
+- **Tổng đã đồng ý (D)**: shop đổi phí giao, giá trị voucher hoặc giá trị điểm thì tổng khách đã đồng ý bị hủy, màn hình tính lại.
+- **Số tồn kho (D)**: số và chuỗi số dùng chung một quy tắc, tối đa 9 chữ số phần nguyên và 4 chữ số thập phân. `123456789.1234` được nhận, `1234567890` bị từ chối.
+- **Trừ dồn tồn kho (C)**: chỉ trừ tồn cho dòng thật sự được đưa lại vào giỏ.
+- **Yêu thích (C, B)**: xóa hết mục đã lưu thì kết quả tra cứu đang chờ cũng bị bỏ.
+- **Test tự động cho giỏ hàng (D)**: quy tắc giỏ hàng tách ra `public/cartlogic.js`, trang web và bộ test dùng chung một file. Thêm 2 test (185, 186). Test chạy bằng Node, không mở trình duyệt thật.
+
+QA 186/186. Đã bấm thử tay trên Chrome máy tính: giỏ 80 thùng + 10 lốc với tồn 85 và một voucher đã bị shop gỡ → còn 80 thùng + 5 lốc, có báo voucher không còn áp dụng.
+
+Chưa làm: thời hạn mã theo dõi đơn, 404 thống nhất, chặn thư mục sao lưu trùng nhau, sao chép link theo dõi đơn, thông báo đơn mới cho chủ shop (Telegram rồi Web Push), kiểm tra dữ liệu tồn kho cũ, gộp dòng trùng khi đặt lại, liên kết hộp thư Admin, QR đơn đã hoàn tất chuyển thiếu, test trên trình duyệt thật và đo trên điện thoại thật.
+
 ## V4.7.7
 
 Sửa các lỗi nhỏ B, C, D nêu ở V4.7.6.

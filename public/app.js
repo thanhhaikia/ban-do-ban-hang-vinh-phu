@@ -2096,47 +2096,33 @@
     try {
       const detail = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}`);
       const prods = Array.isArray(detail.products) ? detail.products : (detail.shop && detail.shop.products) || [];
+      // promotions the customer already picked survive the reload; what no longer applies is reported
+      const before = currentCheckoutQuote().promoCalc;
+      const keep = { vouchers: (state.cart.shopSnapshot || {}).vouchers, loyalty: (state.cart.shopSnapshot || {}).loyalty };
       state.cart = { shopId: null, shopSnapshot: null, items: [] };
-      const changes = [];
-      const left = {}; // base-unit stock still free per product, shared by all cart lines of that product
-      for (const it of old) {
-        const product = prods.find((p) => p.id === it.productId);
-        const label = `${it.name} (${it.selectedUnit})`;
-        if (!product) {
-          changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn bán hoặc đang hết hàng.`);
-          continue;
-        }
-        const opts = Array.isArray(product.unitOptions) && product.unitOptions.length ? product.unitOptions : [{ unit: product.unit }];
-        // a unit the shop removed is never swapped for another one: the item leaves the cart and the customer picks again
-        if (!opts.some((u) => String(u.unit || '').toLowerCase() === String(it.selectedUnit || '').toLowerCase())) {
-          changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn bán theo đơn vị này.`);
-          continue;
-        }
-        const stock = product.stockQty === undefined ? null : Number(product.stockQty) || 0;
-        if (product.inStock === false || (stock !== null && stock <= 0)) {
-          changes.push(`Đã bỏ khỏi giỏ: ${label} — shop đang hết hàng.`);
-          continue;
-        }
-        const opt = opts.find((u) => String(u.unit || '').toLowerCase() === String(it.selectedUnit || '').toLowerCase()) || {};
-        const factor = Number(opt.conversionFactor) > 0 ? Number(opt.conversionFactor) : 1;
-        let qty = it.quantity;
-        if (stock !== null && left[product.id] === undefined) left[product.id] = stock;
-        const free = stock === null ? null : left[product.id];
-        if (free !== null && qty * factor > free + 1e-9) {
-          qty = Math.floor((free + 1e-9) / factor);
-          if (qty < 1) {
-            changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn đủ hàng.`);
-            continue;
-          }
-          changes.push(`${label}: shop chỉ còn đủ ${qty}, số lượng giảm từ ${it.quantity} xuống ${qty}.`);
-        }
-        if (free !== null) left[product.id] = free - qty * factor;
+      const changes = window.SiriCartLogic.fitCartToStock(old, prods, (it, product, qty) => {
         const was = resolveCartItemUnitPrice(it);
-        if (!addProductToCart(detail.shop, product, qty, it.selectedUnit, { silent: true, forceSwitchShop: true })) continue;
+        if (!addProductToCart(detail.shop, product, qty, it.selectedUnit, { silent: true, forceSwitchShop: true })) return false;
         const now = state.cart.items.find((x) => x.key === it.key) || state.cart.items[state.cart.items.length - 1];
         if (now && it.note) now.note = it.note;
         const is = now ? resolveCartItemUnitPrice(now) : was;
-        if (is !== was) changes.push(`${label}: ${formatVnd(was)} → ${formatVnd(is)}`);
+        return is !== was ? `${it.name} (${it.selectedUnit}): ${formatVnd(was)} → ${formatVnd(is)}` : true;
+      });
+      if (state.cart.shopSnapshot) {
+        if (state.cart.shopSnapshot.vouchers === undefined && keep.vouchers) state.cart.shopSnapshot.vouchers = keep.vouchers;
+        if (state.cart.shopSnapshot.loyalty === undefined && keep.loyalty) state.cart.shopSnapshot.loyalty = keep.loyalty;
+        const bal = state.checkoutPromo.balance;
+        const pend = state.checkoutPromo.pending;
+        await refreshCheckoutPromoData();
+        // the balance is only re-read with a verified phone; a failed re-read keeps the one already shown
+        if (!Number.isFinite(state.checkoutPromo.balance) && Number.isFinite(bal)) Object.assign(state.checkoutPromo, { balance: bal, pending: pend });
+        const after = currentCheckoutQuote().promoCalc;
+        changes.push(
+          ...window.SiriCartLogic.promoLoss(
+            { voucherCode: before.voucher ? before.voucher.code : '', points: before.points || 0 },
+            { voucherCode: after.voucher ? after.voucher.code : '', points: after.points || 0 }
+          )
+        );
       }
       persistAndRefreshCartBadges();
       renderCheckoutCart();
@@ -2180,15 +2166,20 @@
     const subtotal = computeCartSubtotal();
     const ship = computeShippingClient(shop, distKm, subtotal);
     const promoCalc = computeCheckoutPromo(shop, subtotal, ship.shippingFee);
-    const key = JSON.stringify([
-      state.cart.shopId,
-      state.cart.items.map((it) => [it.productId, it.quantity, it.selectedUnit]),
+    const key = window.SiriCartLogic.quoteKey({
+      shopId: state.cart.shopId,
+      items: state.cart.items,
       subtotal,
-      state.customerLoc.lat,
-      state.customerLoc.lng,
-      promoCalc.voucher ? promoCalc.voucher.code : '',
-      promoCalc.points || 0
-    ]);
+      lat: state.customerLoc.lat,
+      lng: state.customerLoc.lng,
+      shippingFee: ship.shippingFee,
+      voucherCode: promoCalc.voucher ? promoCalc.voucher.code : '',
+      voucherDiscount: promoCalc.voucherDiscount,
+      shippingDiscount: promoCalc.shippingDiscount,
+      points: promoCalc.points,
+      pointsDiscount: promoCalc.pointsDiscount,
+      localTotal: Math.round(promoCalc.totalAmount)
+    });
     if (state.checkoutAgreed && state.checkoutAgreed.key !== key) state.checkoutAgreed = null;
     const server = state.checkoutAgreed ? state.checkoutAgreed.quote : null;
     return { key, shop, subtotal, ship, promoCalc, server, totalAmount: server ? server.totalAmount : Math.round(promoCalc.totalAmount) };

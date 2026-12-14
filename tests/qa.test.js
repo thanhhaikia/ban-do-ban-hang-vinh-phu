@@ -2418,7 +2418,7 @@ function assert(cond, msg) {
       );
 
       const badStock = [];
-      for (const v of [null, true, [], [5], 'abc', '-1', '1e3', ' ', {}, 1e20, 1.23456]) {
+      for (const v of [null, true, [], [5], 'abc', '-1', '1e3', ' ', {}, 1e20, 1.23456, 1e-7, 1234567890, '1234567890']) {
         badStock.push((await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Ton sai 181', price: 5000, unit: 'cái', stockQty: v }) })).status);
       }
       const badTpl = await req('/api/shops/me/products/from-template', { method: 'POST', headers: v44H, body: JSON.stringify({ templateId: tplId176, price: 20000, stockQty: true }) });
@@ -2427,9 +2427,10 @@ function assert(cond, msg) {
       const putBadFlag = await putW({ name: w3.name, price: w3.price, unit: w3.unit, inStock: 'FALSE', expectedStockVersion: w3.attention.stockVersion, expectedUpdatedAt: w3.updatedAt });
       const postBadFlag = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Co sai 181', price: 5000, unit: 'cái', stockQty: 3, inStock: 'false' }) });
       const goodStr = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Ton chuoi 181', price: 5000, unit: 'cái', stockQty: '2.5' }) });
+      const goodBig = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Ton lon 181', price: 5000, unit: 'cái', stockQty: 123456789.1234 }) });
       const w4 = await getW();
       assert(
-        badStock.every((st) => st === 400) && badTpl.status === 400 && putBadQty.status === 400 && putBadQty.data.code === 'STOCK_INVALID' && putBadFlag.status === 400 && postBadFlag.status === 400 && goodStr.status === 201 && goodStr.data.product.stockQty === 2.5 && w4.stockQty === w3.stockQty && w4.inStock === w3.inStock && w4.updatedAt === w3.updatedAt,
+        goodBig.status === 201 && goodBig.data.product.stockQty === 123456789.1234 && badStock.every((st) => st === 400) && badTpl.status === 400 && putBadQty.status === 400 && putBadQty.data.code === 'STOCK_INVALID' && putBadFlag.status === 400 && postBadFlag.status === 400 && goodStr.status === 201 && goodStr.data.product.stockQty === 2.5 && w4.stockQty === w3.stockQty && w4.inStock === w3.inStock && w4.updatedAt === w3.updatedAt,
         '181. V4.7.5: stock must be a plain non-negative number and inStock a boolean on create / template / edit (null, true, arrays, "abc", "FALSE" refused, nothing saved)' + JSON.stringify(badStock)
       );
 
@@ -2478,7 +2479,42 @@ function assert(cond, msg) {
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 184;
+    {
+      // V4.7.8: cart rules the page uses, run here without a browser
+      const L = require('../public/cartlogic.js');
+      const prod = (o) => Object.assign({ id: 'p1', unit: 'Lon', inStock: true, stockQty: 30, unitOptions: [{ unit: 'Thùng', conversionFactor: 24 }, { unit: 'Lon', conversionFactor: 1 }] }, o);
+      const line = (unit, quantity, productId) => ({ productId: productId || 'p1', name: 'Bia', selectedUnit: unit, quantity });
+      const run = (lines, products, fail) => {
+        const added = [];
+        const changes = L.fitCartToStock(lines, products, (it, p, q) => (fail && fail(it) ? false : (added.push([it.selectedUnit, q]), true)));
+        return { added, changes };
+      };
+      const a = run([line('Thùng', 1), line('Lon', 10)], [prod()]);
+      const b = run([line('Thùng', 2), line('Lon', 3)], [prod()]);
+      const c = run([line('Thùng', 1), line('Lon', 10)], [prod()], (it) => it.selectedUnit === 'Thùng');
+      const d = run([line('Lon', 999), line('Hộp', 1), line('Lon', 1, 'gone'), line('Lon', 2, 'p2')], [prod({ stockQty: undefined }), prod({ id: 'p2', inStock: false })]);
+      const e = run([line('Lon', 2.5)], [prod({ stockQty: 2.5 })]);
+      assert(
+        JSON.stringify(a.added) === '[["Thùng",1],["Lon",6]]' && a.changes.length === 1 && /giảm từ 10 xuống 6/.test(a.changes[0]) &&
+          JSON.stringify(b.added) === '[["Thùng",1],["Lon",3]]' && /giảm từ 2 xuống 1/.test(b.changes[0]) &&
+          JSON.stringify(c.added) === '[["Lon",10]]' && c.changes.length === 0 &&
+          JSON.stringify(d.added) === '[["Lon",999]]' && d.changes.length === 3 && /đơn vị này/.test(d.changes[0]) && /không còn bán/.test(d.changes[1]) && /hết hàng/.test(d.changes[2]) &&
+          JSON.stringify(e.added) === '[["Lon",2.5]]' && e.changes.length === 0,
+        '185. V4.7.8: reloading the cart shares one stock across every unit of a product, in cart order, and only counts lines that went back in'
+      );
+      const q = { shopId: 's', items: [line('Lon', 1)], subtotal: 100000, lat: 1, lng: 2, shippingFee: 10000, voucherCode: 'A', voucherDiscount: 5000, shippingDiscount: 0, points: 3, pointsDiscount: 3000, localTotal: 102000 };
+      const k = L.quoteKey(q);
+      const differs = (o) => L.quoteKey(Object.assign({}, q, o)) !== k;
+      const loss = L.promoLoss({ voucherCode: 'A', points: 5 }, { voucherCode: '', points: 0 });
+      const loss2 = L.promoLoss({ voucherCode: 'A', points: 5 }, { voucherCode: 'A', points: 2 });
+      assert(
+        L.quoteKey(Object.assign({}, q)) === k && differs({ shippingFee: 12000 }) && differs({ voucherDiscount: 4000 }) && differs({ shippingDiscount: 10000 }) && differs({ pointsDiscount: 1500 }) && differs({ points: 2 }) && differs({ voucherCode: 'B' }) && differs({ lat: 3 }) && differs({ items: [line('Lon', 2)] }) && differs({ localTotal: 1 }) &&
+          loss.length === 2 && /Voucher A/.test(loss[0]) && loss2.length === 1 && /từ 5 xuống 2/.test(loss2[0]) && L.promoLoss({ voucherCode: '', points: 0 }, { voucherCode: '', points: 0 }).length === 0,
+        '186. V4.7.8: an agreed total is void once shipping fee, voucher or points terms change; lost promotions are named'
+      );
+    }
+
+    const EXPECTED_ASSERTS = 186;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

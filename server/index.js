@@ -101,7 +101,8 @@ loadDb();
 // ============================================================================
 // stock comes in as a plain non-negative number ("12", 12, "2.5"); null, true, [] or "abc" are refused, never coerced
 function isStockInput(v) {
-  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v <= 999999999 && Math.abs(v * 1e4 - Math.round(v * 1e4)) < 1e-6;
+  // numbers and numeric strings pass the same rule: up to 9 whole digits and 4 decimals, written plainly
+  if (typeof v === 'number') return Number.isFinite(v) && /^\d{1,9}(\.\d{1,4})?$/.test(String(v));
   return typeof v === 'string' && /^\d{1,9}(\.\d{1,4})?$/.test(v.trim());
 }
 
