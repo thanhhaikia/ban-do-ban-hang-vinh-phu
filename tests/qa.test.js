@@ -3622,6 +3622,14 @@ function assert(cond, msg) {
         const oC = await sendOnce('zalo', { status: 200, data: { ok: false, error_code: 200, result: { message_id: 'zm-x' } } });
         const oU = await sendOnce('zalo', { status: 200, data: {} });
         const oR = await sendOnce('zalo', Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
+        const o502 = await sendOnce('zalo', { status: 502, data: {} });
+        const o503 = await sendOnce('zalo', { status: 503, data: { ok: false, error_code: 503, description: 'maintenance' } });
+        // stopped mid-send: the lease ran out with the row still marked as being sent
+        const oK = await order();
+        setMeta((m, d) => { const x = d.telegramOutbox.find((y) => y.orderCode === oK.data.order.orderCode && y.channel === 'zalo'); x.sendingAt = new Date(Date.now() - 120000).toISOString(); x.leaseUntil = new Date(Date.now() - 1000).toISOString(); x.attempts = 1; });
+        const sK = Z7.n('sendMessage');
+        await zl.processOutbox();
+        const crashOk = Z7.n('sendMessage') === sK && rowOf('zalo', oK).status === 'DEAD' && rowOf('zalo', oK).maybeSent === true && rowOf('zalo', oK).lastError === 'UNSURE 0 RESTART' && !rowOf('telegram', oK);
         await req('/api/admin/zalo/requeue', { method: 'POST', headers: admH });
         await zl.processOutbox();
         const unsure = (o, re) => { const r = rowOf('zalo', o); return r.status === 'DEAD' && r.maybeSent === true && r.attempts === 1 && re.test(r.lastError) && !rowOf('telegram', o); };
@@ -3630,7 +3638,7 @@ function assert(cond, msg) {
         const oG = await sendOnce('telegram', { status: 200, data: { ok: true, result: {} } });
         const rG = rowOf('telegram', oG);
         await setMode7('zalo');
-        const unsureOk = linked7 && unsure(oT, /UNSURE 0 TIMEOUT/) && unsure(oN, /UNSURE 0 NETWORK/) && unsure(oU, /UNSURE 200 unclear/) && rowOf('zalo', oC).status === 'PENDING' && rowOf('zalo', oC).attempts === 1 && rR.status === 'PENDING' && rR.attempts === 1 && !rR.maybeSent &&
+        const unsureOk = linked7 && unsure(oT, /UNSURE 0 TIMEOUT/) && unsure(oN, /UNSURE 0 NETWORK/) && unsure(oU, /UNSURE 200 unclear/) && rowOf('zalo', oC).status === 'PENDING' && rowOf('zalo', oC).attempts === 1 && unsure(o502, /UNSURE 502 gateway/) && rowOf('zalo', o503).status === 'PENDING' && crashOk && !rowOf('zalo', oR).sendingAt && rR.status === 'PENDING' && rR.attempts === 1 && !rR.maybeSent &&
           rG.status === 'DEAD' && rG.maybeSent === true && !rowOf('zalo', oG);
         setMeta((m, d) => { d.telegramOutbox.find((x) => x.id === rR.id).nextAt = new Date().toISOString(); });
         await zl.processOutbox();
@@ -3640,9 +3648,13 @@ function assert(cond, msg) {
         setMeta((m) => { m.zaloPaused = { reason: 'RESTORED', since: new Date().toISOString(), detail: 'qa' }; });
         const rs0 = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH, body: '{}' });
         const rs1 = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH, body: JSON.stringify({ used: 'abc' }) });
-        const rs2 = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH, body: JSON.stringify({ used: 12 }) });
+        const rsBad = [];
+        for (const used of ['', '   ', [], true, null, '12a', -1, 1.5, '1e3']) {
+          rsBad.push((await req('/api/admin/zalo/resume', { method: 'POST', headers: admH, body: JSON.stringify({ used }) })).status);
+        }
+        const rs2 = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH, body: JSON.stringify({ used: ' 12 ' }) });
         const resumeLog = store.loadDb().auditLogs.find((l) => l.action === 'ZALO_RESUMED' && /used \d+ -> 12/.test(l.detail));
-        const resumeOk = rs0.status === 400 && rs0.data.code === 'ZALO_USED_REQUIRED' && rs1.status === 400 && rs2.status === 200 && rs2.data.quota.used === 12 && !rs2.data.paused && !!resumeLog;
+        const resumeOk = rsBad.every((x) => x === 400) && rs0.status === 400 && rs0.data.code === 'ZALO_USED_REQUIRED' && rs1.status === 400 && rs2.status === 200 && rs2.data.quota.used === 12 && !rs2.data.paused && !!resumeLog;
 
         // Admin asks for a check now; a Telegram 401 inside the body stops the bot like an HTTP 401
         const rc = await req('/api/admin/zalo/recheck', { method: 'POST', headers: admH });
@@ -3701,11 +3713,12 @@ function assert(cond, msg) {
         Date.now = () => realNow() + 22 * 60 * 1000;
         await zl.ensureBot();
         const staleHook = await hookPost();
+        const staleCode = await req('/api/shops/me/zalo/link-code', { method: 'POST', headers: H7 });
         Date.now = realNow;
         Z7.me = zlMe('zbot-2', 'Siri Nono QA');
         await zl.ensureBot(true);
         const freshAgain = await hookPost();
-        const freshOk = fresh.status === 200 && staleHook.status === 503 && freshAgain.status === 200;
+        const freshOk = fresh.status === 200 && staleHook.status === 503 && staleCode.status === 503 && staleCode.data.code === 'ZALO_BOT_UNVERIFIED' && freshAgain.status === 200;
         delete process.env.ZALO_WEBHOOK_SECRET;
         if (prevB7 === undefined) delete process.env.PUBLIC_BASE_URL; else process.env.PUBLIC_BASE_URL = prevB7;
         Z7.hook = { status: 200, data: { ok: true, result: true } };

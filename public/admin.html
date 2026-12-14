@@ -857,7 +857,8 @@
           if (t.quota) {
             const v = window.prompt(`Mở lại kênh ${L}. Nhập số tin đã dùng trong tháng này, xem trong trang quản lý bot ${L}:`, String(t.quota.used));
             if (v === null) return;
-            body = { used: Number(String(v).trim()) };
+            const raw = String(v).trim();
+            body = raw === '' ? {} : { used: raw };
           } else if (!window.confirm(`Mở lại kênh ${L}?`)) return;
           rs.disabled = true;
           try {

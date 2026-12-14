@@ -198,7 +198,8 @@ function createChannel(a) {
       // it is registered again at once; no clear answer keeps it and asks again in a minute
       if (!webhookSecret() || Date.now() - hookState.checkedAt < HOOK_RECHECK_MS) return true;
       const info = await safeCall('getWebhookInfo', {});
-      const url = info.status === 200 && info.data && info.data.ok === true && info.data.result ? String(info.data.result.url || '') : null;
+      // an answer without a url field is not taken as "removed" (field names to be confirmed with the real bot)
+      const url = info.status === 200 && info.data && info.data.ok === true && info.data.result && typeof info.data.result.url === 'string' ? info.data.result.url : null;
       if (url === null || url === `${baseUrl()}${a.hookPath}`) {
         hookState.checkedAt = url === null ? Date.now() - HOOK_RECHECK_MS + 60 * 1000 : Date.now();
         return true;
@@ -235,6 +236,7 @@ function createChannel(a) {
   // one check at a time: callers that arrive together share its answer
   let readyP = null;
   const ready = () => readyP || (readyP = (async () => (await ensureBot()) && (await setupUpdates()))().finally(() => { readyP = null; }));
+  const freshBot = () => Date.now() - bot.verifiedAt <= 2 * RECHECK_MS;
   const isReady = () => canSend() && !!bot.username && hookState.ok && hookState.botId === bot.id;
 
   // ---- linking ----
@@ -490,8 +492,8 @@ function createChannel(a) {
     // without a message id. Such an alert is not sent again, handed over or requeued (no double alerts);
     // the shop still has it in the shop channel and Admin sees it marked.
     const how = String((res.data && res.data.description) || '');
-    if ((res.status === 0 && how !== 'NOT_SENT') || (res.status === 200 && r.kind === 'retry' && !(res.data && res.data.ok === false)) || (r.kind === 'sent' && r.messageId == null)) {
-      r = { kind: 'unsure', desc: res.status === 0 ? how : r.kind === 'sent' ? 'no message_id' : 'unclear answer' };
+    if ((res.status === 0 && how !== 'NOT_SENT') || res.status === 502 || res.status === 504 || (res.status === 200 && r.kind === 'retry' && !(res.data && res.data.ok === false)) || (r.kind === 'sent' && r.messageId == null)) {
+      r = { kind: 'unsure', desc: res.status === 0 ? how : res.status !== 200 ? 'gateway' : r.kind === 'sent' ? 'no message_id' : 'unclear answer' };
     }
     const err = (r.kind === 'unsure' ? `${res.status} ${r.desc}` : a.errText ? a.errText(res) : `${res.status} ${String(r.desc || '')}`.trim()).slice(0, 140);
     if (r.kind === 'rate' || r.kind === 'quota') {
@@ -546,13 +548,21 @@ function createChannel(a) {
           out.dead += 1;
           continue;
         }
+        // the server stopped while this alert was being sent: it may have arrived, so it is not sent again
+        if (m.sendingAt && !(m.leaseUntil && Date.parse(m.leaseUntil) > now)) {
+          Object.assign(m, { status: 'DEAD', maybeSent: true, sendingAt: null, leaseUntil: null, lastError: 'UNSURE 0 RESTART', updatedAt: nowIso() });
+          dirty = true;
+          out.dead += 1;
+          continue;
+        }
         const why = stale(db, m);
         if (why) {
           // another bot: handed to the other app, or kept as failed for Admin when it could not be
           const moved = why === 'BOT_CHANGED' && giveUp(db, m);
           if (why === 'BOT_CHANGED') close(m, moved ? 'CANCELLED' : 'DEAD', moved ? 'BOT_CHANGED · FAILOVER' : 'BOT_CHANGED');
           else close(m, 'CANCELLED', why);
-          out.cancelled += 1;
+          if (m.status === 'DEAD') out.dead += 1;
+          else out.cancelled += 1;
           continue;
         }
         if (Date.parse(m.nextAt) > now || (m.leaseUntil && Date.parse(m.leaseUntil) > now)) continue;
@@ -578,7 +588,8 @@ function createChannel(a) {
           const moved = why === 'BOT_CHANGED' && giveUp(db, m);
           if (why === 'BOT_CHANGED') Object.assign(m, { status: moved ? 'CANCELLED' : 'DEAD', lastError: moved ? 'BOT_CHANGED · FAILOVER' : 'BOT_CHANGED', leaseUntil: null, updatedAt: nowIso() });
           else Object.assign(m, { status: 'CANCELLED', lastError: why, leaseUntil: null, updatedAt: nowIso() });
-          out.cancelled += 1;
+          if (m.status === 'DEAD') out.dead += 1;
+          else out.cancelled += 1;
           saveDb(db);
           continue;
         }
@@ -586,11 +597,13 @@ function createChannel(a) {
         const sentTo = { chatId: link.chatId, version: ver(link) };
         m.attempts += 1;
         m.leaseUntil = new Date(Date.now() + LEASE_MS).toISOString();
+        m.sendingAt = nowIso();
         m.updatedAt = nowIso();
         saveDb(db);
         const { r, err } = await deliver(link.chatId, m.text);
         db = loadDb();
         m = outbox(db).find((x) => x.id === id);
+        if (m) m.sendingAt = null;
         // unlinked or cancelled while the answer was on its way: the row is closed already; what the answer
         // said about the bot itself was handled in deliver()
         if (!m || m.status !== 'PENDING') {
@@ -711,7 +724,7 @@ function createChannel(a) {
       // e.g. 401 (token revoked) or 409 (a webhook is still registered): linking is dead until fixed, so Admin must see it
       notePollError(p.ok ? null : errText(res).slice(0, 140));
       // a webhook is registered after all: set the update channel up again on the next round
-      if (!p.ok && p.resetHook) hookState = { ok: false, error: null, checkedAt: 0 };
+      if (!p.ok && p.resetHook) hookState = { ok: false, error: null, checkedAt: 0, botId: null };
       if (!p.ok && p.halt) halt(`getUpdates ${errText(res).slice(0, 120)}`);
       if (!p.list.length) return 0;
       for (const r of applyUpdates(p.list)) await sendReply(r);
@@ -784,7 +797,8 @@ function createChannel(a) {
       if (!available() || !shopAllowed(req.shop.id)) return off(res);
       const tv = tvOf(req.shop);
       // no code is handed out until the service has confirmed which bot this server speaks for
-      if (!(await ready())) return res.status(503).json({ error: `Chưa kết nối được với bot ${a.label}. Vui lòng thử lại sau ít phút.`, code: `${ENV}_BOT_UNVERIFIED` });
+      // (and the service must have confirmed it lately: the webhook takes nothing from a bot unconfirmed for 20 minutes)
+      if (!(await ready()) || !freshBot()) return res.status(503).json({ error: `Chưa kết nối được với bot ${a.label}. Vui lòng thử lại sau ít phút.`, code: `${ENV}_BOT_UNVERIFIED` });
       const db = loadDb();
       // the wait above took time: the sign-in that asked must still be good (password not changed, shop not suspended)
       const shop = shopOf(db, req.shop.id);
@@ -848,8 +862,9 @@ function createChannel(a) {
       const body = req.body || {};
       const given = body.used;
       const has = given !== undefined && given !== null && given !== '';
+      const digits = (typeof given === 'number' && Number.isSafeInteger(given)) || (typeof given === 'string' && /^\d{1,8}$/.test(given.trim()));
       if (a.quota && (has || (was && was.reason === 'RESTORED'))) {
-        if (!has || !Number.isSafeInteger(Number(given)) || Number(given) < 0 || Number(given) > 10000000 || typeof given === 'boolean') {
+        if (!has || !digits || Number(given) < 0 || Number(given) > 10000000) {
           return res.status(400).json({ error: `Nhập số tin ${a.label} đã dùng trong tháng này (số nguyên từ 0), xem trong trang quản lý bot.`, code: `${ENV}_USED_REQUIRED` });
         }
       }
@@ -909,7 +924,7 @@ function createChannel(a) {
       // is asked to come back later. The update channel itself may still be being set up: some services call
       // this address once while they register it.
       // The bot must also have been confirmed recently (getMe is asked again every 10 minutes).
-      if (!bot.id || bot.error || !canSend() || Date.now() - bot.verifiedAt > 2 * RECHECK_MS) return res.status(503).json({ ok: false });
+      if (!bot.id || bot.error || !canSend() || !freshBot()) return res.status(503).json({ ok: false });
       const replies = applyUpdates([req.body || {}]);
       res.json({ ok: true });
       replies.reduce((p, r) => p.then(() => sendReply(r)), Promise.resolve());
@@ -936,7 +951,7 @@ function createChannel(a) {
     if (process.env.NODE_ENV !== 'test') throw new Error('setTransport is for tests only');
     transport = fn;
     bot = { id: null, username: null, checkedAt: 0, error: null };
-    hookState = { ok: false, error: null, checkedAt: 0 };
+    hookState = { ok: false, error: null, checkedAt: 0, botId: null };
     lastInfo.clear();
     infoHour = { start: 0, n: 0 };
     wrongCodes.clear();

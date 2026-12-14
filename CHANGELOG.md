@@ -2,6 +2,18 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.8
+
+Sửa các điểm B và C nêu ở V4.8.7. Vẫn chỉ kiểm bằng bot giả lập, chưa gửi tin thật.
+
+- **Số tin khi mở lại Zalo (B, C)**: chỉ nhận số nguyên không âm (số, hoặc chuỗi chỉ gồm chữ số). Ô trống, khoảng trắng, chữ, số âm, số lẻ, mảng, `true` đều bị từ chối (400). `/admin` gửi đúng chuỗi Admin nhập, không tự đổi ô trống thành 0.
+- **HTTP 502/504 (C)**: cổng trung gian lỗi có thể đã chuyển tin tới nhà cung cấp, nên ghi "có thể đã tới", không gửi lại. 500/503 vẫn thử lại.
+- **Máy chủ dừng giữa lúc gửi (C)**: tin được đánh dấu "đang gửi" trước khi gọi nhà cung cấp. Máy chủ dừng rồi chạy lại mà dấu đó còn, hết thời gian giữ chỗ thì tin thành "có thể đã tới" (`UNSURE 0 RESTART`), không gửi lại, không chuyển sang ứng dụng kia.
+- **Cấp mã liên kết (C)**: không cấp mã khi bot chưa được nhà cung cấp xác nhận trong 20 phút (cùng điều kiện với webhook), tránh shop gửi mã vào lúc webhook đang từ chối tin.
+- **`getWebhookInfo` (B)**: câu trả lời không có trường `url` không bị coi là "webhook đã bị xóa"; cần đối chiếu với bot thật.
+- **Nhỏ (B)**: đổi bot không chuyển được thì đếm vào số lỗi thay vì số hủy; trạng thái webhook luôn có `botId`.
+- **Test 197** thêm: các giá trị nhập sai khi mở lại, 502 và 503, máy chủ dừng giữa lúc gửi, cấp mã khi bot quá hạn xác nhận.
+
 ## V4.8.7
 
 Sửa các lỗi B, C, D nêu ở V4.8.6 cho thông báo Zalo/Telegram. Vẫn chỉ kiểm bằng bot giả lập, chưa gửi tin thật.
