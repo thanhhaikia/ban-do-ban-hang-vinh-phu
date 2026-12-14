@@ -167,8 +167,40 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
     const failed = await promo();
     assert(offline.balance === 40 && offline.usePoints === true && failed.balance === null && failed.usePoints === false && (await page.$('#chkUsePoints')) === null, 'B10. an error answer from the server removes the balance and the points choice; being offline keeps them');
 
-    console.log(`=== ALL ${passed}/10 BROWSER TESTS PASSED ===`);
-    if (passed !== 10) throw new Error('ASSERT COUNT MISMATCH');
+    // 7) a shop owner signs in: the dashboard is on screen and the Telegram box walks through link, test, unlink
+    let tgLinked = false;
+    const tgState = () => ({ available: true, botUsername: 'sirinono_bot', linked: tgLinked, linkedAt: tgLinked ? new Date().toISOString() : null, unlinkedReason: null, codePending: false, pending: 0, failed: 0 });
+    await page.route('**/api/shops/me/telegram', (r) => {
+      if (r.request().method() === 'DELETE') tgLinked = false;
+      return r.fulfill({ json: tgState() });
+    });
+    await page.route('**/api/shops/me/telegram/link-code', (r) => r.fulfill({ status: 201, json: { code: 'AB12CD34EF', ...tgState() } }));
+    await page.route('**/api/shops/me/telegram/test', (r) => r.fulfill({ status: 202, json: { queued: true } }));
+    page.on('dialog', (d) => d.accept());
+    await boot();
+    await page.evaluate(() => document.getElementById('merchantBtnLabel').closest('button').click());
+    await page.fill('#loginIdentifier', '0905111222');
+    await page.fill('#loginPassword', '123456');
+    await page.evaluate(() => document.getElementById('merchantLoginForm').requestSubmit());
+    await page.waitForSelector('#merchantDashboardView', { state: 'visible' });
+    await page.evaluate(() => document.getElementById('merchantModalBackdrop').classList.remove('hidden'));
+    await page.click('[data-dash-tab="profile"]');
+    await page.waitForFunction(() => /Chưa liên kết/.test(document.getElementById('telegramStatus').textContent));
+    await page.click('#btnTelegramCode');
+    await page.waitForSelector('#telegramCodeBox', { state: 'visible' });
+    const codeText = await page.textContent('#telegramCodeBox');
+    const codeHref = await page.getAttribute('#telegramCodeBox a', 'href');
+    tgLinked = true;
+    await page.click('#btnTelegramReload');
+    await page.waitForFunction(() => /Đã liên kết/.test(document.getElementById('telegramStatus').textContent));
+    const linkedButtons = (await page.isVisible('#btnTelegramTest')) && (await page.isVisible('#btnTelegramUnlink'));
+    await page.click('#btnTelegramUnlink');
+    await page.waitForFunction(() => /Chưa liên kết/.test(document.getElementById('telegramStatus').textContent));
+    assert(/AB12CD34EF/.test(codeText) && codeHref === 'https://t.me/sirinono_bot?start=AB12CD34EF' && linkedButtons && !/chatId/i.test(await page.textContent('#telegramBox')), 'B11. a signed-in shop sees its dashboard; the Telegram box shows the one-time code, the linked state and unlinks');
+
+
+    console.log(`=== ALL ${passed}/11 BROWSER TESTS PASSED ===`);
+    if (passed !== 11) throw new Error('ASSERT COUNT MISMATCH');
   } finally {
     await browser.close();
     await new Promise((resolve) => srv.close(resolve));

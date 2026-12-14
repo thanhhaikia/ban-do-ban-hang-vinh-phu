@@ -3204,6 +3204,7 @@
     document.getElementById('dashTabProducts').classList.toggle('hidden', tabName !== 'products');
     document.getElementById('dashTabOrders').classList.toggle('hidden', tabName !== 'orders');
     document.getElementById('dashTabProfile').classList.toggle('hidden', tabName !== 'profile');
+    if (tabName === 'profile') loadTelegramStatus();
     document.getElementById('dashTabPromo').classList.toggle('hidden', tabName !== 'promo');
     document.getElementById('dashTabErrands').classList.toggle('hidden', tabName !== 'errands');
     if (tabName === 'errands' && window.SiriV45) window.SiriV45.loadShopErrands();
@@ -3807,6 +3808,85 @@
   }
 
   // --- Merchant Profile & Map Pin Update ---
+  // --- Telegram order alerts (V4.8.2) ---
+  function renderTelegramStatus(t) {
+    const box = document.getElementById('telegramStatus');
+    const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
+    show('btnTelegramCode', t.available);
+    show('btnTelegramTest', t.linked);
+    show('btnTelegramUnlink', t.linked);
+    document.getElementById('btnTelegramCode').textContent = t.linked ? '🔗 Liên kết sang Telegram khác' : '🔗 Lấy mã liên kết';
+    if (!t.available) {
+      box.textContent = 'Hệ thống chưa bật thông báo Telegram. Bạn vẫn nhận thông báo đơn mới trong Kênh Chủ Shop.';
+    } else if (t.linked) {
+      box.textContent = `✅ Đã liên kết${t.linkedAt ? ' từ ' + new Date(t.linkedAt).toLocaleString('vi-VN') : ''}. Có đơn mới, bạn sẽ nhận tin nhắn Telegram gồm mã đơn, tổng tiền và hình thức thanh toán.${t.failed ? ` Có ${t.failed} tin không gửi được.` : ''}`;
+    } else {
+      box.textContent = (t.unlinkedReason === 'BLOCKED' ? '⚠️ Liên kết đã tắt vì bot bị chặn trên Telegram. ' : '') + 'Chưa liên kết. Liên kết để nhận tin nhắn Telegram ngay khi có đơn mới, không cần mở sẵn trang web.';
+    }
+  }
+
+  async function loadTelegramStatus() {
+    if (!state.merchantToken || !document.getElementById('telegramStatus')) return;
+    try {
+      renderTelegramStatus(await apiRequest('/api/shops/me/telegram', { auth: true }));
+    } catch (err) {
+      document.getElementById('telegramStatus').textContent = 'Không tải được trạng thái Telegram: ' + err.message;
+    }
+  }
+
+  function bindTelegramBox() {
+    const codeBox = document.getElementById('telegramCodeBox');
+    if (!codeBox) return;
+    document.getElementById('btnTelegramReload').addEventListener('click', loadTelegramStatus);
+    document.getElementById('btnTelegramCode').addEventListener('click', async () => {
+      try {
+        const r = await apiRequest('/api/shops/me/telegram/link-code', { method: 'POST', auth: true });
+        const bot = r.botUsername ? `@${r.botUsername}` : 'bot của hệ thống';
+        codeBox.classList.remove('hidden');
+        codeBox.textContent = '';
+        const line = (text) => {
+          const d = document.createElement('div');
+          d.textContent = text;
+          codeBox.appendChild(d);
+          return d;
+        };
+        line(`1. Mở Telegram, tìm ${bot} và bấm Start.`);
+        const strong = document.createElement('strong');
+        strong.textContent = ' ' + r.code;
+        strong.style.cssText = 'font-size:18px;letter-spacing:2px;';
+        line('2. Gửi mã này vào cuộc trò chuyện với bot:').appendChild(strong);
+        line('Mã dùng được một lần, hết hạn sau 10 phút. Gửi xong bấm "Kiểm tra lại".');
+        if (r.botUsername) {
+          const a = document.createElement('a');
+          a.href = `https://t.me/${encodeURIComponent(r.botUsername)}?start=${encodeURIComponent(r.code)}`;
+          a.target = '_blank';
+          a.rel = 'noopener';
+          a.textContent = 'Hoặc bấm vào đây để mở Telegram và liên kết luôn';
+          codeBox.appendChild(a);
+        }
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    document.getElementById('btnTelegramTest').addEventListener('click', async () => {
+      try {
+        await apiRequest('/api/shops/me/telegram/test', { method: 'POST', auth: true });
+        showToast('Đã gửi tin thử. Kiểm tra Telegram của bạn trong vài giây.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    document.getElementById('btnTelegramUnlink').addEventListener('click', async () => {
+      if (!window.confirm('Hủy liên kết Telegram? Bạn sẽ không còn nhận tin nhắn khi có đơn mới.')) return;
+      try {
+        renderTelegramStatus(await apiRequest('/api/shops/me/telegram', { method: 'DELETE', auth: true }));
+        codeBox.classList.add('hidden');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
+
   function populateMerchantProfileForm(shop) {
     document.getElementById('profShopName').value = shop.shopName || '';
     document.getElementById('profOwnerName').value = shop.ownerName || '';
@@ -4838,6 +4918,7 @@
       btn.addEventListener('click', () => switchAuthTab(btn.getAttribute('data-auth-tab')));
     });
 
+    bindTelegramBox();
     document.querySelectorAll('[data-dash-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchDashTab(btn.getAttribute('data-dash-tab')));
     });

@@ -2,6 +2,24 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.2
+
+Thông báo đơn mới cho chủ shop qua Telegram (bước 2 trong thứ tự B, C, D đã thống nhất), kèm hai lỗi nhỏ của V4.8.1.
+
+- **Liên kết**: trong Kênh Chủ Shop > Hồ sơ có khung "Thông báo đơn mới qua Telegram". Shop bấm "Lấy mã liên kết", gửi mã đó cho bot. Mã dùng một lần, hết hạn sau 10 phút, máy chủ chỉ lưu dạng băm. Chỉ nhận chat riêng, không nhận nhóm. Có nút "Gửi tin thử" (mỗi phút một lần) và "Hủy liên kết"; gửi `/stop` cho bot cũng hủy.
+- **Nội dung tin**: chỉ có mã đơn, tổng tiền, hình thức thanh toán. Không có tên, số điện thoại, địa chỉ khách, không có mã theo dõi. Tin là chữ thường, không dùng HTML/Markdown.
+- **Hàng chờ gửi**: tin được ghi vào database cùng lúc với đơn, mỗi đơn một tin. Việc đặt hàng không chờ Telegram và không lỗi theo Telegram. Tin có thể đến hai lần nếu máy chủ tắt đúng lúc vừa gửi xong.
+- **Gửi lại**: lỗi mạng / lỗi máy chủ Telegram thì thử lại giãn dần, tối đa 8 lần; Telegram báo quá tải (429) thì chờ đúng thời gian được báo; chủ shop chặn bot (403) thì dừng ngay và tắt liên kết. Tin quá 24 giờ bị bỏ, không gửi trễ. Shop bị khóa thì không gửi.
+- **Admin**: `/admin` có mục "Thông báo Telegram cho chủ shop" (số shop đã liên kết, đang chờ, gửi lỗi, danh sách lỗi); "Việc cần xử lý" cảnh báo khi có tin gửi lỗi hoặc chờ quá 10 phút.
+- **Khôi phục sao lưu**: các tin đang chờ trong bản sao lưu bị xóa, không gửi lại thông báo cũ.
+- **Cấu hình**: `TELEGRAM_BOT_TOKEN` (bắt buộc để bật), `TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_SECRET` (đặt thì nhận qua webhook `/api/telegram/webhook`, không đặt thì máy chủ tự hỏi Telegram 3 giây một lần), `PUBLIC_BASE_URL`. Ở chế độ thử (development/test) máy chủ không gửi tin thật.
+- **Kênh Chủ Shop không hiện sau khi đăng nhập (lỗi nghiêm trọng, có từ trước)**: form đăng ký shop thiếu một thẻ đóng `</div>` nên bảng điều khiển của shop nằm lọt trong khung đăng nhập và bị ẩn cùng khung đó khi shop đã đăng nhập: cửa sổ Kênh Chủ Shop mở ra trống. Kiểm lại bằng trình duyệt tự động thì các bản V4.5, V4.6.17, V4.7.1, V4.7.4 và V4.8.1 đều bị. Đã thêm thẻ đóng và test trình duyệt B11 (shop đăng nhập, thấy bảng điều khiển, đi hết khung Telegram) để lỗi này không lọt lại.
+- **Lỗi nhỏ của V4.8.1**: trạng thái đơn lạ không còn được xem đơn (C); thêm test tự động cho việc đóng kênh thông báo trực tiếp của khách khi mã theo dõi hết hạn (C, D).
+
+Chưa làm: sửa tin đã gửi thay vì gửi lại (D), thông báo Telegram cho các sự kiện khác (khách hủy, khách báo chuyển khoản), giao diện Telegram bằng tiếng Anh / tiếng Trung. Chưa thử với bot Telegram thật: mới kiểm bằng Telegram giả lập trong test.
+
+QA 190/190 và 11/11 test trình duyệt, 3 lần liên tiếp.
+
 ## V4.8.1
 
 Đóng kín thời hạn mã theo dõi đơn theo góp ý của B, C, D ở V4.8.0 (D chưa duyệt V4.8.0 vì hai điểm đầu).

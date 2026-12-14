@@ -220,6 +220,14 @@
 
       <div class="panel">
         <div class="panel-header">
+          <h2>✈️ Thông báo Telegram cho chủ shop</h2>
+          <button class="btn btn-outline btn-xs" id="btnReloadTelegram" type="button">Tải lại</button>
+        </div>
+        <div id="adminTelegram" style="font-size:13px;"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
           <h2>📋 Danh sách Hồ sơ Đăng ký các Shop thành viên</h2>
           <div class="filters">
             <input type="search" id="shopSearchInput" placeholder="Tìm tên shop, chủ shop, SĐT, email, mã hộ KD..." style="min-width:260px;" />
@@ -581,6 +589,7 @@
       loadAiConfig();
       loadSmsConfig();
       loadInbox();
+      loadTelegram();
       loadDisputes();
       loadDeclaredPayments();
       loadBackups();
@@ -804,6 +813,7 @@
     }
 
     const INBOX_LABEL = {
+      TELEGRAM_FAILED: '✈️ Telegram gửi lỗi', TELEGRAM_BACKLOG: '✈️ Telegram đang ứ',
       DATA_PROBLEM: '⛔ Dữ liệu tiền không hợp lệ (đã khóa)', DISPUTE_OPEN: '⚖️ Khiếu nại đang mở', REFUND_DUE: '💸 Tiền cần hoàn cho khách',
       ORDER_WAITING: '⏰ Đơn chưa được shop nhận', PAYMENT_SHORT: '🧾 Khách chuyển thiếu', RECEIPT_TO_VERIFY: '🏦 Giao dịch shop khai chờ đối chiếu',
       TRANSFER_TO_CHECK: '🔎 Khách báo đã chuyển, chưa ghi giao dịch', BACKUP_FAILED: '💾 Sao lưu tự động bị lỗi', BACKUP_OLD: '💾 Sao lưu quá cũ',
@@ -813,6 +823,17 @@
     const INBOX_ANCHOR = { DISPUTE_OPEN: 'disputesList', REFUND_DUE: 'refundablePayments', PAYMENT_SHORT: 'declaredPayments', TRANSFER_TO_CHECK: 'declaredPayments', RECEIPT_TO_VERIFY: 'declaredPayments', DATA_PROBLEM: 'dataProblems' };
     let inboxType = '';
     let inboxPage = 1;
+    async function loadTelegram() {
+      const box = document.getElementById('adminTelegram');
+      try {
+        const t = await adminFetch('/api/admin/telegram');
+        if (!t.configured) return (box.innerHTML = '<div style="color:#64748b;">Chưa bật: máy chủ chưa có <code>TELEGRAM_BOT_TOKEN</code>.</div>');
+        const rows = t.failures.map((f) => `<tr><td>${escA(f.shopName || f.shopId)}</td><td>${escA(f.event)}</td><td>${escA(f.orderCode)}</td><td>${f.attempts}</td><td>${escA(f.error || '')}</td><td>${escA(String(f.at).slice(0, 16).replace('T', ' '))}</td></tr>`).join('');
+        box.innerHTML = `<div>Shop đã liên kết: <strong>${t.linkedShops}</strong> · Đã gửi: <strong>${t.sent}</strong> · Đang chờ: <strong>${t.pending}</strong>${t.oldestPendingAt ? ` (lâu nhất từ ${escA(String(t.oldestPendingAt).slice(0, 16).replace('T', ' '))})` : ''} · Gửi lỗi: <strong style="color:${t.dead ? '#b91c1c' : 'inherit'};">${t.dead}</strong> · Bị Telegram giới hạn: ${t.rateLimited} lần${t.sending ? '' : ' · <span style="color:#b45309;">máy chủ đang ở chế độ thử, không gửi tin thật</span>'}</div>${rows ? `<table style="width:100%;margin-top:8px;"><thead><tr><th>Shop</th><th>Loại</th><th>Mã đơn</th><th>Số lần thử</th><th>Lỗi</th><th>Lúc</th></tr></thead><tbody>${rows}</tbody></table>` : ''}`;
+      } catch (err) {
+        box.textContent = 'Không tải được: ' + err.message;
+      }
+    }
     async function loadInbox() {
       const box = document.getElementById('adminInbox');
       try {
@@ -851,6 +872,7 @@
       }
     });
     document.getElementById('btnReloadInbox').addEventListener('click', loadInbox);
+    document.getElementById('btnReloadTelegram').addEventListener('click', loadTelegram);
 
     async function loadDisputes() {
       const box = document.getElementById('disputesList');

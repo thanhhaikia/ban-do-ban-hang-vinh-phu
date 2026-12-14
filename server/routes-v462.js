@@ -479,6 +479,9 @@ module.exports = function registerV462Routes(app, deps) {
       }
       if (!ok) system.push({ type: 'BACKUP_OFFSITE_MISSING', severity: 'high', detail: 'thư mục BACKUP_OFFSITE_DIR không truy cập được (ổ ngoài chưa gắn?)', at: null });
     }
+    const tg = require('./telegram').adminSummary(db);
+    if (tg.dead) system.push({ type: 'TELEGRAM_FAILED', severity: 'medium', detail: `${tg.dead} thông báo Telegram cho shop không gửi được (xem mục Telegram)`, at: null });
+    if (tg.oldestPendingAt && Date.now() - Date.parse(tg.oldestPendingAt) > 10 * 60 * 1000) system.push({ type: 'TELEGRAM_BACKLOG', severity: 'medium', detail: `${tg.pending} thông báo Telegram đang chờ, lâu nhất từ ${tg.oldestPendingAt}`, at: tg.oldestPendingAt });
     items.sort((a, b) => sev[a.severity] - sev[b.severity] || String(a.at).localeCompare(String(b.at)));
     const counts = {};
     for (const i of items) for (const x of i.issues) counts[x.type] = (counts[x.type] || 0) + 1;

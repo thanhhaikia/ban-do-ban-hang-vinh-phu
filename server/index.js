@@ -405,6 +405,8 @@ function createNotification(db, { recipientType, recipientId, orderId, orderCode
   if (db.notifications.length > 500) {
     db.notifications = db.notifications.slice(0, 500);
   }
+  // new order / new errand: queue the shop owner's Telegram alert in the same save
+  require('./telegram').enqueueForNotification(db, notif);
   return notif;
 }
 
@@ -2777,7 +2779,7 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
       clearInterval(heartbeat);
       unregisterSseClient(channelKey, res);
     }
-  }, 25000);
+  }, Number(process.env.SSE_HEARTBEAT_MS) >= 100 ? Number(process.env.SSE_HEARTBEAT_MS) : 25000);
 
   req.on('close', () => {
     clearInterval(heartbeat);
@@ -2979,6 +2981,7 @@ require('./routes-v45')(app, {
 
 require('./routes-v46')(app, { requireAdmin, createRateLimiter, recordAuditLog });
 require('./routes-v462')(app, { requireAdmin, createRateLimiter, recordAuditLog, createNotification, broadcastNotification, findOrderByCodeOrId });
+require('./telegram').registerRoutes(app, { requireMemberShop, requireAdmin, createRateLimiter, recordAuditLog });
 
 app.use('/api', (req, res) => {
   res.status(404).json({
@@ -3055,6 +3058,7 @@ function startServer(port = PORT) {
     const srv = app.listen(port, () => {
       serverInstance = srv;
       scheduleBackups();
+      require('./telegram').startWorker();
       console.log(
         `[ThangDien-SalesMap] Server running at http://localhost:${srv.address().port}`
       );

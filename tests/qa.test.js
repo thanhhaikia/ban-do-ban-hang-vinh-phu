@@ -18,6 +18,8 @@ process.env.OTP_IP_HOURLY = '500';
 process.env.ERRAND_IP_HOURLY = '200';
 process.env.CHAT_IP_HOURLY = '200';
 process.env.ORDER_IP_LIMIT = '200';
+process.env.SSE_HEARTBEAT_MS = '150';
+process.env.TELEGRAM_LINK_LIMIT = '100';
 
 const { startServer } = require('../server/index');
 const ai = require('../server/ai');
@@ -2626,7 +2628,181 @@ function assert(cond, msg) {
       );
     }
 
-    const EXPECTED_ASSERTS = 188;
+    // 189. V4.8.2: Telegram new-order alerts: one-time link code, outbox written with the order, retries, no customer data
+    {
+      const tg = require('../server/telegram');
+      const store = require('../server/store');
+      const ops = require('../server/ops');
+      const offStatus = await req('/api/shops/me/telegram', { headers: v44H });
+      const offCode = await req('/api/shops/me/telegram/link-code', { method: 'POST', headers: v44H });
+      const calls = [];
+      let script = [];
+      tg.setTransport(async (method, payload) => {
+        calls.push({ method, payload });
+        const next = script.shift();
+        if (next === 'throw') throw new Error('network down');
+        return next || { status: 200, data: { ok: true, result: { message_id: calls.length } } };
+      });
+      const noAuthCode = await req('/api/shops/me/telegram/link-code', { method: 'POST' });
+      const code1 = await req('/api/shops/me/telegram/link-code', { method: 'POST', headers: v44H });
+      const upd = (id, chat, text, type = 'private') => ({ update_id: id, message: { chat: { id: chat, type }, text } });
+      const group = tg.applyUpdates([upd(101, -500, '/start ' + code1.data.code, 'group')]);
+      const wrongCode = tg.applyUpdates([upd(102, 777, '/start 0000000000')]);
+      const linkedReply = tg.applyUpdates([upd(103, 777, '/start ' + code1.data.code.toLowerCase())]);
+      const replay = tg.applyUpdates([upd(103, 888, '/start ' + code1.data.code)]);
+      const reuse = tg.applyUpdates([upd(104, 888, code1.data.code)]);
+      const st1 = await req('/api/shops/me/telegram', { headers: v44H });
+      const linkRow = JSON.parse(JSON.stringify(store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop)));
+      const box = () => store.loadDb().telegramOutbox || [];
+      const due = (row) => { row.nextAt = new Date(Date.now() - 1000).toISOString(); };
+
+      // order placed while Telegram is down: the order succeeds, the alert waits in the outbox
+      script = ['throw'];
+      const o1 = await mkOrder({}, '0911000189');
+      const row1 = box().find((m) => m.orderCode === o1.data.order.orderCode);
+      const callsNoSend = calls.length === 0;
+      const again = tg.enqueueForNotification(store.loadDb(), { recipientType: 'SHOP', recipientId: v44Shop, type: 'ORDER_CREATED', orderId: o1.data.order.id });
+      const r1 = await tg.processOutbox();
+      const afterThrow = { status: row1.status, attempts: row1.attempts, waits: Date.parse(row1.nextAt) > Date.now() };
+      const idle = await tg.processOutbox();
+      due(row1);
+      script = [{ status: 429, data: { ok: false, parameters: { retry_after: 7 } } }];
+      await tg.processOutbox();
+      const wait429 = Date.parse(row1.nextAt) - Date.now();
+      const after429 = row1.attempts;
+      due(row1);
+      const r3 = await tg.processOutbox();
+      const sentCall = calls[calls.length - 1];
+      const text = sentCall.payload.text;
+      const clean = text.includes(o1.data.order.orderCode) && !/Khách V44|0911000189|Ướp lạnh/.test(text) && !text.includes(o1.data.trackingToken) && sentCall.payload.parse_mode === undefined && sentCall.payload.chat_id === 777;
+
+      // suspended shop: nothing is sent
+      const o2 = await mkOrder({}, '0911000189');
+      const row2 = box().find((m) => m.orderCode === o2.data.order.orderCode);
+      const shopRec = store.loadDb().shops.find((x) => x.id === v44Shop);
+      const prevStatus = shopRec.verificationStatus;
+      shopRec.verificationStatus = 'suspended';
+      const beforeSusp = calls.length;
+      const r4 = await tg.processOutbox();
+      shopRec.verificationStatus = prevStatus;
+      const suspOk = r4.cancelled === 1 && row2.status === 'CANCELLED' && calls.length === beforeSusp;
+
+      // repeated server errors: gives up after MAX_ATTEMPTS and shows up for the Admin
+      const o3 = await mkOrder({}, '0911000189');
+      const row3 = box().find((m) => m.orderCode === o3.data.order.orderCode);
+      for (let k = 0; k < tg.MAX_ATTEMPTS; k++) {
+        script = [{ status: 500, data: { ok: false, description: 'Internal' } }];
+        due(row3);
+        await tg.processOutbox();
+      }
+      const gaveUp = row3.status === 'DEAD' && row3.attempts === tg.MAX_ATTEMPTS;
+      const admTg = await req('/api/admin/telegram', { headers: admH });
+      const inbox189 = await req('/api/admin/inbox', { headers: admH });
+      const admNoAuth = await req('/api/admin/telegram');
+      const admOk = admTg.status === 200 && admTg.data.dead >= 1 && admTg.data.failures.some((f) => f.orderCode === o3.data.order.orderCode) && !/chatId|777|"text"/.test(JSON.stringify(admTg.data)) && inbox189.data.system.some((x) => x.type === 'TELEGRAM_FAILED') && admNoAuth.status === 401;
+
+      // a message older than 24 hours is dropped, not sent late
+      const o5 = await mkOrder({}, '0911000189');
+      const row5 = box().find((m) => m.orderCode === o5.data.order.orderCode);
+      row5.createdAt = new Date(Date.now() - 25 * 3600 * 1000).toISOString();
+      const beforeOld = calls.length;
+      await tg.processOutbox();
+      const oldDropped = row5.status === 'DEAD' && row5.lastError === 'EXPIRED' && calls.length === beforeOld;
+
+      // test message: once a minute
+      const test1 = await req('/api/shops/me/telegram/test', { method: 'POST', headers: v44H });
+      const test2 = await req('/api/shops/me/telegram/test', { method: 'POST', headers: v44H });
+      await tg.processOutbox();
+
+      // owner blocked the bot: stop at once, unlink, later orders queue nothing
+      const o4 = await mkOrder({}, '0911000189');
+      const row4 = box().find((m) => m.orderCode === o4.data.order.orderCode);
+      script = [{ status: 403, data: { ok: false, description: 'Forbidden: bot was blocked by the user' } }];
+      await tg.processOutbox();
+      const st2 = await req('/api/shops/me/telegram', { headers: v44H });
+      const before6 = box().length;
+      const o6 = await mkOrder({}, '0911000189');
+      const blockedOk = row4.status === 'DEAD' && row4.attempts === 1 && st2.data.linked === false && st2.data.unlinkedReason === 'BLOCKED' && o6.status === 201 && box().length === before6;
+
+      // webhook: needs the secret header; /stop unlinks; an expired code is refused
+      const hook = (hdr, body) => req('/api/telegram/webhook', { method: 'POST', headers: hdr, body: JSON.stringify(body) });
+      const hookOff = await hook({ 'x-telegram-bot-api-secret-token': 'x' }, upd(200, 777, 'hi'));
+      process.env.TELEGRAM_WEBHOOK_SECRET = 'qa-webhook-secret-189';
+      const code2 = await req('/api/shops/me/telegram/link-code', { method: 'POST', headers: v44H });
+      const hookBad = await hook({ 'x-telegram-bot-api-secret-token': 'wrong-secret-value' }, upd(201, 777, code2.data.code));
+      const stBad = await req('/api/shops/me/telegram', { headers: v44H });
+      const hookGood = await hook({ 'x-telegram-bot-api-secret-token': 'qa-webhook-secret-189' }, upd(202, 777, code2.data.code));
+      const stGood = await req('/api/shops/me/telegram', { headers: v44H });
+      await hook({ 'x-telegram-bot-api-secret-token': 'qa-webhook-secret-189' }, upd(203, 777, '/stop'));
+      const stStop = await req('/api/shops/me/telegram', { headers: v44H });
+      const code3 = await req('/api/shops/me/telegram/link-code', { method: 'POST', headers: v44H });
+      store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop).codeExpiresAt = new Date(Date.now() - 1000).toISOString();
+      await hook({ 'x-telegram-bot-api-secret-token': 'qa-webhook-secret-189' }, upd(204, 777, code3.data.code));
+      const stExpired = await req('/api/shops/me/telegram', { headers: v44H });
+      delete process.env.TELEGRAM_WEBHOOK_SECRET;
+      const hookOk = hookOff.status === 404 && hookBad.status === 404 && stBad.data.linked === false && hookGood.status === 200 && stGood.data.linked === true && stStop.data.linked === false && stExpired.data.linked === false;
+
+      // restore: alerts waiting in the backup are not sent again
+      store.saveDb(store.loadDb());
+      const bk189 = await ops.backupDb(store.DB_PATH, path.join(os.tmpdir(), `qa-tg-bk-${process.pid}`), 3);
+      const rdb = path.join(os.tmpdir(), `qa-tg-restore-${process.pid}`, 'db.sqlite');
+      fs.mkdirSync(path.dirname(rdb), { recursive: true });
+      await ops.restoreDb(bk189.path, rdb);
+      const Database = require('better-sqlite3');
+      const rd = new Database(rdb, { readonly: true });
+      const restoredOutbox = rd.prepare('SELECT COUNT(*) AS n FROM telegram_outbox').get().n;
+      const restoredLinks = rd.prepare('SELECT COUNT(*) AS n FROM telegram_links').get().n;
+      rd.close();
+      tg.setTransport(null);
+
+      assert(
+        offStatus.status === 200 && offStatus.data.available === false && offCode.status === 503 && noAuthCode.status === 401 &&
+          code1.status === 201 && /^[0-9A-F]{10}$/.test(code1.data.code) && group.length === 0 && /không đúng/.test(wrongCode[0].text) && /Đã liên kết/.test(linkedReply[0].text) &&
+          replay.length === 0 && /không đúng/.test(reuse[0].text) && st1.data.linked === true && !('chatId' in st1.data) && linkRow.chatId === 777 && !linkRow.codeHash &&
+          !JSON.stringify(linkRow).includes(code1.data.code) &&
+          o1.status === 201 && row1 && callsNoSend && again === row1 && box().filter((m) => m.orderCode === o1.data.order.orderCode).length === 1 &&
+          r1.retried === 1 && afterThrow.status === 'PENDING' && afterThrow.attempts === 1 && afterThrow.waits && idle.sent + idle.retried === 0 &&
+          wait429 > 5000 && wait429 <= 7000 && after429 === 1 && r3.sent === 1 && row1.status === 'SENT' && clean &&
+          suspOk && gaveUp && admOk && oldDropped && test1.status === 202 && test2.status === 429 && blockedOk && hookOk && restoredOutbox === 0 && restoredLinks >= 1,
+        '189. V4.8.2: Telegram alerts: one-time private-chat link code stored as a hash, alert queued once with the order and sent later (order never waits), 429/5xx retried, 403 unlinks, suspended shop and stale alerts dropped, message has no customer data, webhook needs its secret, restore drops waiting alerts'
+      );
+    }
+
+    // 190. V4.8.2: a customer's live notification stream ends when the tracking token expires; unknown statuses get no access
+    {
+      const T = require('../server/utils/tracking');
+      const dbS = require('../server/store').loadDb();
+      const done = dbS.orders.find((o) => ['COMPLETED', 'CANCELLED'].includes(o.status) && o.trackingToken && !(o.dispute && o.dispute.status === 'OPEN') && T.trackingLive(o));
+      const realNow = Date.now;
+      let ended = false;
+      let connected = false;
+      const sse = require('http').get(`${base}/api/notifications/stream?orderCode=${done.orderCode}`, { headers: { 'x-tracking-token': done.trackingToken } }, (r) => {
+        connected = r.statusCode === 200;
+        r.on('data', () => {});
+        r.on('end', () => { ended = true; });
+      });
+      sse.on('error', () => {});
+      await new Promise((r) => setTimeout(r, 500));
+      const stillOpen = connected && !ended;
+      try {
+        Date.now = () => realNow() + 91 * 86400000;
+        await new Promise((r) => setTimeout(r, 500));
+      } finally {
+        Date.now = realNow;
+      }
+      sse.destroy();
+      const recentIso = new Date(realNow() - 86400000).toISOString();
+      assert(
+        stillOpen && ended && T.trackingLive({ status: 'WEIRD', updatedAt: recentIso }) === false && T.trackingLive({ updatedAt: recentIso }) === false &&
+          ['PENDING', 'CONFIRMED', 'SHIPPING', 'REQUESTED', 'QUOTED', 'ACCEPTED', 'BUYING', 'DELIVERING'].every((st) => T.trackingLive({ status: st }) === true) &&
+          ['COMPLETED', 'CANCELLED', 'REJECTED'].every((st) => T.trackingLive({ status: st, updatedAt: recentIso }) === true) &&
+          T.trackingLive({ status: 'COMPLETED', createdAt: '2020-01-01T00:00:00Z', voucher: { updatedAt: recentIso }, vietqr: { createdAt: recentIso } }) === false &&
+          T.trackingLive({ status: 'COMPLETED', createdAt: '2020-01-01T00:00:00Z', updatedAt: new Date(realNow() + 86400000).toISOString() }) === false,
+        '190. V4.8.2: the customer notification stream is closed at the next heartbeat once the tracking token expires; unknown or missing statuses get no access; voucher/vietqr and future timestamps do not extend the token'
+      );
+    }
+
+    const EXPECTED_ASSERTS = 190;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

@@ -6,6 +6,7 @@
  * Open orders and orders with an open dispute never expire. Shop and Admin logins are not affected.
  */
 const OPEN = ['PENDING', 'CONFIRMED', 'SHIPPING', 'REQUESTED', 'QUOTED', 'ACCEPTED', 'BUYING', 'DELIVERING'];
+const CLOSED = ['COMPLETED', 'CANCELLED', 'REJECTED'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 // timestamps the server itself writes; text typed by a customer or a shop is never read as a date
 const STAMP_KEYS = new Set(['createdAt', 'updatedAt', 'at', 'paidAt', 'customerConfirmedAt', 'customerConfirmedPaidAt', 'refundedFullyAt', 'paymentRevokedAt', 'openedAt', 'resolvedAt', 'quotedAt', 'requestedAt', 'rejectedAt', 'markedAt', 'recordedAt', 'verifiedAt', 'releasedAt']);
@@ -39,7 +40,8 @@ function trackingLive(rec, now = Date.now()) {
   if (!rec) return false;
   if (OPEN.includes(rec.status)) return true;
   if (rec.dispute && rec.dispute.status === 'OPEN') return true;
-  // anything that is not a known open status counts as closed; a closed record without a readable date is expired
+  // an unknown status gets no access at all; a closed record without a readable date is expired
+  if (!CLOSED.includes(rec.status)) return false;
   const last = lastActivity(rec, now);
   return last > 0 && now - last <= tokenDays() * DAY_MS;
 }

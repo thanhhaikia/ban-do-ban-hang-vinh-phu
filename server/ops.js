@@ -311,10 +311,11 @@ async function restoreDb(file, dbPath) {
     fs.closeSync(fd);
     fs.chmodSync(tmp, 0o600);
     verifyBackup(tmp);
-    // phone sessions / OTP challenges from the backup must not come back to life
+    // phone sessions / OTP challenges from the backup must not come back to life, and Telegram alerts that were
+    // waiting when the backup was taken must not be sent again
     const t = new Database(tmp);
     try {
-      for (const table of ['phone_sessions', 'otp_challenges']) {
+      for (const table of ['phone_sessions', 'otp_challenges', 'telegram_outbox']) {
         if (t.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) t.prepare(`DELETE FROM ${table}`).run();
       }
       t.pragma('wal_checkpoint(TRUNCATE)');
