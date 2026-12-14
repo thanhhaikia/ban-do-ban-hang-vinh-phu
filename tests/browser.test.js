@@ -498,6 +498,18 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
       await wp.processOutbox();
       const testOk = sent.some((x) => x.ep === fakeSub.endpoint && x.payload.url === '/?merchant=1');
 
+      // the server forgets this device behind the page's back (Admin removal, password change): the browser lets it go too
+      await p5.evaluate((id) => fetch('/api/shops/me/webpush/remove', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('vp_merchant_token_v1') }, body: JSON.stringify({ id }) }), owner.deviceId);
+      await p5.click('#btnWebpushReload');
+      await p5.waitForFunction(() => window.__unsubs >= 1 && !localStorage.getItem('vp_push_owner_v1'));
+      const idbGone = (await p5.evaluate(() => new Promise((res) => { const r = indexedDB.open('siri-push', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => { const g = r.result.transaction('kv').objectStore('kv').get('device'); g.onsuccess = () => { r.result.close(); res(g.result || null); }; }; }))) === null;
+      await p5.waitForSelector('#btnWebpushOn', { state: 'visible' });
+      const reg2 = p5.waitForResponse((r) => /\/api\/shops\/me\/webpush$/.test(r.url()) && r.request().method() === 'POST');
+      await p5.click('#btnWebpushOn');
+      const forgottenOk = idbGone && (await reg2).status() === 200;
+      await p5.waitForFunction(() => /máy này/.test(document.getElementById('webpushDevices').textContent) && !!localStorage.getItem('vp_push_owner_v1'));
+      await p5.evaluate(() => (window.__unsubs = 0));
+
       // a second tab of the same shop, then sign-out in the first one
       const p6 = await phone.newPage();
       await p6.goto(base + '/');
@@ -533,11 +545,11 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
       const fits = await p5.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
       await phone.close();
       wp.setTransport(null);
-      const all = { guidesOk, cleaned, regOk, onServer, swOk, offShown, idbOn, testOk, idbOff, pageCleared, goneOnServer, lateIgnored, fits, noErr: errors.length === 0 };
+      const all = { guidesOk, cleaned, regOk, onServer, swOk, offShown, idbOn, testOk, forgottenOk, idbOff, pageCleared, goneOnServer, lateIgnored, fits, noErr: errors.length === 0 };
       if (!Object.values(all).every(Boolean)) console.log('DBG B15', JSON.stringify({ all, zalo, iph, errors }));
       assert(
         Object.values(all).every(Boolean),
-        'B15. Web Push on a phone screen against the real server: Zalo and iPhone (not on the home screen) get their own steps and no button; an alert link opened signed out asks to sign in and, once in, says the order is not this shop\'s; turning on registers this browser for this shop and "Gửi thử" reaches it; signing out removes it on the server and in the browser (and the device id the service worker checks), the shop\'s orders and devices leave the page and alerts on screen close, a second tab signs out too and a late order list of the old session is not shown'
+        'B15. Web Push on a phone screen against the real server: Zalo and iPhone (not on the home screen) get their own steps and no button; an alert link opened signed out asks to sign in and, once in, says the order is not this shop\'s; turning on registers this browser for this shop and "Gửi thử" reaches it; a device the server forgot is dropped by the browser too; signing out removes it on the server and in the browser (and the device id the service worker checks), the shop\'s orders and devices leave the page and alerts on screen close, a second tab signs out too and a late order list of the old session is not shown'
       );
     }
 

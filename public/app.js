@@ -3320,9 +3320,9 @@
       });
       clearAlertCodes();
       clearMerchantPrivateView();
-      pushOwnerCheck(String(data.shop.id));
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
+      pushOwnerCheck(String(data.shop.id));
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
       if (data.mustChangePassword) {
         window.alert('Mật khẩu của bạn quá ngắn. Vui lòng vào Hồ sơ cửa hàng để đổi mật khẩu mới (tối thiểu 10 ký tự).');
@@ -3394,9 +3394,9 @@
 
       clearAlertCodes();
       clearMerchantPrivateView();
-      pushOwnerCheck(String(data.shop.id));
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
+      pushOwnerCheck(String(data.shop.id));
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
       updateMerchantHeaderButton();
 
@@ -4044,29 +4044,45 @@
     }
   };
   // the service worker reads the device id from IndexedDB: an alert written for another registration shows no details
+  // a write that has not finished within 1.5 s is aborted, so it can never land after a newer one
   function idbDevice(id) {
     return new Promise((resolve) => {
+      let tx = null;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try {
+          if (tx) tx.abort();
+        } catch (_) {}
+        finish();
+      }, 1500);
       try {
         const r = indexedDB.open('siri-push', 1);
         r.onupgradeneeded = () => r.result.createObjectStore('kv');
-        r.onerror = () => resolve();
+        r.onerror = r.onblocked = finish;
         r.onsuccess = () => {
           const db = r.result;
+          if (done) return db.close();
           try {
-            const tx = db.transaction('kv', 'readwrite');
+            tx = db.transaction('kv', 'readwrite');
             if (id) tx.objectStore('kv').put(id, 'device');
             else tx.objectStore('kv').delete('device');
             tx.oncomplete = tx.onerror = tx.onabort = () => {
               db.close();
-              resolve();
+              finish();
             };
           } catch (_) {
             db.close();
-            resolve();
+            finish();
           }
         };
       } catch (_) {
-        resolve();
+        finish();
       }
     });
   }
@@ -4075,15 +4091,17 @@
     if (o) localStorage.setItem(PUSH_OWNER_KEY, JSON.stringify(o));
     else localStorage.removeItem(PUSH_OWNER_KEY);
     if (typeof indexedDB === 'undefined') return Promise.resolve();
-    // writes are applied strictly in order, so a slow older write can never land after a newer one
-    const write = (idbChain = idbChain.then(() => idbDevice(o ? o.deviceId : null)));
-    return Promise.race([write, new Promise((r) => setTimeout(r, 1500))]);
+    // writes run strictly in order and the step waits for its own write (done or aborted) before giving up the lock
+    const write = idbChain.then(() => idbDevice(o ? o.deviceId : null));
+    idbChain = write.catch(() => {});
+    return idbChain;
   }
   // turning on, turning off, signing out and switching shop run one after another: an older step never undoes a newer one
   // other tabs of this browser too: they share one push address, so the steps also take a browser-wide lock
   let pushChain = Promise.resolve();
   function pushSerial(fn) {
-    const step = () => (navigator.locks && navigator.locks.request ? navigator.locks.request('siri-push', () => fn()) : fn());
+    const locks = window.isSecureContext && navigator.locks && navigator.locks.request ? navigator.locks : null;
+    const step = () => (locks ? locks.request('siri-push', () => fn()) : fn());
     const run = pushChain.then(step);
     pushChain = run.catch(() => {});
     return run;
@@ -4244,11 +4262,23 @@
   async function loadWebpushStatus() {
     if (!document.getElementById('webpushStatus') || !state.merchantToken) return;
     const token = state.merchantToken;
+    const ownerBefore = pushOwner();
     try {
       const [st, sub] = await Promise.all([apiRequest('/api/shops/me/webpush', { auth: true }), browserPushSub()]);
       if (state.merchantToken !== token) return;
       // an address made with an older server key receives nothing either
       webpushHasSub = 'serviceWorker' in navigator ? !!sub && (!st.publicKey || sameKey(sub.options && sub.options.applicationServerKey, b64uToBytes(st.publicKey))) : null;
+      const shopId = String((state.merchantShop && state.merchantShop.id) || '');
+      const owner = pushOwner();
+      // the server no longer knows this browser's device (password changed, Admin removed it, new key): the browser drops it too
+      // (only a device this browser already had before asking: one registered meanwhile is not in this answer yet)
+      if (owner && ownerBefore && ownerBefore.deviceId === owner.deviceId && owner.shopId === shopId && !st.devices.some((d) => d.id === owner.deviceId)) {
+        await pushSerial(() => {
+          const now = pushOwner();
+          if (state.merchantToken === token && now && now.shopId === shopId && now.deviceId === owner.deviceId) return dropBrowserPush();
+        });
+        if (state.merchantToken !== token) return;
+      }
       renderWebpush(st);
     } catch (err) {
       if (state.merchantToken === token && !err.sessionChanged) document.getElementById('webpushStatus').textContent = 'Không tải được trạng thái thông báo: ' + err.message;

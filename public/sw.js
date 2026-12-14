@@ -11,7 +11,9 @@ const PLAIN = { title: 'Siri Nono', body: 'Cửa hàng có thông báo mới. M�
 // the page writes the registration this browser belongs to (IndexedDB is shared with the page)
 // a slow or broken IndexedDB counts as "not this device": the plain text is shown
 function ownDevice() {
-  return Promise.race([readDevice(), new Promise((r) => setTimeout(() => r(null), 1500))]);
+  let timer;
+  const late = new Promise((r) => (timer = setTimeout(() => r(null), 1500)));
+  return Promise.race([readDevice(), late]).finally(() => clearTimeout(timer));
 }
 function readDevice() {
   return new Promise((resolve) => {

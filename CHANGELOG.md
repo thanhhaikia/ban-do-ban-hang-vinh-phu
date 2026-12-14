@@ -2,6 +2,16 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.6
+
+Sửa các điểm nhỏ B và C nêu khi duyệt V4.9.5 (B và C đều đã duyệt V4.9.5 cho thử điện thoại thật với đơn giả).
+
+- **Ghi IndexedDB không thể tới muộn (C)**: lần ghi mã máy quá 1,5 giây bị hủy hẳn (abort), bước đang giữ khóa chờ lần ghi xong hoặc bị hủy rồi mới nhả khóa. Hàng đợi ghi có bắt lỗi (B).
+- **Máy chủ đã quên máy này (C)**: cùng shop đăng nhập lại hoặc tải trạng thái, nếu máy chủ không còn đăng ký của trình duyệt (đổi mật khẩu, Admin gỡ, đổi khóa VAPID) thì trình duyệt hủy luôn đăng ký và mã máy.
+- **Khóa giữa các tab (B)**: chỉ dùng Web Locks trên trang an toàn (HTTPS/localhost).
+- **Hẹn giờ (B, C)**: hẹn giờ chờ IndexedDB ở trang và service worker được xóa khi xong.
+- **Đăng nhập/đăng ký (B)**: kiểm chủ sở hữu trình duyệt sau khi đã gán shop mới.
+
 ## V4.9.5
 
 Sửa góp ý của C cho V4.9.4 (2 P1, 1 P2). C duyệt V4.9.4 cho thử điện thoại thật với đơn giả; các điểm dưới đây C yêu cầu xử lý trước khi mở rộng thương mại.

@@ -4103,7 +4103,7 @@ function assert(cond, msg) {
             const later = (f) => setTimeout(f, 0);
             const idb = { open() { const r = {}; later(() => { r.result = { close() {}, transaction() { return { objectStore() { return { get() { const g = {}; later(() => { g.result = device; if (g.onsuccess) g.onsuccess(); }); return g; } }; } }; } }; if (r.onsuccess) r.onsuccess(); }); return r; } };
             const self = { addEventListener: (n, f) => (L[n] = f), skipWaiting() {}, location: { origin: 'https://sirinono.vn' }, registration: { showNotification: async (t, o) => shown.push({ t, o }) }, clients: { claim: async () => {}, matchAll: async () => (wins || []).map((w) => ({ ...w, postMessage: (m) => posted.push({ to: w.url, m }), focus: async () => {} })), openWindow: async (u) => (opened = u) } };
-            require('vm').runInNewContext(swSrc, { self, indexedDB: idb, URL, setTimeout });
+            require('vm').runInNewContext(swSrc, { self, indexedDB: idb, URL, setTimeout, clearTimeout });
             let wait;
             L.push({ data: { json: () => payload }, waitUntil: (x) => (wait = x) });
             await wait;
