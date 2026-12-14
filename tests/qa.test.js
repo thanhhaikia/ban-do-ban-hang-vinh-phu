@@ -3642,7 +3642,17 @@ function assert(cond, msg) {
           rG.status === 'DEAD' && rG.maybeSent === true && !rowOf('zalo', oG);
         setMeta((m, d) => { d.telegramOutbox.find((x) => x.id === rR.id).nextAt = new Date().toISOString(); });
         await zl.processOutbox();
-        const retriedOk = rowOf('zalo', oR).status === 'SENT';
+        let retriedOk = rowOf('zalo', oR).status === 'SENT';
+        // still mid-send while Zalo is paused: not handed to Telegram, and closed as maybe-sent once the lease ends
+        const oP = await order();
+        const rowP = (d) => d.telegramOutbox.find((y) => y.orderCode === oP.data.order.orderCode && y.channel === 'zalo');
+        setMeta((m, d) => { const x = rowP(d); x.sendingAt = new Date(Date.now() - 5000).toISOString(); x.leaseUntil = new Date(Date.now() + 60000).toISOString(); x.attempts = 1; d.telegramOutbox.forEach((y) => { if (y !== x && y.status === 'PENDING') y.status = 'CANCELLED'; }); m.zaloPaused = { reason: 'QUOTA', since: new Date().toISOString(), detail: 'qa' }; });
+        await zl.processOutbox();
+        const midKept = rowOf('zalo', oP).status === 'PENDING' && !rowOf('telegram', oP);
+        setMeta((m, d) => { rowP(d).leaseUntil = new Date(Date.now() - 1000).toISOString(); m.zaloPaused = null; });
+        await zl.processOutbox();
+        const midOk = midKept && rowOf('zalo', oP).status === 'DEAD' && rowOf('zalo', oP).lastError === 'UNSURE 0 RESTART' && !rowOf('telegram', oP);
+        retriedOk = retriedOk && midOk;
 
         // after a restore Admin enters the month's count from the bot manager before Zalo sends again
         setMeta((m) => { m.zaloPaused = { reason: 'RESTORED', since: new Date().toISOString(), detail: 'qa' }; });
@@ -3708,17 +3718,28 @@ function assert(cond, msg) {
         const hookPost = () => req('/api/zalo/webhook', { method: 'POST', headers: { 'x-bot-api-secret-token': 'qa-zalo-secret-0123456789' }, body: JSON.stringify(zlUpd('m-790', 'u-790', 'xin chao')) });
         const fresh = await hookPost();
         Z7.me = { status: 503, data: { ok: false, error_code: 503, description: 'maintenance' } };
+        T7.me = Z7.me;
         Date.now = () => realNow() + 11 * 60 * 1000;
         await zl.ensureBot();
+        await tg.ensureBot();
         Date.now = () => realNow() + 22 * 60 * 1000;
         await zl.ensureBot();
+        await tg.ensureBot();
         const staleHook = await hookPost();
         const staleCode = await req('/api/shops/me/zalo/link-code', { method: 'POST', headers: H7 });
+        // polling (Telegram here) follows the same rule
+        const gu0 = T7.n('getUpdates');
+        await tg.pollOnce();
+        const gu1 = T7.n('getUpdates');
         Date.now = realNow;
         Z7.me = zlMe('zbot-2', 'Siri Nono QA');
+        T7.me = tgMe(7001, 'qa_siri_bot');
         await zl.ensureBot(true);
+        await tg.ensureBot(true);
+        await tg.pollOnce();
+        const pollOk = gu1 === gu0 && T7.n('getUpdates') === gu1 + 1;
         const freshAgain = await hookPost();
-        const freshOk = fresh.status === 200 && staleHook.status === 503 && staleCode.status === 503 && staleCode.data.code === 'ZALO_BOT_UNVERIFIED' && freshAgain.status === 200;
+        const freshOk = fresh.status === 200 && staleHook.status === 503 && staleCode.status === 503 && staleCode.data.code === 'ZALO_BOT_UNVERIFIED' && freshAgain.status === 200 && pollOk;
         delete process.env.ZALO_WEBHOOK_SECRET;
         if (prevB7 === undefined) delete process.env.PUBLIC_BASE_URL; else process.env.PUBLIC_BASE_URL = prevB7;
         Z7.hook = { status: 200, data: { ok: true, result: true } };
@@ -3735,7 +3756,7 @@ function assert(cond, msg) {
 
         tg.setTransport(null);
         zl.setTransport(null);
-        if (process.env.QA_DBG || !(unsureOk && retriedOk && resumeOk && adminOk && verOk && ttlOk && freshOk && keepOk)) console.log('DBG197', JSON.stringify({ unsureOk, retriedOk, resumeOk, adminOk, verOk, ttlOk, freshOk, keepOk, rs2q: rs2.data.quota, resumeLog, rc: rc.status, rcReady: rc.data.ready, rcLog, tgKeep, tgRefused, rs0: rs0.data, rs2: rs2.status, vBadErr, sw0, sw1, ttlAdm: { c: ttlAdm.hookChanged, r: ttlAdm.ready }, fresh: fresh.status, staleHook: staleHook.status, rX }));
+        if (process.env.QA_DBG || !(unsureOk && retriedOk && resumeOk && adminOk && verOk && ttlOk && freshOk && keepOk)) console.log('DBG197', JSON.stringify({ crashOk, midOk, unsureOk, retriedOk, resumeOk, adminOk, verOk, ttlOk, freshOk, keepOk, rs2q: rs2.data.quota, resumeLog, rc: rc.status, rcReady: rc.data.ready, rcLog, tgKeep, tgRefused, rs0: rs0.data, rs2: rs2.status, vBadErr, sw0, sw1, ttlAdm: { c: ttlAdm.hookChanged, r: ttlAdm.ready }, fresh: fresh.status, staleHook: staleHook.status, gu0, gu1, rX }));
         assert(
           unsureOk && retriedOk && resumeOk && adminOk && verOk && ttlOk && freshOk && keepOk,
           '197. V4.8.7: a send that may have arrived (timeout, cut connection, unclear HTTP 200, accepted without message id, on Zalo and Telegram) is neither resent, handed over nor requeued, while a refused connection is retried; Admin enters the month\'s Zalo count to resume after a restore (audited) and can recheck bot and webhook; a 401 in a Telegram body stops the bot; Zalo\'s documented setWebhook answer is accepted and other outcomes refused; the webhook is re-asked every 30 minutes and registered again when changed outside; the webhook refuses updates when the bot has not been confirmed for 20 minutes; an alert of a replaced bot with no other app stays failed for Admin'

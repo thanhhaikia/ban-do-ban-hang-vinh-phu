@@ -2,6 +2,15 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.9
+
+Sửa 2 điểm B và C nêu ở V4.8.8. Vẫn chỉ kiểm bằng bot giả lập.
+
+- **Tin đang gửi dở không chuyển sang ứng dụng kia (B, C)**: máy chủ chạy lại khi tin còn dấu "đang gửi" mà kênh chính đang lỗi, tạm dừng, hết hạn mức hoặc vừa đổi bot thì tin không chuyển sang Telegram/Zalo; hết thời gian giữ chỗ thì thành "có thể đã tới" như V4.8.8.
+- **Bot chưa xác nhận lại thì không đọc tin (C)**: chế độ hỏi tin định kỳ (polling) cũng chờ bot được nhà cung cấp xác nhận trong 20 phút, giống webhook và cấp mã liên kết.
+- **Nhỏ (B)**: mã tin nhắn rỗng tính là "có thể đã tới"; trạng thái bot luôn có `verifiedAt`.
+- **Test 197** thêm: tin đang gửi dở khi Zalo tạm dừng, polling khi bot quá hạn xác nhận. Đã thử bỏ từng chỗ sửa thì test báo lỗi.
+
 ## V4.8.8
 
 Sửa các điểm B và C nêu ở V4.8.7. Vẫn chỉ kiểm bằng bot giả lập, chưa gửi tin thật.

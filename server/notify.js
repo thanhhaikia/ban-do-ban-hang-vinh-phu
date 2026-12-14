@@ -175,12 +175,12 @@ function createChannel(a) {
     const info = a.botInfo(res);
     const name = info && info.name;
     if (!name || !info.id) {
-      bot = { id: null, username: null, checkedAt: bot.checkedAt, error: `getMe ${errText(res).slice(0, 90)}` };
+      bot = { id: null, username: null, checkedAt: bot.checkedAt, verifiedAt: 0, error: `getMe ${errText(res).slice(0, 90)}` };
       return false;
     }
     const want = env('BOT_USERNAME').replace(/^@/, '');
     if (want && want.toLowerCase() !== name.toLowerCase()) {
-      bot = { id: null, username: null, checkedAt: bot.checkedAt, error: `${ENV}_BOT_USERNAME khác với bot của ${ENV}_BOT_TOKEN` };
+      bot = { id: null, username: null, checkedAt: bot.checkedAt, verifiedAt: 0, error: `${ENV}_BOT_USERNAME khác với bot của ${ENV}_BOT_TOKEN` };
       return false;
     }
     bot = { id: String(info.id), username: name, checkedAt: bot.checkedAt, verifiedAt: Date.now(), error: null };
@@ -492,7 +492,7 @@ function createChannel(a) {
     // without a message id. Such an alert is not sent again, handed over or requeued (no double alerts);
     // the shop still has it in the shop channel and Admin sees it marked.
     const how = String((res.data && res.data.description) || '');
-    if ((res.status === 0 && how !== 'NOT_SENT') || res.status === 502 || res.status === 504 || (res.status === 200 && r.kind === 'retry' && !(res.data && res.data.ok === false)) || (r.kind === 'sent' && r.messageId == null)) {
+    if ((res.status === 0 && how !== 'NOT_SENT') || res.status === 502 || res.status === 504 || (res.status === 200 && r.kind === 'retry' && !(res.data && res.data.ok === false)) || (r.kind === 'sent' && (r.messageId == null || r.messageId === ''))) {
       r = { kind: 'unsure', desc: res.status === 0 ? how : res.status !== 200 ? 'gateway' : r.kind === 'sent' ? 'no message_id' : 'unclear answer' };
     }
     const err = (r.kind === 'unsure' ? `${res.status} ${r.desc}` : a.errText ? a.errText(res) : `${res.status} ${String(r.desc || '')}`.trim()).slice(0, 140);
@@ -712,7 +712,8 @@ function createChannel(a) {
     if (polling || !canSend() || webhookSecret() || Date.now() < pollWaitUntil) return 0;
     polling = true;
     try {
-      if (!(await ready())) return 0;
+      // same rule as the webhook: updates wait until the bot was confirmed recently
+      if (!(await ready()) || !freshBot()) return 0;
       const askedFor = bot.id;
       const res = await safeCall('getUpdates', a.pollRequest(loadDb().meta || {}));
       const p = a.pollResult(res);
@@ -950,7 +951,7 @@ function createChannel(a) {
   function setTransport(fn) {
     if (process.env.NODE_ENV !== 'test') throw new Error('setTransport is for tests only');
     transport = fn;
-    bot = { id: null, username: null, checkedAt: 0, error: null };
+    bot = { id: null, username: null, checkedAt: 0, verifiedAt: 0, error: null };
     hookState = { ok: false, error: null, checkedAt: 0, botId: null };
     lastInfo.clear();
     infoHour = { start: 0, n: 0 };
@@ -994,7 +995,7 @@ function enqueueForNotification(db, notif) {
 // for a test message, and not when the shop already gets everything on both.
 function failover(db, from, m) {
   // nor when it may have arrived already (no answer in time, or accepted without a message id)
-  if (m.event === 'TEST' || m.failoverOf || m.maybeSent || modeOf(db, m.shopId) === 'both') return null;
+  if (m.event === 'TEST' || m.failoverOf || m.maybeSent || m.sendingAt || modeOf(db, m.shopId) === 'both') return null;
   if (Date.now() - Date.parse(m.createdAt) > MAX_AGE_MS) return null;
   for (const c of orderFor(db, m.shopId, channels.filter((x) => x !== from && x.openFor(db, m.shopId)))) {
     const row = c.takeOver(db, m, from.name);
