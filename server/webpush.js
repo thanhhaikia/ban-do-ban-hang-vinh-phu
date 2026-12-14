@@ -71,17 +71,29 @@ function endpointOk(ep) {
   return u.protocol === 'https:' && u.port === '' && !u.username && !u.password && u.hostname === m[1] && hostAllowed(u.hostname);
 }
 
+// a point that is really on the P-256 curve: anything else would only fail later, at every order
+const probe = crypto.createECDH('prime256v1');
+probe.generateKeys();
+function onCurve(p) {
+  try {
+    probe.computeSecret(p);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function subscriptionOk(s) {
   if (!s || typeof s !== 'object' || Array.isArray(s) || !endpointOk(s.endpoint)) return false;
   const k = s.keys;
   if (!k || typeof k !== 'object') return false;
   const p = b64u(k.p256dh, 65);
-  return !!p && p[0] === 4 && !!b64u(k.auth, 16);
+  return !!p && p[0] === 4 && onCurve(p) && !!b64u(k.auth, 16);
 }
 
 const blocked = new net.BlockList();
 for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]]) blocked.addSubnet(a, n, 'ipv4');
-for (const [a, n] of [['::', 128], ['::1', 128], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]]) blocked.addSubnet(a, n, 'ipv6');
+for (const [a, n] of [['::', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]]) blocked.addSubnet(a, n, 'ipv6');
 function isPublicIp(addr) {
   const t = net.isIP(String(addr || ''));
   if (!t) return false;
@@ -119,10 +131,27 @@ const agent = new https.Agent({ lookup: safeLookup, keepAlive: false, maxSockets
 // ---- configuration ----
 const keys = () => ({ pub: env('VAPID_PUBLIC'), priv: env('VAPID_PRIVATE'), subject: env('SUBJECT') });
 const subjectOk = (s) => /^mailto:[^@\s<>]+@([a-z0-9-]+\.)+[a-z]{2,}$/i.test(s) || /^https:\/\/([a-z0-9-]+\.)+[a-z]{2,}(\/\S*)?$/i.test(s);
+// the private key must be the one the public key came from (two keys pasted from different pairs never work)
+let pairSeen = { id: '', ok: false };
+function pairOk(pub, priv) {
+  const id = sha(`${pub}:${priv}`);
+  if (pairSeen.id !== id) {
+    let ok = false;
+    try {
+      const e = crypto.createECDH('prime256v1');
+      e.setPrivateKey(priv);
+      ok = e.getPublicKey().equals(pub);
+    } catch (_) {}
+    pairSeen = { id, ok };
+  }
+  return pairSeen.ok;
+}
+const keysPresent = () => !!(env('VAPID_PUBLIC') || env('VAPID_PRIVATE'));
 function configured() {
   const k = keys();
   const p = b64u(k.pub, 65);
-  return !!p && p[0] === 4 && !!b64u(k.priv, 32) && subjectOk(k.subject);
+  const q = b64u(k.priv, 32);
+  return !!p && p[0] === 4 && !!q && subjectOk(k.subject) && pairOk(p, q);
 }
 // tests and development never reach a real push service unless a transport is injected
 let transport = null;
@@ -160,7 +189,7 @@ let audit = () => {};
 // ---- what the notification says ----
 function buildPayload(db, event, rec, shopId) {
   const shop = shopOf(db, shopId) || {};
-  const details = shop.pushDetails === true;
+  const details = shop.pushDetails === true && !!rec;
   if (event === 'TEST') return { title: 'Siri Nono', body: 'Thông báo thử: máy này đã nhận được thông báo đơn mới.', url: '/?merchant=1', tag: 'siri-test' };
   if (event === 'ERRAND_NEW') {
     return details
@@ -174,12 +203,22 @@ function buildPayload(db, event, rec, shopId) {
 // one notification per order on the phone: a repeat replaces it instead of piling up
 const topicOf = (key) => crypto.createHash('sha256').update(key).digest('base64url').slice(0, 32);
 
+// what the phone shows is decided when it is sent, with the shop's choice at that moment; the stored row never holds
+// the order code or total
+function payloadFor(db, m) {
+  if (m.event === 'TEST') return m.payload;
+  const rec = m.event === 'ORDER_NEW'
+    ? (db.orders || []).find((o) => o.orderCode === m.orderCode && o.shopId === m.shopId)
+    : (db.errands || []).find((e) => e.code === m.orderCode && e.shopId === m.shopId);
+  return JSON.stringify({ ...buildPayload(db, m.event, rec || null, m.shopId), tag: m.topic });
+}
+
 function push(db, shopId, sub, event, code, payload) {
   const dedupeKey = event === 'TEST' ? `TEST:${NAME}:${shopId}:${sub.id}:${Date.now()}` : `${event}:${NAME}:${shopId}:${sub.id}:${code}`;
   const dup = rows(db).find((m) => m.dedupeKey === dedupeKey);
   if (dup) return dup;
   const topic = topicOf(event === 'TEST' ? dedupeKey : `${event}:${shopId}:${code}`);
-  const row = { id: `wpo_${crypto.randomBytes(8).toString('hex')}`, channel: NAME, dedupeKey, shopId, subId: sub.id, event, orderCode: code || '', payload: JSON.stringify({ ...payload, tag: payload.tag || topic }), topic, status: 'PENDING', attempts: 0, nextAt: nowIso(), leaseUntil: null, sendingAt: null, lastError: null, createdAt: nowIso(), updatedAt: nowIso() };
+  const row = { id: `wpo_${crypto.randomBytes(8).toString('hex')}`, channel: NAME, dedupeKey, shopId, subId: sub.id, sv: Number(sub.sv) || 0, event, orderCode: code || '', payload: JSON.stringify({ ...payload, tag: payload.tag || topic }), topic, status: 'PENDING', attempts: 0, nextAt: nowIso(), leaseUntil: null, sendingAt: null, lastError: null, createdAt: nowIso(), updatedAt: nowIso() };
   allOutbox(db).push(row);
   return row;
 }
@@ -194,7 +233,7 @@ function enqueueForNotification(db, notif) {
     const rec = event === 'ORDER_NEW' ? (db.orders || []).find((o) => o.id === notif.orderId) : (db.errands || []).find((e) => e.id === notif.orderId);
     if (!rec) return [];
     const code = rec.orderCode || rec.code;
-    const payload = buildPayload(db, event, rec, shopId);
+    const payload = buildPayload(db, event, null, shopId);
     return subsOf(db, shopId).filter((s) => subLive(db, s)).map((s) => push(db, shopId, s, event, code, payload));
   } catch (_) {
     return []; // an alert must never break an order
@@ -203,13 +242,15 @@ function enqueueForNotification(db, notif) {
 
 function enqueueTest(db, shopId, subId) {
   const payload = buildPayload(db, 'TEST', null, shopId);
-  return subsOf(db, shopId).filter((s) => subLive(db, s) && (!subId || s.id === subId)).map((s) => push(db, shopId, s, 'TEST', '', payload));
+  return subsOf(db, shopId).filter((s) => subLive(db, s) && s.id === subId).map((s) => push(db, shopId, s, 'TEST', '', payload));
 }
 
 function stale(db, m) {
   const sub = allSubs(db).find((s) => s.id === m.subId);
   if (!sub) return 'DEVICE_REMOVED';
   if (sub.shopId !== m.shopId) return 'DEVICE_MOVED';
+  // registered again (new keys, password or server key) after this alert was written: not sent with the new keys
+  if ((Number(sub.sv) || 0) !== (Number(m.sv) || 0)) return 'DEVICE_RENEWED';
   if (!subLive(db, sub)) return 'SHOP_OR_DEVICE_INACTIVE';
   return '';
 }
@@ -235,19 +276,30 @@ function classifyError(e) {
   }
   const code = String((e && (e.code || (e.cause && e.cause.code))) || '');
   if (code === 'UNSAFE_ADDRESS') return { kind: 'blocked', err: 'UNSAFE_ADDRESS' };
+  // encryption refused the keys: nothing went out, and it would fail the same way again
+  if (code.startsWith('ERR_CRYPTO_')) return { kind: 'dead', err: `0 ${code} NOT_SENT` };
   // refused before anything was sent: safe to try again
   if (['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EADDRNOTAVAIL'].includes(code)) return { kind: 'retry', err: `0 ${code} NOT_SENT` };
   return { kind: 'unsure', err: `0 ${/timeout/i.test(String(e && e.message)) ? 'TIMEOUT' : code || 'NETWORK'}` };
 }
 
-async function deliver(sub, m) {
+const MIN_TTL_S = 30;
+const ttlLeft = (m) => Math.floor((MAX_AGE_MS - (Date.now() - Date.parse(m.createdAt))) / 1000);
+
+async function deliver(sub, m, payload) {
   if (!endpointOk(sub.endpoint)) return { kind: 'blocked', err: 'BAD_ENDPOINT' };
-  const ttl = Math.max(60, Math.floor((MAX_AGE_MS - (Date.now() - Date.parse(m.createdAt))) / 1000));
-  const opts = { TTL: ttl, urgency: m.event === 'TEST' ? 'normal' : 'high', topic: m.topic, timeout: HTTP_TIMEOUT_MS };
+  const opts = { TTL: ttlLeft(m), urgency: m.event === 'TEST' ? 'normal' : 'high', topic: m.topic, timeout: HTTP_TIMEOUT_MS };
   const target = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } };
+  const k = keys();
+  const vapidDetails = { subject: k.subject, publicKey: k.pub, privateKey: k.priv };
+  // build (encrypt and sign) first: a failure here happened before anything was sent
   try {
-    const k = keys();
-    const res = transport ? await transport(target, m.payload, opts) : await webpushLib.sendNotification(target, m.payload, { ...opts, agent, vapidDetails: { subject: k.subject, publicKey: k.pub, privateKey: k.priv } });
+    webpushLib.generateRequestDetails(target, payload, { ...opts, vapidDetails });
+  } catch (e) {
+    return { kind: 'dead', err: `0 ${String((e && e.code) || 'BAD_REQUEST')} NOT_SENT` };
+  }
+  try {
+    const res = transport ? await transport(target, payload, opts) : await webpushLib.sendNotification(target, payload, { ...opts, agent, vapidDetails });
     const s = Number(res && res.statusCode);
     // 201/202: the push service took it (not proof that the phone showed it)
     if (s >= 200 && s < 300) return { kind: 'sent', status: s };
@@ -299,9 +351,17 @@ async function processOutbox() {
     if (dirty) saveDb(db);
 
     for (const id of due) {
+      // switched off or keys changed while this round was running: nothing more goes out
+      if (!canSend()) break;
       db = loadDb();
       let m = rows(db).find((x) => x.id === id);
       if (!m || m.status !== 'PENDING') continue;
+      if (ttlLeft(m) < MIN_TTL_S) {
+        Object.assign(m, { status: 'DEAD', lastError: 'EXPIRED', leaseUntil: null, updatedAt: nowIso() });
+        out.dead += 1;
+        saveDb(db);
+        continue;
+      }
       const why = stale(db, m);
       if (why) {
         Object.assign(m, { status: 'CANCELLED', lastError: why, leaseUntil: null, updatedAt: nowIso() });
@@ -311,12 +371,14 @@ async function processOutbox() {
       }
       const sub = allSubs(db).find((s) => s.id === m.subId);
       const sentTo = sub.endpointHash;
+      const sentSv = Number(sub.sv) || 0;
+      const payload = payloadFor(db, m);
       m.attempts += 1;
       m.leaseUntil = new Date(Date.now() + LEASE_MS).toISOString();
       m.sendingAt = nowIso();
       m.updatedAt = nowIso();
       saveDb(db);
-      const r = await deliver(sub, m);
+      const r = await deliver(sub, m, payload);
       db = loadDb();
       m = rows(db).find((x) => x.id === id);
       if (m) m.sendingAt = null;
@@ -325,7 +387,7 @@ async function processOutbox() {
         continue;
       }
       // what the push service said about the device counts only for the device still registered under it
-      const subNow = allSubs(db).find((s) => s.id === m.subId && s.endpointHash === sentTo);
+      const subNow = allSubs(db).find((s) => s.id === m.subId && s.endpointHash === sentTo && (Number(s.sv) || 0) === sentSv);
       const fin = (status, err, extra) => Object.assign(m, { status, lastError: err ? String(err).slice(0, 160) : null, leaseUntil: null, updatedAt: nowIso() }, extra || {});
       if (r.kind === 'sent') {
         fin('SENT', null, { sentAt: nowIso(), httpStatus: r.status });
@@ -393,6 +455,7 @@ function adminSummary(db) {
   }
   return {
     configured: configured(),
+    keyProblem: keysPresent() && !configured(),
     enabled: enabled(),
     sending: canSend(),
     pilotShops: pilotShops().includes('*') ? '*' : pilotShops().length,
@@ -429,19 +492,29 @@ function registerRoutes(app, deps) {
     if (!subscriptionOk(s)) return res.status(400).json({ error: 'Đăng ký thông báo không hợp lệ. Hãy mở bằng Chrome, Safari, Firefox hoặc Edge rồi thử lại.', code: 'WEBPUSH_BAD_SUBSCRIPTION' });
     const hash = sha(`ep:${s.endpoint}`);
     const label = (typeof b.label === 'string' ? b.label : '').replace(/[\u0000-\u001f\u007f<>"'`]/g, '').trim().slice(0, 60) || 'Máy chưa đặt tên';
+    // every check first, then the changes: a refused registration changes nothing
+    const others = allSubs(db).filter((x) => x.endpointHash === hash && x.shopId !== shop.id);
+    let sub = allSubs(db).find((x) => x.endpointHash === hash && x.shopId === shop.id);
+    // registrations made before a new server key or password can never be used again: they do not take a place
+    const unusable = subsOf(db, shop.id).filter((x) => x !== sub && (x.vapidFp !== vapidFp() || Number(x.tv) !== tvOf(shop)));
+    if (!sub && subsOf(db, shop.id).length - unusable.length >= MAX_DEVICES) {
+      return res.status(409).json({ error: `Mỗi cửa hàng nhận thông báo trên tối đa ${MAX_DEVICES} máy. Hãy gỡ bớt một máy trong danh sách.`, code: 'WEBPUSH_MAX_DEVICES' });
+    }
+    if (unusable.length) {
+      removeSubs(db, (x) => unusable.includes(x));
+      audit(db, { actor: 'system', action: 'WEBPUSH_DEVICE_EXPIRED', shopId: shop.id, detail: `${unusable.length} device(s) registered with an old server key or password` });
+    }
     // the browser belonged to another shop (shared phone): it stops getting that shop's orders
-    for (const o of allSubs(db).filter((x) => x.endpointHash === hash && x.shopId !== shop.id)) {
+    for (const o of others) {
       removeSubs(db, (x) => x.id === o.id);
       audit(db, { actor: 'system', action: 'WEBPUSH_DEVICE_MOVED', shopId: o.shopId, detail: `device ${o.id} registered by another shop` });
     }
-    let sub = allSubs(db).find((x) => x.endpointHash === hash);
-    if (!sub && subsOf(db, shop.id).length >= MAX_DEVICES) {
-      return res.status(409).json({ error: `Mỗi cửa hàng nhận thông báo trên tối đa ${MAX_DEVICES} máy. Hãy gỡ bớt một máy trong danh sách.`, code: 'WEBPUSH_MAX_DEVICES' });
-    }
     const fresh = { shopId: shop.id, tv: tvOf(shop), vapidFp: vapidFp(), endpointHash: hash, endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth, label, updatedAt: nowIso() };
-    if (sub) Object.assign(sub, fresh);
-    else {
-      sub = { id: `wps_${crypto.randomBytes(8).toString('hex')}`, ...fresh, createdAt: nowIso(), lastOkAt: null, lastError: null };
+    if (sub) {
+      const renewed = sub.p256dh !== fresh.p256dh || sub.auth !== fresh.auth || Number(sub.tv) !== fresh.tv || sub.vapidFp !== fresh.vapidFp;
+      Object.assign(sub, fresh, renewed ? { sv: (Number(sub.sv) || 0) + 1 } : {});
+    } else {
+      sub = { id: `wps_${crypto.randomBytes(8).toString('hex')}`, ...fresh, sv: 0, createdAt: nowIso(), lastOkAt: null, lastError: null };
       allSubs(db).push(sub);
     }
     audit(db, { actor: 'shop', action: 'WEBPUSH_SUBSCRIBED', shopId: shop.id, detail: `device ${sub.id} (${label})` });
@@ -481,9 +554,12 @@ function registerRoutes(app, deps) {
     const db = loadDb();
     const shop = gate(req, res, db);
     if (!shop) return;
+    // one chosen device at a time
     const id = req.body && typeof req.body.id === 'string' ? req.body.id : null;
+    if (!id) return res.status(400).json({ error: 'Chọn máy cần gửi thử.', code: 'WEBPUSH_BAD_DEVICE' });
     const queued = enqueueTest(db, shop.id, id);
-    if (!queued.length) return res.status(409).json({ error: 'Chưa có máy nào đang nhận thông báo.', code: 'WEBPUSH_NO_DEVICE' });
+    if (!queued.length) return res.status(409).json({ error: 'Máy này chưa nhận thông báo.', code: 'WEBPUSH_NO_DEVICE' });
+    audit(db, { actor: 'shop', action: 'WEBPUSH_TEST', shopId: shop.id, detail: `device ${id}` });
     saveDb(db);
     res.json({ ok: true, queued: queued.length });
   });

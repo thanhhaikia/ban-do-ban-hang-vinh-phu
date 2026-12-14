@@ -3793,14 +3793,15 @@ function assert(cond, msg) {
         setKeys(vk);
         const sent = [];
         const plan = new Map();
-        wp.setTransport(async (target, payload, opts) => {
+        const fakeT = async (target, payload, opts) => {
           sent.push({ ep: target.endpoint, payload: JSON.parse(payload), opts });
           const q = plan.get(target.endpoint);
           const nx = q && q.shift();
           if (nx instanceof Error) throw nx;
           if (nx && nx.statusCode >= 300) throw new wpLib.WebPushError('Received unexpected response code', nx.statusCode, nx.headers || {}, '', target.endpoint);
           return nx || { statusCode: 201 };
-        });
+        };
+        wp.setTransport(fakeT);
         const sentTo = (sb) => sent.filter((x) => x.ep === sb.endpoint).length;
         process.env.WEBPUSH_PILOT_SHOPS = '';
         const np = await sub(subOf(FCM + 'p0'), 'x');
@@ -3913,9 +3914,10 @@ function assert(cond, msg) {
         const moveOk = mv.status === 200 && subsDb().filter((x) => x.endpoint === A.endpoint).length === 1 && subsDb().find((x) => x.endpoint === A.endpoint).shopId === s22.data.shop.id && w8.status === 'CANCELLED' && w8.lastError === 'DEVICE_REMOVED' && sentTo(A) === nA8 && (await W('')).data.devices.length === 4;
 
         // test message, removing a device by id and by this browser's endpoint
-        const tst = await W('/test', { method: 'POST', body: '{}' });
+        const tst0 = await W('/test', { method: 'POST', body: '{}' });
+        const tst = await W('/test', { method: 'POST', body: JSON.stringify({ id: (await W('')).data.devices[0].id }) });
         await wp.processOutbox();
-        const testOk = tst.status === 200 && tst.data.queued === 4 && sent.slice(-4).every((x) => /Thông báo thử/.test(x.payload.body) && x.opts.urgency === 'normal');
+        const testOk = tst0.status === 400 && tst.status === 200 && tst.data.queued === 1 && sent.slice(-1).every((x) => /Thông báo thử/.test(x.payload.body) && x.opts.urgency === 'normal') && store.loadDb().auditLogs.slice(0, 5).some((l) => l.action === 'WEBPUSH_TEST');
         const devs = (await W('')).data.devices;
         const rmId = await W('/remove', { method: 'POST', body: JSON.stringify({ id: devs[devs.length - 1].id }) });
         const rmEp = await W('/remove', { method: 'POST', body: JSON.stringify({ endpoint: B.endpoint }) });
@@ -3958,6 +3960,116 @@ function assert(cond, msg) {
         const pw3 = await req('/api/shops/me', { method: 'PATCH', headers: H2, body: JSON.stringify({ password: 'Matkhau-v44-moi3', currentPassword: 'Matkhau-v44-moi2' }) });
         const pwOk = pw3.status === 200 && !subsDb().some((x) => x.shopId === v44Shop) && store.loadDb().auditLogs.slice(0, 10).some((l) => l.action === 'WEBPUSH_REVOKED');
 
+
+        // ---- 199: V4.9.1 fixes from B and C ----
+        const H3 = { Authorization: 'Bearer ' + pw3.data.token };
+        const W3 = (p, o = {}) => req('/api/shops/me/webpush' + p, { headers: H3, ...o });
+        const auditN = (a) => store.loadDb().auditLogs.filter((l) => l.action === a).length;
+        const rowOfSub = (o, sb) => { const sid = (subsDb().find((x) => x.endpoint === sb.endpoint) || {}).id; return wbox().find((m) => m.orderCode === o.data.order.orderCode && m.subId === sid); };
+        cancelLeft();
+
+        // a key that is not a point on the curve is refused when registering
+        const zeroKey = Buffer.concat([Buffer.from([4]), Buffer.alloc(64)]).toString('base64url');
+        const curveOk = (await sub({ endpoint: FCM + 'zero', keys: { p256dh: zeroKey, auth: authKey() } }, 'z', H3)).status === 400 && !wp.subscriptionOk({ endpoint: FCM + 'zero', keys: { p256dh: zeroKey, auth: authKey() } });
+
+        // a shop with 5 devices registering another shop's browser is refused and changes nothing
+        for (let i = 1; i <= 5; i += 1) await sub(subOf(FCM + 's22-' + i), 'B' + i, H22);
+        const X = subOf(FCM + 'shared-X');
+        await sub(X, 'Máy X', H3);
+        const movedBefore = auditN('WEBPUSH_DEVICE_MOVED');
+        const full = await sub(X, 'Máy X', H22);
+        const fullOk = full.status === 409 && full.data.code === 'WEBPUSH_MAX_DEVICES' && subsDb().find((x) => x.endpoint === X.endpoint).shopId === v44Shop && auditN('WEBPUSH_DEVICE_MOVED') === movedBefore;
+
+        // after a new server key the old registrations do not take a place
+        const k3 = wpLib.generateVAPIDKeys();
+        setKeys(k3);
+        const freed = await sub(subOf(FCM + 's22-new'), 'B new', H22);
+        const freeOk = freed.status === 200 && subsDb().filter((x) => x.shopId === s22.data.shop.id).length === 1 && auditN('WEBPUSH_DEVICE_EXPIRED') >= 1;
+        setKeys(vk);
+
+        // registered again with new keys: the waiting alert is not sent with them
+        const oR = await order();
+        const before = sentTo(X);
+        X.keys = { p256dh: ecdh(), auth: authKey() };
+        await sub(X, 'Máy X', H3);
+        await wp.processOutbox();
+        const renewOk = rowOfSub(oR, X).status === 'CANCELLED' && rowOfSub(oR, X).lastError === 'DEVICE_RENEWED' && sentTo(X) === before && subsDb().find((x) => x.endpoint === X.endpoint).sv === 1;
+
+        // a 410 answering the old registration does not remove the one registered meanwhile
+        const oG = await order();
+        wp.setTransport(async (target, payload, opts) => {
+          sent.push({ ep: target.endpoint, payload: JSON.parse(payload), opts });
+          X.keys = { p256dh: ecdh(), auth: authKey() };
+          await sub(X, 'Máy X', H3);
+          throw new wpLib.WebPushError('Received unexpected response code', 410, {}, '', target.endpoint);
+        });
+        await wp.processOutbox();
+        wp.setTransport(fakeT);
+        const xNow = subsDb().find((x) => x.endpoint === X.endpoint);
+        const g = wbox().find((m) => m.orderCode === oG.data.order.orderCode);
+        const keepOk = g.status === 'CANCELLED' && /410/.test(g.lastError) && !!xNow && xNow.sv === 2 && xNow.p256dh === X.keys.p256dh;
+
+        // the shop's choice at sending time decides what the phone shows; the stored row never has the code or total
+        await W3('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: true }) });
+        const oP = await order();
+        const storedP = rowOfSub(oP, X).payload;
+        await W3('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: false }) });
+        await wp.processOutbox();
+        const pOff = sent[sent.length - 1].payload;
+        await W3('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: true }) });
+        const oP2 = await order();
+        await wp.processOutbox();
+        const pOn = sent[sent.length - 1].payload;
+        await W3('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: false }) });
+        const privOk = !storedP.includes(oP.data.order.orderCode) && pOff.url === '/?merchant=1' && !JSON.stringify(pOff).includes(oP.data.order.orderCode) && pOn.body.includes('#' + oP2.data.order.orderCode) && rowOfSub(oP, X).status === 'SENT';
+
+        // keys the encryption refuses: nothing sent, final, not "may have arrived"
+        const oC = await order();
+        setMeta((m, d) => { d.pushSubscriptions.find((x) => x.endpoint === X.endpoint).p256dh = zeroKey; });
+        const nC = sentTo(X);
+        await wp.processOutbox();
+        const rc = rowOfSub(oC, X);
+        const cryptoOk = rc.status === 'DEAD' && !rc.maybeSent && /ERR_CRYPTO/.test(rc.lastError) && sentTo(X) === nC;
+        X.keys = { p256dh: ecdh(), auth: authKey() };
+        await sub(X, 'Máy X', H3);
+
+        // the 24-hour limit is checked right before sending
+        const oE = await order();
+        setMeta((m, d) => { const x = d.telegramOutbox.find((y) => y.id === rowOfSub(oE, X).id); x.createdAt = new Date(Date.now() - 24 * 3600 * 1000 + 10000).toISOString(); });
+        const nE = sentTo(X);
+        await wp.processOutbox();
+        const expOk = rowOfSub(oE, X).status === 'DEAD' && rowOfSub(oE, X).lastError === 'EXPIRED' && sentTo(X) === nE;
+
+        // switched off in the middle of a round: the rest waits
+        const Y = subOf(FCM + 'second-Y');
+        await sub(Y, 'Máy Y', H3);
+        const oM = await order();
+        let calls = 0;
+        wp.setTransport(async (target, payload, opts) => { calls += 1; process.env.WEBPUSH_ENABLED = '0'; return fakeT(target, payload, opts); });
+        await wp.processOutbox();
+        const midRows = rowsOf(oM).map((m) => m.status).sort().join(',');
+        delete process.env.WEBPUSH_ENABLED;
+        wp.setTransport(fakeT);
+        await wp.processOutbox();
+        const midOk = calls === 1 && midRows === 'PENDING,SENT' && rowsOf(oM).every((m) => m.status === 'SENT');
+
+        // a private key from another pair: off, and Admin is told
+        setKeys({ publicKey: vk.publicKey, privateKey: k2.privateKey });
+        const adBad = (await req('/api/admin/webpush', { headers: admH })).data;
+        const pairOk = adBad.configured === false && adBad.keyProblem === true && (await W3('')).data.publicKey === null;
+        setKeys(vk);
+        const adGood = (await req('/api/admin/webpush', { headers: admH })).data;
+
+        // old IPv4-compatible IPv6 addresses are refused too
+        const ip6Ok = !wp.isPublicIp('::127.0.0.1') && !wp.isPublicIp('::a00:1') && wp.isPublicIp('142.250.66.10') && wp.isPublicIp('2a00:1450:4001::200e');
+
+        const all199 = { curveOk, fullOk, freeOk, renewOk, keepOk, privOk, cryptoOk, expOk, midOk, pairOk: pairOk && adGood.keyProblem === false, ip6Ok };
+        if (process.env.QA_DBG || !Object.values(all199).every(Boolean)) console.log('DBG199', JSON.stringify(all199));
+        assert(
+          Object.values(all199).every(Boolean),
+          '199. V4.9.1 Web Push fixes: keys off the curve refused; a full shop cannot take another shop\'s browser; old-key devices free their place; re-registering cancels alerts written for the old keys and an old 410 does not remove the new registration; lock-screen details follow the shop\'s choice at sending time; refused encryption is final and not "may have arrived"; 24-hour limit and switch-off checked before each send; mismatched VAPID pair is off and shown to Admin; IPv4-compatible IPv6 refused'
+        );
+
         wp.setTransport(null);
         for (const k of ['VAPID_PUBLIC', 'VAPID_PRIVATE', 'SUBJECT', 'PILOT_SHOPS']) delete process.env['WEBPUSH_' + k];
         const all = { offOk, pilotOk, validOk, hideOk, minimalOk, detailOk, goneOk, unsureOk, retryOk, termOk, restartOk, maxOk, moveOk, testOk, removeOk, keyOk, offOk2, adminOk, restoreOk, pwOk };
@@ -3969,7 +4081,7 @@ function assert(cond, msg) {
       }
     }
 
-    const EXPECTED_ASSERTS = 198;
+    const EXPECTED_ASSERTS = 199;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

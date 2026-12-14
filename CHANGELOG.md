@@ -2,6 +2,21 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.1
+
+Sửa các điểm B và C nêu ở V4.9.0 (Web Push, phần máy chủ). Nút bật trên Kênh Chủ Shop, hướng dẫn iPhone và thử trên điện thoại thật chuyển sang V4.9.2. Vẫn chỉ kiểm bằng dịch vụ thông báo giả lập.
+
+- **Đủ 5 máy không lấy được máy của shop khác (B, C)**: kiểm mọi điều kiện trước khi sửa dữ liệu. Shop đã đủ 5 máy đăng ký trùng trình duyệt của shop khác thì bị từ chối và shop kia giữ nguyên máy.
+- **Máy đăng ký trước khi đổi khóa VAPID hoặc đổi mật khẩu không còn chiếm chỗ (B)**: được dọn khi shop đăng ký máy mới.
+- **Khóa trình duyệt phải là điểm thật trên đường cong P-256 (B)**. Mã hóa bị từ chối thì tin dừng hẳn, ghi "chưa gửi", không còn ghi "có thể đã tới".
+- **Phiên bản đăng ký (C)**: đăng ký lại cùng trình duyệt với khóa mới thì tin đang chờ của lần đăng ký cũ bị hủy (`DEVICE_RENEWED`). Dịch vụ thông báo trả 404/410 cho lần gửi cũ không xóa đăng ký mới.
+- **Hiện chi tiết trên màn hình khóa theo lựa chọn lúc gửi (C)**: hàng chờ chỉ lưu nội dung "Cửa hàng có đơn mới". Mã đơn, tổng tiền được thêm lúc gửi, chỉ khi shop còn bật hiện chi tiết.
+- **Kiểm ngay trước mỗi lần gửi (C)**: công tắc tắt, khóa VAPID và hạn 24 giờ. Còn dưới 30 giây thì tin hết hạn, không gửi với thời hạn tối thiểu 60 giây như trước.
+- **Khóa VAPID (B, C)**: khóa riêng không khớp khóa công khai thì Web Push tắt, `/admin` báo rõ.
+- **Nhỏ**: gửi thử phải chọn một máy, có ghi nhật ký `WEBPUSH_TEST` (B, C); chặn địa chỉ IPv6 dạng `::a.b.c.d` (B); `/admin` ghi "Dịch vụ thông báo đã nhận" thay cho "Đã gửi" (C).
+- **Chưa làm**: ràng buộc UNIQUE trong SQLite cho `endpointHash` / `dedupeKey` (C). Cách ghi hiện tại thêm dòng mới trước khi xóa dòng cũ trong cùng giao dịch, nên ràng buộc này sẽ làm hỏng việc chuyển máy giữa hai shop. Mã ứng dụng đã bảo đảm không trùng, Test 198 có kiểm.
+- **Test 199** kiểm các điểm trên.
+
 ## V4.9.0
 
 Thông báo đơn mới trên trình duyệt (Web Push) cho chủ shop, phần máy chủ và Admin. Thiết kế theo góp ý của B và C. Nút bật trên Kênh Chủ Shop, hướng dẫn iPhone và thử trên điện thoại thật nằm ở V4.9.1. Mới kiểm bằng dịch vụ thông báo giả lập.
