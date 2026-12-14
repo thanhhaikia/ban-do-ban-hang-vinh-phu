@@ -493,6 +493,11 @@ module.exports = function registerV462Routes(app, deps) {
       if (tg.pollError) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `Máy chủ không nhận được tin từ ${L} (${tg.pollError.error}): shop chưa liên kết được`, at: tg.pollError.since });
       if (tg.oldestPendingAt && Date.now() - Date.parse(tg.oldestPendingAt) > 10 * 60 * 1000) system.push({ type: `${T}_BACKLOG`, severity: 'medium', detail: `${tg.pending} thông báo ${L} đang chờ, lâu nhất từ ${tg.oldestPendingAt}`, at: tg.oldestPendingAt });
     }
+    {
+      const wp = require('./webpush').adminSummary(db);
+      if (wp.sending && wp.dead) system.push({ type: 'WEBPUSH_FAILED', severity: 'medium', detail: `${wp.dead} thông báo trên trình duyệt cho shop không gửi được trong 24 giờ qua (xem mục Web Push)`, at: null });
+      if (wp.sending && wp.oldestPendingAt && Date.now() - Date.parse(wp.oldestPendingAt) > 10 * 60 * 1000) system.push({ type: 'WEBPUSH_BACKLOG', severity: 'medium', detail: `${wp.pending} thông báo trên trình duyệt đang chờ, lâu nhất từ ${wp.oldestPendingAt}`, at: wp.oldestPendingAt });
+    }
     items.sort((a, b) => sev[a.severity] - sev[b.severity] || String(a.at).localeCompare(String(b.at)));
     const counts = {};
     for (const i of items) for (const x of i.issues) counts[x.type] = (counts[x.type] || 0) + 1;

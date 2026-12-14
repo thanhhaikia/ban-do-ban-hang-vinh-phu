@@ -2,6 +2,21 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.0
+
+Thông báo đơn mới trên trình duyệt (Web Push) cho chủ shop, phần máy chủ và Admin. Thiết kế theo góp ý của B và C. Nút bật trên Kênh Chủ Shop, hướng dẫn iPhone và thử trên điện thoại thật nằm ở V4.9.1. Mới kiểm bằng dịch vụ thông báo giả lập.
+
+- **Bật bằng khóa VAPID**: `WEBPUSH_VAPID_PUBLIC`, `WEBPUSH_VAPID_PRIVATE`, `WEBPUSH_SUBJECT` (tạo bằng `npm run vapid-keys`, không đưa vào git). Thiếu khóa thì tắt. `WEBPUSH_PILOT_SHOPS` trống thì không shop nào dùng được, `*` mở cho mọi shop đã duyệt; `WEBPUSH_ENABLED=0` tắt nhanh.
+- **Mỗi shop tối đa 5 máy**. Một trình duyệt chỉ thuộc một shop: shop khác bật trên cùng máy thì shop cũ mất máy đó, tin đang chờ của shop cũ không gửi tới máy này nữa.
+- **Mất hiệu lực khi**: đổi mật khẩu, shop bị tạm ngưng/từ chối, Admin gỡ, đổi khóa VAPID, khôi phục dữ liệu, dịch vụ thông báo báo máy không còn (404/410).
+- **Chống lợi dụng máy chủ**: chỉ gửi tới máy chủ thông báo của Google, Apple, Mozilla, Microsoft qua HTTPS cổng 443; không chấp nhận địa chỉ IP, cổng khác, tên đăng nhập trong địa chỉ; kiểm địa chỉ IP thật ngay lúc kết nối (từ chối mạng nội bộ); không đi theo chuyển hướng. Khóa `p256dh` phải đúng 65 byte, `auth` đúng 16 byte.
+- **Màn hình khóa**: mặc định chỉ hiện "Cửa hàng có đơn mới". Shop tự chọn hiện mã đơn, tổng tiền, hình thức thanh toán. Không bao giờ có tên, số điện thoại, địa chỉ khách. Liên kết khi bấm là đường dẫn nội bộ, không chứa mã đăng nhập.
+- **Gửi**: dùng chung hàng chờ với Telegram/Zalo, mỗi máy một dòng. Không tham gia tự chuyển kênh. 429/500/503 thử lại (theo `Retry-After`); hết thời gian chờ, 502/504, máy chủ tắt giữa lúc gửi thì ghi "có thể đã tới" và không gửi lại; 400/403/413 dừng.
+- **Không lộ dữ liệu**: địa chỉ đăng ký và khóa của trình duyệt không trả về trong API, `/admin` hay nhật ký.
+- **API cho V4.9.1**: `GET/POST /api/shops/me/webpush`, `POST /api/shops/me/webpush/remove`, `PUT /api/shops/me/webpush/settings`, `POST /api/shops/me/webpush/test`.
+- **`/admin`**: mục Web Push (số máy, đã gửi, đang chờ, lỗi 24 giờ, gỡ mọi máy của một shop); hộp thư Admin báo khi gửi lỗi hoặc chờ quá 10 phút.
+- **Test 198** kiểm các trường hợp trên.
+
 ## V4.8.9
 
 Sửa 2 điểm B và C nêu ở V4.8.8. Vẫn chỉ kiểm bằng bot giả lập.

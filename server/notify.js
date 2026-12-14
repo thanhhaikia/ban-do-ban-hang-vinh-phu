@@ -983,12 +983,14 @@ function orderFor(db, shopId, list) {
 function enqueueForNotification(db, notif) {
   const shopId = notif && notif.recipientType === 'SHOP' ? notif.recipientId : null;
   if (!shopId) return [];
+  // browser notifications go to every registered device of the shop, outside the one-app choice below
+  const pushed = require('./webpush').enqueueForNotification(db, notif);
   const linked = orderFor(db, shopId, channels.filter((c) => c.linkedFor(db, shopId)));
-  if (!linked.length) return [];
+  if (!linked.length) return pushed;
   const pick = modeOf(db, shopId) === 'both' ? linked : [linked.find((c) => c.openFor(db, shopId)) || linked[0]];
   const stamps = {};
   for (const c of linked) stamps[c.name] = c.linkStamp(db, shopId);
-  return pick.map((c) => c.enqueueForNotification(db, notif, stamps)).filter(Boolean);
+  return pick.map((c) => c.enqueueForNotification(db, notif, stamps)).filter(Boolean).concat(pushed);
 }
 
 // An alert one app clearly could not deliver goes to the shop's other app, once: never back again, never
@@ -1014,11 +1016,17 @@ function revokeShop(db, shopId, reason, audit) {
       if (audit) audit(db, { actor: 'system', action: `${c.name.toUpperCase()}_UNLINKED`, shopId, detail: reason === 'PASSWORD' ? 'password changed' : 'shop suspended or rejected' });
     }
   }
+  const devices = require('./webpush').revokeShop(db, shopId);
+  if (devices) {
+    n += 1;
+    if (audit) audit(db, { actor: 'system', action: 'WEBPUSH_REVOKED', shopId, detail: `${devices} device(s): ${reason === 'PASSWORD' ? 'password changed' : 'shop suspended or rejected'}` });
+  }
   return n;
 }
 
 function registerRoutes(app, deps) {
   for (const c of channels) c.registerRoutes(app, deps);
+  require('./webpush').registerRoutes(app, deps);
   const view = (db, shopId) => ({
     mode: modeOf(db, shopId) || 'auto',
     channels: channels.map((c) => ({ name: c.name, label: c.label, linked: c.statusFor(db, shopId).linked }))
@@ -1037,7 +1045,7 @@ function registerRoutes(app, deps) {
     res.json(view(db, shop.id));
   });
 }
-const startWorkers = () => channels.map((c) => c.startWorker());
+const startWorkers = () => channels.map((c) => c.startWorker()).concat(require('./webpush').startWorker());
 // what a restore must forget: everything the server remembered about each bot at the time of the backup
 const metaKeys = () => channels.flatMap((c) => c.metaKeys);
 

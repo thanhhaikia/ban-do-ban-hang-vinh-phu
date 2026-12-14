@@ -226,6 +226,8 @@
         <div id="adminTelegram" style="font-size:13px;"></div>
         <h3 style="margin:14px 0 6px;font-size:14px;">💬 Zalo</h3>
         <div id="adminZalo" style="font-size:13px;"></div>
+        <h3 style="margin:14px 0 6px;font-size:14px;">🔔 Thông báo trên trình duyệt (Web Push)</h3>
+        <div id="adminWebPush" style="font-size:13px;"></div>
       </div>
 
       <div class="panel">
@@ -815,19 +817,44 @@
     }
 
     const INBOX_LABEL = {
-      TELEGRAM_FAILED: '✈️ Telegram gửi lỗi', TELEGRAM_BACKLOG: '✈️ Telegram đang ứ', ZALO_FAILED: '💬 Zalo gửi lỗi', ZALO_BACKLOG: '💬 Zalo đang ứ / sắp hết hạn mức',
+      TELEGRAM_FAILED: '✈️ Telegram gửi lỗi', TELEGRAM_BACKLOG: '✈️ Telegram đang ứ', ZALO_FAILED: '💬 Zalo gửi lỗi', ZALO_BACKLOG: '💬 Zalo đang ứ / sắp hết hạn mức', WEBPUSH_FAILED: '🔔 Web Push gửi lỗi', WEBPUSH_BACKLOG: '🔔 Web Push đang ứ',
       DATA_PROBLEM: '⛔ Dữ liệu tiền không hợp lệ (đã khóa)', DISPUTE_OPEN: '⚖️ Khiếu nại đang mở', REFUND_DUE: '💸 Tiền cần hoàn cho khách',
       ORDER_WAITING: '⏰ Đơn chưa được shop nhận', PAYMENT_SHORT: '🧾 Khách chuyển thiếu', RECEIPT_TO_VERIFY: '🏦 Giao dịch shop khai chờ đối chiếu',
       TRANSFER_TO_CHECK: '🔎 Khách báo đã chuyển, chưa ghi giao dịch', BACKUP_FAILED: '💾 Sao lưu tự động bị lỗi', BACKUP_OLD: '💾 Sao lưu quá cũ',
       BACKUP_NOT_ENCRYPTED: '🔐 Sao lưu chưa mã hóa', BACKUP_NOT_OFFSITE: '📤 Sao lưu mã hóa chưa chép ra ngoài máy',
       BACKUP_KEY_INVALID: '🔐 Khóa sao lưu sai', BACKUP_OFFSITE_MISSING: '📤 Không thấy thư mục sao lưu ngoài máy'
     };
-    const INBOX_ANCHOR = { DISPUTE_OPEN: 'disputesList', REFUND_DUE: 'refundablePayments', PAYMENT_SHORT: 'declaredPayments', TRANSFER_TO_CHECK: 'declaredPayments', RECEIPT_TO_VERIFY: 'declaredPayments', DATA_PROBLEM: 'dataProblems', TELEGRAM_FAILED: 'adminTelegram', TELEGRAM_BACKLOG: 'adminTelegram' };
+    const INBOX_ANCHOR = { DISPUTE_OPEN: 'disputesList', REFUND_DUE: 'refundablePayments', PAYMENT_SHORT: 'declaredPayments', TRANSFER_TO_CHECK: 'declaredPayments', RECEIPT_TO_VERIFY: 'declaredPayments', DATA_PROBLEM: 'dataProblems', TELEGRAM_FAILED: 'adminTelegram', TELEGRAM_BACKLOG: 'adminTelegram', WEBPUSH_FAILED: 'adminWebPush', WEBPUSH_BACKLOG: 'adminWebPush' };
     let inboxType = '';
     let inboxPage = 1;
     function loadTelegram() {
       loadChatApp('telegram', 'Telegram');
       loadChatApp('zalo', 'Zalo');
+      loadWebPush();
+    }
+    async function loadWebPush() {
+      const box = document.getElementById('adminWebPush');
+      try {
+        const t = await adminFetch('/api/admin/webpush');
+        if (!t.configured) return (box.innerHTML = '<div style="color:#64748b;">Chưa bật: máy chủ chưa có <code>WEBPUSH_VAPID_PUBLIC</code>, <code>WEBPUSH_VAPID_PRIVATE</code>, <code>WEBPUSH_SUBJECT</code> (tạo khóa bằng <code>npm run vapid-keys</code>).</div>');
+        if (!t.enabled) return (box.innerHTML = '<div style="color:#64748b;">Đang tắt: <code>WEBPUSH_ENABLED=0</code>.</div>');
+        const pilot = t.pilotShops === '*' ? '<div style="color:#64748b;">Mọi shop đã duyệt đều được bật thông báo.</div>' : t.pilotShops ? `<div style="color:#64748b;">Chỉ ${t.pilotShops} shop trong danh sách chạy thử được bật thông báo.</div>` : '<div style="color:#b91c1c;">Chưa có shop nào được dùng: <code>WEBPUSH_PILOT_SHOPS</code> đang trống. Ghi mã các shop chạy thử (cách nhau bằng dấu phẩy), hoặc <code>*</code> để mở cho mọi shop đã duyệt.</div>';
+        const rows = t.failures.map((f) => `<tr><td>${escA(f.shopName || f.shopId)}</td><td>${escA(f.event)}</td><td>${escA(f.orderCode)}</td><td>${f.attempts}</td><td>${escA(f.error || '')}${f.maybeSent ? ' <span style="color:#b45309;">(có thể đã tới, không gửi lại)</span>' : ''}</td><td>${escA(String(f.at).slice(0, 16).replace('T', ' '))}</td></tr>`).join('');
+        const shopRows = t.shops.map((x) => `<tr><td>${escA(x.shopName || x.shopId)}</td><td>${x.devices} máy${x.active < x.devices ? ` <span style="color:#b45309;">(${x.devices - x.active} máy đang tạm dừng: shop bị ngưng, ngoài danh sách chạy thử, đổi mật khẩu hoặc đổi khóa)</span>` : ''}</td><td><button type="button" class="btn btn-xs btn-outline" data-wp-revoke="${escA(x.shopId)}">Gỡ mọi máy</button></td></tr>`).join('');
+        box.innerHTML = `${pilot}<div>Máy đang đăng ký: <strong>${t.devices}</strong> · Đã gửi: <strong>${t.sent}</strong> · Đang chờ: <strong>${t.pending}</strong>${t.oldestPendingAt ? ` (lâu nhất từ ${escA(String(t.oldestPendingAt).slice(0, 16).replace('T', ' '))})` : ''} · Gửi lỗi 24 giờ qua: <strong style="color:${t.dead ? '#b91c1c' : 'inherit'};">${t.dead}</strong>${t.sending ? '' : ' · <span style="color:#b45309;">máy chủ đang ở chế độ thử, không gửi thông báo thật</span>'}</div><div style="color:#64748b;">"Đã gửi" nghĩa là dịch vụ thông báo của Google/Apple/Mozilla/Microsoft đã nhận, không chắc máy đã hiện.</div>${rows ? `<table style="width:100%;margin-top:8px;"><thead><tr><th>Shop</th><th>Loại</th><th>Mã đơn</th><th>Số lần thử</th><th>Lỗi</th><th>Lúc</th></tr></thead><tbody>${rows}</tbody></table>` : ''}${shopRows ? `<div style="margin-top:8px;font-weight:600;">Shop có máy đăng ký</div><table style="width:100%;"><tbody>${shopRows}</tbody></table>` : ''}`;
+        box.querySelectorAll('[data-wp-revoke]').forEach((b) => b.addEventListener('click', async () => {
+          if (!window.confirm('Gỡ mọi máy nhận thông báo của shop này? Shop phải tự bật lại trên từng máy.')) return;
+          b.disabled = true;
+          try {
+            await adminFetch('/api/admin/webpush/shops/' + encodeURIComponent(b.dataset.wpRevoke) + '/revoke', { method: 'POST' });
+          } catch (err) {
+            alert(err.message);
+          }
+          loadWebPush();
+        }));
+      } catch (err) {
+        box.textContent = 'Không tải được: ' + err.message;
+      }
     }
     async function loadChatApp(name, L) {
       const ENV = name.toUpperCase();

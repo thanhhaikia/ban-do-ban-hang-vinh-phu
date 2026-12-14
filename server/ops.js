@@ -319,10 +319,11 @@ async function restoreDb(file, dbPath) {
     verifyBackup(tmp);
     // phone sessions / OTP challenges from the backup must not come back to life, and Telegram alerts that were
     // waiting when the backup was taken must not be sent again. Telegram links are dropped too: a link the shop
-    // removed after the backup must not come back, so every shop links again after a restore
+    // removed after the backup must not come back, so every shop links again after a restore; the same for browser
+    // notification devices (one removed or moved to another shop after the backup must not get alerts again)
     const t = new Database(tmp);
     try {
-      for (const table of ['phone_sessions', 'otp_challenges', 'telegram_outbox', 'telegram_links']) {
+      for (const table of ['phone_sessions', 'otp_challenges', 'telegram_outbox', 'telegram_links', 'push_subscriptions']) {
         if (t.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) t.prepare(`DELETE FROM ${table}`).run();
       }
       // what the server remembered about each bot (updates seen, pauses, errors, messages counted) belongs to the

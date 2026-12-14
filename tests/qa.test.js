@@ -23,6 +23,8 @@ process.env.CHAT_IP_HOURLY = '200';
 process.env.ORDER_IP_LIMIT = '400';
 process.env.SSE_HEARTBEAT_MS = '150';
 process.env.TELEGRAM_LINK_LIMIT = '100';
+process.env.WEBPUSH_SUBSCRIBE_LIMIT = '300';
+process.env.WEBPUSH_TEST_LIMIT = '50';
 
 const { startServer } = require('../server/index');
 const ai = require('../server/ai');
@@ -3762,9 +3764,212 @@ function assert(cond, msg) {
           '197. V4.8.7: a send that may have arrived (timeout, cut connection, unclear HTTP 200, accepted without message id, on Zalo and Telegram) is neither resent, handed over nor requeued, while a refused connection is retried; Admin enters the month\'s Zalo count to resume after a restore (audited) and can recheck bot and webhook; a 401 in a Telegram body stops the bot; Zalo\'s documented setWebhook answer is accepted and other outcomes refused; the webhook is re-asked every 30 minutes and registered again when changed outside; the webhook refuses updates when the bot has not been confirmed for 20 minutes; an alert of a replaced bot with no other app stays failed for Admin'
         );
       }
+
+      // ---- 198: V4.9.0 browser notifications (Web Push) ----
+      {
+        const wp = require('../server/webpush');
+        const wpLib = require('web-push');
+        const cr = require('crypto');
+        const vk = wpLib.generateVAPIDKeys();
+        const FCM = 'https://fcm.googleapis.com/fcm/send/';
+        const ecdh = () => { const e = cr.createECDH('prime256v1'); e.generateKeys(); return e.getPublicKey().toString('base64url'); };
+        const authKey = () => cr.randomBytes(16).toString('base64url');
+        const subOf = (ep) => ({ endpoint: ep, keys: { p256dh: ecdh(), auth: authKey() } });
+        const W = (p, o = {}) => req('/api/shops/me/webpush' + p, { headers: H2, ...o });
+        const sub = (sb, label, h = H2) => req('/api/shops/me/webpush', { method: 'POST', headers: h, body: JSON.stringify({ subscription: sb, label }) });
+        const wbox = () => (store.loadDb().telegramOutbox || []).filter((m) => m.channel === 'webpush');
+        const wrow = (o, sb) => { const sid = (subsDb().find((x) => x.endpoint === sb.endpoint) || {}).id; return wbox().find((m) => m.orderCode === o.data.order.orderCode && (!sid || m.subId === sid)); };
+        const rowsOf = (o) => wbox().filter((m) => m.orderCode === o.data.order.orderCode);
+        const subsDb = () => store.loadDb().pushSubscriptions || [];
+        const cancelLeft = () => setMeta((m, d) => { for (const x of d.telegramOutbox || []) if (x.channel === 'webpush' && x.status === 'PENDING') x.status = 'CANCELLED'; });
+        const setKeys = (k) => { process.env.WEBPUSH_VAPID_PUBLIC = k.publicKey; process.env.WEBPUSH_VAPID_PRIVATE = k.privateKey; process.env.WEBPUSH_SUBJECT = 'mailto:qa@sirinono.vn'; };
+        const err = (code, message) => Object.assign(new Error(message || code), { code });
+        cancelLeft();
+
+        // no keys: off, no public key handed out
+        const off = await sub(subOf(FCM + 'a0'), 'x');
+        const offOk = off.status === 503 && off.data.code === 'WEBPUSH_OFF' && (await W('')).data.publicKey === null && rowsOf(await order()).length === 0;
+
+        setKeys(vk);
+        const sent = [];
+        const plan = new Map();
+        wp.setTransport(async (target, payload, opts) => {
+          sent.push({ ep: target.endpoint, payload: JSON.parse(payload), opts });
+          const q = plan.get(target.endpoint);
+          const nx = q && q.shift();
+          if (nx instanceof Error) throw nx;
+          if (nx && nx.statusCode >= 300) throw new wpLib.WebPushError('Received unexpected response code', nx.statusCode, nx.headers || {}, '', target.endpoint);
+          return nx || { statusCode: 201 };
+        });
+        const sentTo = (sb) => sent.filter((x) => x.ep === sb.endpoint).length;
+        process.env.WEBPUSH_PILOT_SHOPS = '';
+        const np = await sub(subOf(FCM + 'p0'), 'x');
+        const pilotOk = np.status === 403 && np.data.code === 'WEBPUSH_NOT_IN_PILOT';
+        process.env.WEBPUSH_PILOT_SHOPS = v44Shop;
+
+        // only the push services' hosts, https on 443, no user, no IP, no tricks; keys of the right size
+        const badEps = ['http://fcm.googleapis.com/fcm/send/x', 'https://fcm.googleapis.com:8443/fcm/send/x', 'https://fcm.googleapis.com:443/fcm/send/x', 'https://user:pw@fcm.googleapis.com/fcm/send/x', 'https://169.254.169.254/latest', 'https://127.0.0.1/x', 'https://[::1]/x', 'https://push.apple.com.evil.example/x', 'https://evilpush.apple.com/x', 'https://push.apple.com/x', 'https://fcm.googleapis.com./fcm/send/x', 'https://FCM.googleapis.com/fcm/send/x', 'https://localhost/x', 'https://fcm.googleapis.com/' + 'a'.repeat(1100), 'https://fcm.googleapis.com/fcm/send/x#f', 'https://fcm.googleapis.com\\@evil.example/x', 'https://fcm.googleapis.com', 'https://evil.example/?fcm.googleapis.com/'];
+        const badSt = [];
+        for (const ep of badEps) badSt.push((await sub(subOf(ep), 'x')).status);
+        for (const sb of [{ endpoint: FCM + 'k1', keys: { p256dh: authKey(), auth: authKey() } }, { endpoint: FCM + 'k2', keys: { p256dh: ecdh(), auth: ecdh() } }, { endpoint: FCM + 'k3', keys: { p256dh: Buffer.alloc(65, 5).toString('base64url'), auth: authKey() } }, { endpoint: FCM + 'k4' }, [FCM + 'k5']]) badSt.push((await sub(sb, 'x')).status);
+        const hostsOk = ['https://web.push.apple.com/QGuQyavXutnMH', 'https://updates.push.services.mozilla.com/wpush/v2/gAAAA', 'https://wns2-par02p.notify.windows.com/w/?token=BQYAAA', FCM + 'eXyZ:APA91b'].every((e) => wp.endpointOk(e));
+        const ipOk = ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.1.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fc00::1', 'fd12::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '64:ff9b::a00:1', 'not-an-ip'].every((a) => !wp.isPublicIp(a)) && ['142.250.66.10', '17.57.144.10', '2a00:1450:4001::200e'].every((a) => wp.isPublicIp(a));
+        const lk = await new Promise((r) => wp.safeLookup('evil.example.com', {}, (e) => r(e && e.code)));
+        const validOk = badSt.every((x) => x === 400) && hostsOk && ipOk && lk === 'UNSAFE_ADDRESS' && subsDb().length === 0;
+
+        // two devices; endpoints and keys never come back out
+        const A = subOf(FCM + 'devA-secret');
+        const B = subOf('https://web.push.apple.com/devB-secret');
+        const rA = await sub(A, 'Điện thoại <b>chủ</b>');
+        const rB = await sub(B, 'iPad');
+        const rA2 = await sub({ endpoint: A.endpoint, keys: { p256dh: ecdh(), auth: authKey() } }, 'Điện thoại chủ');
+        A.keys = subsDb().find((x) => x.endpoint === A.endpoint).p256dh ? { p256dh: subsDb().find((x) => x.endpoint === A.endpoint).p256dh, auth: subsDb().find((x) => x.endpoint === A.endpoint).auth } : A.keys;
+        const answers = JSON.stringify([rA.data, rB.data, rA2.data, (await W('')).data, (await req('/api/admin/webpush', { headers: admH })).data]);
+        const logs = JSON.stringify(store.loadDb().auditLogs.slice(0, 40));
+        const hideOk = rA.status === 200 && rB.status === 200 && rA2.data.devices.length === 2 && rB.data.publicKey === vk.publicKey && !/secret/.test(answers) && !answers.includes(A.keys.auth) && !answers.includes(A.keys.p256dh) && !answers.includes(vk.privateKey) && !rA.data.devices.some((d) => /[<>]/.test(d.label)) && logs.includes('WEBPUSH_SUBSCRIBED') && !/secret/.test(logs) && !logs.includes(A.keys.auth);
+
+        // an order: one row per device; the lock screen says "new order" only (no code, total, customer)
+        const o1 = await order();
+        const r1 = rowsOf(o1);
+        await wp.processOutbox();
+        const p1 = sent.slice(-2);
+        const code1 = o1.data.order.orderCode;
+        const minimalOk = r1.length === 2 && new Set(r1.map((m) => m.dedupeKey)).size === 2 && rowsOf(o1).every((m) => m.status === 'SENT') && p1.length === 2 && new Set(p1.map((x) => x.ep)).size === 2 && p1.every((x) => x.payload.body === 'Cửa hàng có đơn mới. Mở Kênh Chủ Shop để xem.' && x.payload.url === '/?merchant=1' && !JSON.stringify(x.payload).includes(code1) && !JSON.stringify(x.payload).includes(o1.data.order.customerPhone) && x.opts.urgency === 'high' && x.opts.TTL > 86000 && x.opts.TTL <= 86400 && /^[A-Za-z0-9_-]{1,32}$/.test(x.opts.topic)) && p1[0].opts.topic === p1[1].opts.topic && !rowsOf(o1).some((m) => m.failoverOf);
+
+        // the shop may choose to show the order code and total; the link is a same-site path without any token
+        const badSet = await W('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: 'yes' }) });
+        await W('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: true }) });
+        const o2 = await order();
+        await wp.processOutbox();
+        const p2 = sent.slice(-2);
+        const c2 = o2.data.order.orderCode;
+        const detailOk = badSet.status === 400 && p2.length === 2 && p2.every((x) => x.payload.body.includes('#' + c2) && x.payload.url === '/?merchantOrder=' + encodeURIComponent(c2) && !/token|Bearer|https?:/i.test(x.payload.url) && !JSON.stringify(x.payload).includes(o2.data.order.customerPhone) && !JSON.stringify(x.payload).includes('Khách V44'));
+        await W('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: false }) });
+
+        // 410: the device is gone and removed; 503 with Retry-After waits as told
+        plan.set(A.endpoint, [{ statusCode: 410 }]);
+        plan.set(B.endpoint, [{ statusCode: 503, headers: { 'retry-after': '120' } }]);
+        const o3 = await order();
+        const r3B = () => wrow(o3, B);
+        const r3A = rowsOf(o3).find((m) => m.subId !== r3B().subId);
+        await wp.processOutbox();
+        const a3 = wbox().find((m) => m.id === r3A.id);
+        const goneOk = a3.status === 'CANCELLED' && /410/.test(a3.lastError) && !subsDb().some((x) => x.endpoint === A.endpoint) && r3B().status === 'PENDING' && Date.parse(r3B().nextAt) - Date.now() > 100000 && store.loadDb().auditLogs.slice(0, 10).some((l) => l.action === 'WEBPUSH_DEVICE_REMOVED');
+        cancelLeft();
+        await sub(A, 'Điện thoại chủ');
+
+        // no answer in time or a gateway error may have arrived: not sent again
+        plan.set(A.endpoint, [err('', 'Socket timeout')]);
+        plan.set(B.endpoint, [{ statusCode: 502 }]);
+        const o4 = await order();
+        await wp.processOutbox();
+        const n4 = sent.length;
+        await wp.processOutbox();
+        const unsureOk = rowsOf(o4).length === 2 && rowsOf(o4).every((m) => m.status === 'DEAD' && m.maybeSent === true && /^UNSURE/.test(m.lastError)) && sent.length === n4;
+
+        // refused before sending and 429 are tried again later (429 as told by Retry-After); 403/413 are final
+        plan.set(A.endpoint, [err('ECONNREFUSED')]);
+        plan.set(B.endpoint, [{ statusCode: 429, headers: { 'retry-after': '90' } }]);
+        const o5 = await order();
+        await wp.processOutbox();
+        const n5 = sent.length;
+        await wp.processOutbox();
+        const w5A = wrow(o5, A);
+        const w5B = wrow(o5, B);
+        const waitOk = sent.length === n5 && w5A.status === 'PENDING' && /NOT_SENT/.test(w5A.lastError) && w5B.status === 'PENDING' && Date.parse(w5B.nextAt) - Date.now() > 80000;
+        setMeta((m, d) => { for (const x of d.telegramOutbox) if (x.id === w5A.id) x.nextAt = new Date(Date.now() - 1000).toISOString(); });
+        await wp.processOutbox();
+        const retryOk = waitOk && wrow(o5, A).status === 'SENT' && wrow(o5, B).status === 'PENDING';
+        cancelLeft();
+        plan.set(A.endpoint, [{ statusCode: 403 }]);
+        plan.set(B.endpoint, [{ statusCode: 413 }]);
+        const o6 = await order();
+        await wp.processOutbox();
+        const termOk = rowsOf(o6).every((m) => m.status === 'DEAD' && !m.maybeSent) && subsDb().filter((x) => x.shopId === v44Shop).length === 2;
+
+        // the server stopped while sending: may have arrived, not sent again
+        const o7 = await order();
+        const w7A = wrow(o7, A);
+        setMeta((m, d) => { const x = d.telegramOutbox.find((y) => y.id === w7A.id); x.sendingAt = new Date(Date.now() - 120000).toISOString(); x.leaseUntil = new Date(Date.now() - 1000).toISOString(); x.attempts = 1; });
+        const nA = sentTo(A);
+        await wp.processOutbox();
+        const restartOk = sentTo(A) === nA && wrow(o7, A).status === 'DEAD' && wrow(o7, A).maybeSent === true && wrow(o7, A).lastError === 'UNSURE 0 RESTART' && wrow(o7, B).status === 'SENT';
+
+        // at most 5 devices
+        for (let i = 3; i <= 5; i += 1) await sub(subOf(FCM + 'more' + i), 'Máy ' + i);
+        const six = await sub(subOf(FCM + 'more6'), 'Máy 6');
+        const maxOk = six.status === 409 && six.data.code === 'WEBPUSH_MAX_DEVICES' && subsDb().filter((x) => x.shopId === v44Shop).length === 5;
+
+        // a shared phone: another shop registering the same browser takes it; the first shop's waiting alert is not sent there
+        const s22 = await req('/api/auth/login', { method: 'POST', body: JSON.stringify({ login: '0905822022', password: '123456' }) });
+        const H22 = { Authorization: 'Bearer ' + s22.data.token };
+        process.env.WEBPUSH_PILOT_SHOPS = v44Shop + ',' + s22.data.shop.id;
+        const o8 = await order();
+        const w8A = wrow(o8, A);
+        const mv = await sub(A, 'Máy chung', H22);
+        const nA8 = sentTo(A);
+        await wp.processOutbox();
+        const w8 = wbox().find((m) => m.id === w8A.id);
+        const moveOk = mv.status === 200 && subsDb().filter((x) => x.endpoint === A.endpoint).length === 1 && subsDb().find((x) => x.endpoint === A.endpoint).shopId === s22.data.shop.id && w8.status === 'CANCELLED' && w8.lastError === 'DEVICE_REMOVED' && sentTo(A) === nA8 && (await W('')).data.devices.length === 4;
+
+        // test message, removing a device by id and by this browser's endpoint
+        const tst = await W('/test', { method: 'POST', body: '{}' });
+        await wp.processOutbox();
+        const testOk = tst.status === 200 && tst.data.queued === 4 && sent.slice(-4).every((x) => /Thông báo thử/.test(x.payload.body) && x.opts.urgency === 'normal');
+        const devs = (await W('')).data.devices;
+        const rmId = await W('/remove', { method: 'POST', body: JSON.stringify({ id: devs[devs.length - 1].id }) });
+        const rmEp = await W('/remove', { method: 'POST', body: JSON.stringify({ endpoint: B.endpoint }) });
+        const rmOther = await W('/remove', { method: 'POST', body: JSON.stringify({ endpoint: A.endpoint }) });
+        const removeOk = rmId.data.removed === 1 && rmEp.data.removed === 1 && rmOther.data.removed === 0 && subsDb().some((x) => x.endpoint === A.endpoint) && (await W('')).data.devices.length === 2;
+
+        // a new VAPID key: old registrations stop at once
+        const k2 = wpLib.generateVAPIDKeys();
+        setKeys(k2);
+        const o9 = await order();
+        const keyOk = rowsOf(o9).length === 0 && (await W('')).data.devices.every((d) => d.active === false) && (await W('')).data.publicKey === k2.publicKey;
+        setKeys(vk);
+
+        // switched off: nothing queued
+        process.env.WEBPUSH_ENABLED = '0';
+        const o10 = await order();
+        const offOk2 = rowsOf(o10).length === 0 && (await sub(subOf(FCM + 'z'), 'z')).status === 503;
+        delete process.env.WEBPUSH_ENABLED;
+
+        // Admin: counts without endpoints; removes a shop's devices
+        const ad = (await req('/api/admin/webpush', { headers: admH })).data;
+        const rv = await req('/api/admin/webpush/shops/' + encodeURIComponent(s22.data.shop.id) + '/revoke', { method: 'POST', headers: admH });
+        const adminOk = ad.configured === true && ad.devices === 3 && ad.shops.length === 2 && !/secret|fcm\.googleapis|push\.apple/.test(JSON.stringify(ad)) && rv.data.removed === 1 && !subsDb().some((x) => x.shopId === s22.data.shop.id);
+
+        // a restore brings back no device and no waiting alert
+        await sub(subOf(FCM + 'restore'), 'r');
+        const o11 = await order();
+        const bk = await req('/api/admin/backups', { method: 'POST', headers: admH, body: '{}' });
+        const bkPath = path.join(ops.backupDir(store.DB_PATH), bk.data.backup.file);
+        const rp = tempSqlitePath.replace(/\.sqlite$/, '-restored198.sqlite');
+        await ops.restoreDb(bkPath, rp);
+        const Database = require('better-sqlite3');
+        const rd = new Database(rp, { readonly: true });
+        const restoreOk = rowsOf(o11).length >= 1 && rd.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').get().n === 0 && rd.prepare('SELECT COUNT(*) AS n FROM telegram_outbox').get().n === 0;
+        rd.close();
+        for (const f of [rp, rp + '-wal', rp + '-shm']) fs.rmSync(f, { force: true });
+        fs.rmSync(ops.backupDir(store.DB_PATH), { recursive: true, force: true });
+
+        // a password change ends the shop's registrations
+        const pw3 = await req('/api/shops/me', { method: 'PATCH', headers: H2, body: JSON.stringify({ password: 'Matkhau-v44-moi3', currentPassword: 'Matkhau-v44-moi2' }) });
+        const pwOk = pw3.status === 200 && !subsDb().some((x) => x.shopId === v44Shop) && store.loadDb().auditLogs.slice(0, 10).some((l) => l.action === 'WEBPUSH_REVOKED');
+
+        wp.setTransport(null);
+        for (const k of ['VAPID_PUBLIC', 'VAPID_PRIVATE', 'SUBJECT', 'PILOT_SHOPS']) delete process.env['WEBPUSH_' + k];
+        const all = { offOk, pilotOk, validOk, hideOk, minimalOk, detailOk, goneOk, unsureOk, retryOk, termOk, restartOk, maxOk, moveOk, testOk, removeOk, keyOk, offOk2, adminOk, restoreOk, pwOk };
+        if (process.env.QA_DBG || !Object.values(all).every(Boolean)) console.log('DBG198', JSON.stringify({ all, badSt, ad }));
+        assert(
+          Object.values(all).every(Boolean),
+          '198. V4.9.0 Web Push: off without VAPID keys or outside the pilot; only push-service hosts over https:443 with valid keys (no IPs, ports, users, private addresses); endpoints and keys never leave the server; one alert per device with a lock-screen-safe text unless the shop opts in; 410 removes the device, 429/503 wait, timeout/502/restart may have arrived and are not resent, 403/413 final; max 5 devices; a shared browser moves to the shop that registered it last; new key, switch-off, Admin, restore and password change end registrations'
+        );
+      }
     }
 
-    const EXPECTED_ASSERTS = 197;
+    const EXPECTED_ASSERTS = 198;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

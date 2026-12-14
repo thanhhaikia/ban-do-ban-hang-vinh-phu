@@ -22,7 +22,8 @@ const COLLECTIONS = {
   aiUsageLedger: { table: 'ai_usage_ledger', key: (r) => r.id, status: (r) => r.status, code: (r) => r.kind },
   prizeClaims: { table: 'prize_claims', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.status, phone: (r) => r.customerPhone, code: (r) => r.orderCode },
   telegramLinks: { table: 'telegram_links', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => (r.chatId ? 'LINKED' : 'NONE') },
-  telegramOutbox: { table: 'telegram_outbox', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.status, code: (r) => r.dedupeKey }
+  telegramOutbox: { table: 'telegram_outbox', key: (r) => r.id, shopId: (r) => r.shopId, status: (r) => r.status, code: (r) => r.dedupeKey },
+  pushSubscriptions: { table: 'push_subscriptions', key: (r) => r.id, shopId: (r) => r.shopId, status: () => 'ACTIVE', code: (r) => r.endpointHash }
 };
 const COLLECTION_NAMES = Object.keys(COLLECTIONS);
 
