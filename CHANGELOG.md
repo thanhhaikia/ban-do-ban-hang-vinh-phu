@@ -2,6 +2,19 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.7
+
+Sửa các lỗi nhỏ B, C, D nêu ở V4.7.6.
+
+- **Giỏ nạp lại tồn kho (D chặn duyệt vì lỗi này)**: tồn kho được trừ dồn qua mọi dòng cùng một mặt hàng (thùng + lốc + lon). Dòng sau chỉ được phần còn lại; thiếu thì giảm số lượng hoặc bỏ, có báo rõ.
+- **Bảng tính đặt hàng**: sau khi máy chủ báo tổng mới, tiền hàng, giảm voucher, giảm điểm, phí giao và tổng đều hiện theo số của máy chủ.
+- **Yêu thích**: món đã hết hàng lúc lưu, sau đó đổi giá mà vẫn hết hàng thì vẫn hiện nhãn "Đang hết hàng". Hai lần làm mới chạy cùng lúc: kết quả cũ không ghi đè kết quả mới.
+- **Số tồn kho dạng số**: kiểm 4 chữ số thập phân bằng phép tính an toàn với số lớn.
+
+QA 184/184. Phần giỏ hàng là mã phía trình duyệt, kiểm bằng bấm thử tay (tồn 85: 80 thùng + 10 lốc + 3 lon → 80 thùng + 5 lốc, bỏ dòng lon), chưa có test tự động.
+
+Chưa làm: thông báo đơn mới ngoài trình duyệt cho chủ shop, thời hạn mã theo dõi đơn, 404 thống nhất, chặn thư mục sao lưu trùng nhau, sao chép link theo dõi đơn, kiểm tra dữ liệu tồn kho cũ, gộp dòng trùng khi đặt lại, liên kết hộp thư Admin, QR đơn đã hoàn tất chuyển thiếu, đo trên điện thoại thật.
+
 ## V4.7.6
 
 Sửa theo góp ý của B, C, D cho V4.7.5. Không thêm tính năng lớn.

@@ -2098,6 +2098,7 @@
       const prods = Array.isArray(detail.products) ? detail.products : (detail.shop && detail.shop.products) || [];
       state.cart = { shopId: null, shopSnapshot: null, items: [] };
       const changes = [];
+      const left = {}; // base-unit stock still free per product, shared by all cart lines of that product
       for (const it of old) {
         const product = prods.find((p) => p.id === it.productId);
         const label = `${it.name} (${it.selectedUnit})`;
@@ -2119,14 +2120,17 @@
         const opt = opts.find((u) => String(u.unit || '').toLowerCase() === String(it.selectedUnit || '').toLowerCase()) || {};
         const factor = Number(opt.conversionFactor) > 0 ? Number(opt.conversionFactor) : 1;
         let qty = it.quantity;
-        if (stock !== null && qty * factor > stock) {
-          qty = Math.floor(stock / factor);
+        if (stock !== null && left[product.id] === undefined) left[product.id] = stock;
+        const free = stock === null ? null : left[product.id];
+        if (free !== null && qty * factor > free + 1e-9) {
+          qty = Math.floor((free + 1e-9) / factor);
           if (qty < 1) {
             changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn đủ hàng.`);
             continue;
           }
           changes.push(`${label}: shop chỉ còn đủ ${qty}, số lượng giảm từ ${it.quantity} xuống ${qty}.`);
         }
+        if (free !== null) left[product.id] = free - qty * factor;
         const was = resolveCartItemUnitPrice(it);
         if (!addProductToCart(detail.shop, product, qty, it.selectedUnit, { silent: true, forceSwitchShop: true })) continue;
         const now = state.cart.items.find((x) => x.key === it.key) || state.cart.items[state.cart.items.length - 1];
@@ -2249,7 +2253,7 @@
       })
       .join('');
 
-    document.getElementById('checkoutSubtotal').textContent = formatVnd(subtotal);
+    document.getElementById('checkoutSubtotal').textContent = formatVnd(quote.server ? quote.server.subtotal : subtotal);
     document.getElementById('checkoutDistance').textContent = formatKm(ship.distanceKm);
     document.getElementById('checkoutShipFee').textContent = quote.server
       ? formatVnd(quote.server.shippingFee)
@@ -2381,8 +2385,10 @@
       document.getElementById(rowId).classList.toggle('hidden', !(amount > 0));
       document.getElementById(valId).textContent = `−${formatVnd(amount)}`;
     };
-    setRow('checkoutVoucherRow', 'checkoutVoucherDiscount', calc.voucherDiscount);
-    setRow('checkoutPointsRow', 'checkoutPointsDiscount', calc.pointsDiscount);
+    // after the server corrected the total, every row of the summary shows the server's figures
+    const sv = state.checkoutAgreed ? state.checkoutAgreed.quote : null;
+    setRow('checkoutVoucherRow', 'checkoutVoucherDiscount', sv ? sv.voucherDiscount : calc.voucherDiscount);
+    setRow('checkoutPointsRow', 'checkoutPointsDiscount', sv ? sv.pointsDiscount : calc.pointsDiscount);
   }
 
   async function refreshCheckoutPromoData() {
@@ -5058,6 +5064,7 @@
       openShopDetailDrawer,
       addProductToCart,
       openCheckoutModal,
+      reloadCartPrices,
       openMerchantPortal,
       executeSearch,
       searchFor(q) {

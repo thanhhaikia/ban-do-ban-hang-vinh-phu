@@ -38,6 +38,7 @@
   let liveAt = 0; // when that lookup succeeded
   let stale = false; // the last lookup failed: what is shown is not today's price
   let onlyChanged = false;
+  let refreshSeq = 0;
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(fav));
@@ -67,9 +68,10 @@
       kind = kind || 'back';
       out.push(T('back'));
     }
-    if (s.inStock !== false && !n.inStock) {
+    if (!n.inStock) {
+      // out of stock always shows, also for an item that was already out when it was saved
       kind = 'out';
-      out.push(T('out'));
+      if (s.inStock !== false || out.length) out.push(T('out'));
     }
     return out.length ? { kind, text: out.join(' · ') } : null;
   }
@@ -82,8 +84,10 @@
       live = { products: {}, shops: {} };
       return true;
     }
+    const mine = ++refreshSeq;
     try {
       const r = await A().apiRequest('/api/favorites/lookup', { method: 'POST', body: { productIds, shopIds } });
+      if (mine !== refreshSeq) return !stale; // a newer lookup is on its way: this answer is old
       live = { products: {}, shops: {} };
       (r.products || []).forEach((p) => (live.products[p.id] = p));
       (r.shops || []).forEach((s) => (live.shops[s.id] = s));
@@ -91,6 +95,7 @@
       stale = false;
       return true;
     } catch (_) {
+      if (mine !== refreshSeq) return !stale;
       stale = true;
       return false;
     }
