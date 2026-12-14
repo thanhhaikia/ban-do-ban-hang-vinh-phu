@@ -2,6 +2,14 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.5
+
+Sửa góp ý của C cho V4.9.4 (2 P1, 1 P2). C duyệt V4.9.4 cho thử điện thoại thật với đơn giả; các điểm dưới đây C yêu cầu xử lý trước khi mở rộng thương mại.
+
+- **Ghi IndexedDB theo đúng thứ tự (C, P1)**: các lần ghi mã máy nối nhau, lần ghi cũ chạy chậm không thể ghi đè chủ sở hữu mới. Thời gian chờ 1,5 giây chỉ giới hạn việc đợi, không đổi thứ tự.
+- **Kiểm lại khi tới lượt (C, P1)**: bước đã xếp hàng chạy khi bối cảnh đã đổi thì không làm gì. Đăng xuất không hủy đăng ký nếu trình duyệt đã thuộc shop khác. Bước đổi shop chỉ hủy khi tab vẫn là shop đó. "Tắt trên máy này" bỏ qua nếu phiên đã đổi.
+- **Link Đi chợ hộ (B, C, P2)**: dùng lại lần tải danh sách của tab Đi chợ hộ, không tải 2 lần.
+
 ## V4.9.4
 
 Sửa góp ý của C (1 P0, 3 P1, 2 P2) và B (2 P2) cho V4.9.3. B duyệt V4.9.3; C duyệt có điều kiện. Cả hai đồng ý thử trên điện thoại thật với 1 shop thử và đơn giả.

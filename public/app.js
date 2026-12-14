@@ -3207,6 +3207,7 @@
     document.getElementById('authTabRegister').classList.toggle('hidden', tabName !== 'register');
   }
 
+  let errandsLoad = Promise.resolve();
   function switchDashTab(tabName) {
     document.querySelectorAll('[data-dash-tab]').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-dash-tab') === tabName);
@@ -3220,7 +3221,7 @@
     }
     document.getElementById('dashTabPromo').classList.toggle('hidden', tabName !== 'promo');
     document.getElementById('dashTabErrands').classList.toggle('hidden', tabName !== 'errands');
-    if (tabName === 'errands' && window.SiriV45) window.SiriV45.loadShopErrands();
+    if (tabName === 'errands' && window.SiriV45) errandsLoad = window.SiriV45.loadShopErrands();
 
     if (tabName === 'orders') {
       loadMerchantOrders();
@@ -3430,7 +3431,7 @@
   }
 
   function handleMerchantLogout() {
-    releasePushOnLogout(state.merchantToken);
+    releasePushOnLogout(state.merchantToken, state.merchantShop ? String(state.merchantShop.id) : '');
     clearMerchantPrivateView();
     stopShopNotifPolling();
     clearAlertCodes();
@@ -4069,11 +4070,14 @@
       }
     });
   }
+  let idbChain = Promise.resolve();
   function setPushOwner(o) {
     if (o) localStorage.setItem(PUSH_OWNER_KEY, JSON.stringify(o));
     else localStorage.removeItem(PUSH_OWNER_KEY);
     if (typeof indexedDB === 'undefined') return Promise.resolve();
-    return Promise.race([idbDevice(o ? o.deviceId : null), new Promise((r) => setTimeout(r, 1500))]);
+    // writes are applied strictly in order, so a slow older write can never land after a newer one
+    const write = (idbChain = idbChain.then(() => idbDevice(o ? o.deviceId : null)));
+    return Promise.race([write, new Promise((r) => setTimeout(r, 1500))]);
   }
   // turning on, turning off, signing out and switching shop run one after another: an older step never undoes a newer one
   // other tabs of this browser too: they share one push address, so the steps also take a browser-wide lock
@@ -4124,13 +4128,15 @@
   }
   // signing out: the server forgets this browser (with the token being signed out) and the browser drops its address,
   // so even an alert already accepted by the push service cannot reach the next person; offline, the address still dies
-  function releasePushOnLogout(token) {
-    return pushSerial(() => releasePush(token));
+  function releasePushOnLogout(token, shopId) {
+    return pushSerial(() => releasePush(token, shopId));
   }
-  async function releasePush(token) {
+  async function releasePush(token, shopId) {
     const sub = await browserPushSub();
     const owner = pushOwner();
     if (!sub && !owner) return;
+    // by the time this step got its turn, another tab may have given this browser to another shop: leave that one alone
+    if (owner && shopId && owner.shopId !== shopId) return;
     const endpoint = sub && sub.endpoint;
     // stop alerts in this browser first; the server copy is removed after, even if the network is slow
     await dropBrowserPush();
@@ -4156,7 +4162,13 @@
   // signed in as another shop on this browser (or the session ended): the old shop's alerts stop here
   function pushOwnerCheck(shopId) {
     const o = pushOwner();
-    if (o && o.shopId !== shopId) pushSerial(dropBrowserPush);
+    if (!o || o.shopId === shopId) return;
+    // checked again once it is this step's turn: still this tab's shop, and the browser still someone else's
+    pushSerial(() => {
+      const cur = state.merchantShop ? String(state.merchantShop.id) : null;
+      const now = pushOwner();
+      if (cur === shopId && now && now.shopId !== shopId) return dropBrowserPush();
+    });
   }
   const b64uToBytes = (s) => {
     const pad = '='.repeat((4 - (s.length % 4)) % 4);
@@ -4305,8 +4317,9 @@
   }
   function disableWebpushHere() {
     const btn = document.getElementById('btnWebpushOff');
+    const token = state.merchantToken;
     btn.disabled = true;
-    return pushSerial(disableHere).finally(() => (btn.disabled = false));
+    return pushSerial(() => (state.merchantToken === token ? disableHere() : null)).finally(() => (btn.disabled = false));
   }
   async function disableHere() {
     const token = state.merchantToken;
@@ -4391,7 +4404,7 @@
       const token = state.merchantToken;
       switchDashTab('errands');
       if (link.code && window.SiriV45) {
-        await window.SiriV45.loadShopErrands();
+        await errandsLoad;
         if (state.merchantToken !== token) return;
         const card = Array.from(document.querySelectorAll('#dashErrandList [data-errand-code]')).find((el) => el.getAttribute('data-errand-code') === link.code);
         if (!card) {
