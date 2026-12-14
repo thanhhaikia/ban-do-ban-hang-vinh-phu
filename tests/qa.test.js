@@ -2961,6 +2961,8 @@ function assert(cond, msg) {
       const acts = store.loadDb().auditLogs.filter((a) => a.shopId === v44Shop || a.action === 'TELEGRAM_REQUEUE').map((a) => a.action);
       const auditOk = ['TELEGRAM_LINKED', 'TELEGRAM_UNLINKED', 'TELEGRAM_LINK_CODE', 'TELEGRAM_REQUEUE'].every((a) => acts.includes(a)) && !/333/.test(JSON.stringify(store.loadDb().auditLogs.filter((a) => /^TELEGRAM/.test(a.action))));
       tg.setTransport(null);
+      // printed when it fails: this test failed once on GitHub without a known cause
+      if (process.env.QA_DBG || !(botOk && noQueue && named && requeueOk && backoffOk && auditOk)) console.log('DBG192', JSON.stringify({ botOk, noQueue, named, requeueOk, backoffOk, auditOk, w: [wrongBot.status, wrongBot.data, admWrong.botError, okBot.status, okBot.data, deadToken.status], rq: [dead, noAuth.status, rq.status, rq.data && rq.data.requeued, r2, row1.status, row1.lastError] }));
       assert(
         botOk && noQueue && named && requeueOk && backoffOk && auditOk,
         '192. V4.8.3: Telegram: link codes are issued only after getMe confirms the bot and its username; nothing is queued while sending is off; the alert names the shop; the Admin can requeue failed alerts; retries stretch over hours; link, unlink and requeue are audited without the chat id'
@@ -3268,6 +3270,7 @@ function assert(cond, msg) {
       // a shop waiting for approval is not sent to; restore names its keys
       const keysOk = JSON.stringify(notify.metaKeys().slice().sort()) === JSON.stringify(ops.RESTORE_META_KEYS.slice().sort());
 
+      if (process.env.QA_DBG) console.log('DBG194', JSON.stringify({ pilotOk, botOk, floodOk, flightOk, haltOk, sweepOk, cutOk, keysOk }));
       assert(
         pilotOk && botOk && floodOk && flightOk && haltOk && sweepOk && cutOk && keysOk,
         '194. V4.8.5: chat-app alerts: an empty pilot list admits no shop; codes and links belong to the confirmed bot and end when the bot changes; strangers get one answer, then silence; getMe and webhook setup run once for callers arriving together; a refused reply stops the channel and the webhook takes nothing from an unconfirmed bot; expired alerts are swept while the bot is down and requeue keeps the original 24 hours; a second admin unlink is a 404; restore removes exactly the keys the channels keep'
@@ -3440,22 +3443,152 @@ function assert(cond, msg) {
       await ops.restoreDb(bk.path, rdb);
       const Database = require('better-sqlite3');
       const rd = new Database(rdb, { readonly: true });
-      const left = rd.prepare("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'zalo%' OR key LIKE 'telegram%'").get().n + rd.prepare('SELECT COUNT(*) AS n FROM telegram_links').get().n + rd.prepare('SELECT COUNT(*) AS n FROM telegram_outbox').get().n;
+      const restoredPause = JSON.parse((rd.prepare("SELECT value FROM meta WHERE key = 'zaloPaused'").get() || { value: 'null' }).value);
+      const keptQuota = !!rd.prepare("SELECT 1 FROM meta WHERE key = 'zaloQuota'").get();
+      const left = rd.prepare("SELECT COUNT(*) AS n FROM meta WHERE (key LIKE 'zalo%' OR key LIKE 'telegram%') AND key NOT IN ('zaloQuota', 'zaloPaused')").get().n + rd.prepare('SELECT COUNT(*) AS n FROM telegram_links').get().n + rd.prepare('SELECT COUNT(*) AS n FROM telegram_outbox').get().n;
       rd.close();
       const pw = await req('/api/shops/me', { method: 'PATCH', headers: H, body: JSON.stringify({ password: 'Matkhau-v44-moi2', currentPassword: 'Matkhau-v44-moi' }) });
       const H2 = { Authorization: 'Bearer ' + pw.data.token };
       const afterPw = [(await req('/api/shops/me/zalo', { headers: H2 })).data, (await req('/api/shops/me/telegram', { headers: H2 })).data];
-      const lifeOk = zClosed && admOk && left === 0 && afterPw.every((x) => x.linked === false && x.unlinkedReason === 'PASSWORD');
+      const lifeOk = zClosed && admOk && left === 0 && keptQuota && restoredPause && restoredPause.reason === 'RESTORED' && afterPw.every((x) => x.linked === false && x.unlinkedReason === 'PASSWORD');
       tg.setTransport(null);
       zl.setTransport(null);
 
+      if (process.env.QA_DBG) console.log('DBG195', JSON.stringify({ linkOk, sendOk, modeOk, tightOk, goneOk, quotaOk, contentOk, errOk, haltZ, hookOk, prodOk, lifeOk }));
       assert(
         linkOk && sendOk && modeOk && tightOk && goneOk && quotaOk && contentOk && errOk && haltZ && hookOk && prodOk && lifeOk,
         '195. V4.8.5: Zalo Bot alerts: private text from a person links with a Zalo-only code, ids kept as strings, repeats ignored, strangers get no answer; one alert per order on the chosen app, both only when asked; every message is counted, the last fifth of the monthly budget is kept for orders; 429 pauses the channel until Admin reopens it and waiting alerts move to Telegram once; 423 is retried once without the shop name; 503 retried, 422 ends the link, 401 stops the channel; webhook needs https, its secret and a passed verification, and production does not poll unless told to; pilot list, password change and restore cover Zalo'
       );
+
+      // ---- 196: V4.8.6 review fixes ----
+      {
+        const H6 = H2;
+        const st6 = async (c) => (await req('/api/shops/me/' + c, { headers: H6 })).data;
+        const code6 = async (c) => (await req('/api/shops/me/' + c + '/link-code', { method: 'POST', headers: H6 })).data.code;
+        const setMode6 = (mode) => req('/api/shops/me/alerts', { method: 'PUT', headers: H6, body: JSON.stringify({ mode }) });
+        const bad400 = () => ({ status: 400, data: { ok: false, error_code: 400, description: 'bad request' } });
+        const T6 = fake(tg, tgMe(7001, 'qa_siri_bot'), { status: 200, data: { ok: true, result: { message_id: 9 } } }, { status: 200, data: { ok: true, result: [] } });
+        const Z6 = fake(zl, zlMe('zbot-1', 'Siri Nono QA'), { status: 200, data: { ok: true, result: { message_id: 'zm-6' } } }, { status: 200, data: { ok: false, error_code: 408 } });
+        await tg.ensureBot(true);
+        await tg.setupUpdates(true);
+        await zl.ensureBot(true);
+        await zl.setupUpdates(true);
+        tg.applyUpdates([tgUpd(960001, 6061, await code6('telegram'))]);
+        zl.applyUpdates([zlUpd('m-600', 'u-600', await code6('zalo'))]);
+        await setMode6('zalo');
+        const linked6 = (await st6('zalo')).linked === true && (await st6('telegram')).linked === true;
+
+        // HTTP 200 with ok:false and no error number is not "sent"; accepted without a message id may have arrived:
+        // neither retried, nor handed to Telegram, nor requeued
+        const oA = await order();
+        Z6.script = [{ status: 200, data: { ok: false } }];
+        await zl.processOutbox();
+        const rA = rowOf('zalo', oA);
+        const notSent = rA.status === 'PENDING' && rA.attempts === 1;
+        setMeta((m, d) => { d.telegramOutbox.find((x) => x.id === rA.id).nextAt = new Date().toISOString(); });
+        Z6.script = [{ status: 200, data: { ok: true, result: {} } }];
+        await zl.processOutbox();
+        const rqA = await req('/api/admin/zalo/requeue', { method: 'POST', headers: admH });
+        const rA2 = rowOf('zalo', oA);
+        const classOk = linked6 && notSent && rA2.status === 'DEAD' && rA2.maybeSent === true && !rowOf('telegram', oA) && rqA.status === 200 && (await adm('zalo')).failures.some((f) => f.orderCode === oA.data.order.orderCode && f.maybeSent);
+
+        // the 10-minute recheck: a 503 keeps the bot; a 401 (here inside an HTTP 200 body) stops it
+        const realNow = Date.now;
+        Z6.me = { status: 503, data: { ok: false, error_code: 503, description: 'maintenance' } };
+        Date.now = () => realNow() + 11 * 60 * 1000;
+        const keep = await zl.ensureBot();
+        Date.now = realNow;
+        const keptAdm = await adm('zalo');
+        Z6.me = { status: 200, data: { ok: false, error_code: 401, description: 'Unauthorized' } };
+        Date.now = () => realNow() + 22 * 60 * 1000;
+        await zl.ensureBot();
+        Date.now = realNow;
+        const refusedAdm = await adm('zalo');
+        Z6.me = zlMe('zbot-1', 'Siri Nono QA');
+        await zl.ensureBot(true);
+        await zl.setupUpdates(true);
+        const recheckOk = keep === true && keptAdm.ready === true && !keptAdm.botError && /401/.test(String(refusedAdm.botError)) && (await adm('zalo')).ready === true;
+
+        // webhook registered but Zalo's own check of it failed (or is missing): Zalo is not the app for new alerts,
+        // and what waits there goes to Telegram
+        const oW = await order();
+        const prevB6 = process.env.PUBLIC_BASE_URL;
+        process.env.PUBLIC_BASE_URL = 'https://qa.example.vn';
+        process.env.ZALO_WEBHOOK_SECRET = 'qa-zalo-secret-0123456789';
+        Z6.hook = { status: 200, data: { ok: true, result: { url: 'https://qa.example.vn/api/zalo/webhook' } } };
+        const noVer = await zl.setupUpdates(true);
+        const verErr = (await adm('zalo')).hookError;
+        Z6.hook = { status: 200, data: { ok: true, result: { url: 'https://qa.example.vn/api/zalo/webhook', verification: { ok: false, url: 'https://qa.example.vn/api/zalo/webhook', outcome: 'webhook.http.403', hint: 'Your server or CDN rejected the request with 403.' } } } };
+        await zl.setupUpdates(true);
+        const hookErr = (await adm('zalo')).hookError;
+        const oH = await order();
+        const sH = Z6.n('sendMessage');
+        await zl.processOutbox();
+        await tg.processOutbox();
+        const hookFailOk = noVer === false && /verification/.test(String(verErr)) && /webhook\.http\.403/.test(String(hookErr)) && !rowOf('zalo', oH) && rowOf('telegram', oH).status === 'SENT' && rowOf('zalo', oW).status === 'CANCELLED' && rowOf('telegram', oW).status === 'SENT' && Z6.n('sendMessage') === sH;
+        delete process.env.ZALO_WEBHOOK_SECRET;
+        if (prevB6 === undefined) delete process.env.PUBLIC_BASE_URL; else process.env.PUBLIC_BASE_URL = prevB6;
+        Z6.hook = { status: 200, data: { ok: true, result: true } };
+        await zl.setupUpdates(true);
+
+        // handed to Telegram: never requeued on Zalo
+        const oF = await order();
+        Z6.script = [bad400()];
+        await zl.processOutbox();
+        await tg.processOutbox();
+        const rqF = await req('/api/admin/zalo/requeue', { method: 'POST', headers: admH });
+        const failOk = rqF.status === 200 && rowOf('zalo', oF).status === 'DEAD' && rowOf('zalo', oF).failedOver === true && rowOf('telegram', oF).status === 'SENT' && Z6.n('sendMessage') === sH + 1;
+
+        // Telegram re-linked to another chat after the order: the alert is not handed to that chat
+        const oS = await order();
+        tg.applyUpdates([tgUpd(960002, 6062, await code6('telegram'))]);
+        Z6.script = [bad400()];
+        await zl.processOutbox();
+        const snapOk = rowOf('zalo', oS).status === 'DEAD' && !rowOf('telegram', oS) && !rowOf('zalo', oS).failedOver;
+
+        // the same alert already ended on Telegram: it is not counted as handed over
+        await setMode6('both');
+        const oD = await order();
+        await setMode6('zalo');
+        T6.script = [{ status: 400, data: { ok: false, description: 'Bad Request: x' } }];
+        await tg.processOutbox();
+        Z6.script = [bad400()];
+        await zl.processOutbox();
+        const dupOk = rowOf('telegram', oD).status === 'DEAD' && rowOf('zalo', oD).status === 'DEAD' && !rowOf('zalo', oD).failedOver && box('telegram').filter((m) => m.orderCode === oD.data.order.orderCode).length === 1;
+
+        // the last message of the month is taken by one sender only, even when two send at once
+        const u0 = (await adm('zalo')).quota.used;
+        process.env.ZALO_MONTHLY_LIMIT = String(u0 + 1);
+        Z6.slow = 50;
+        const s0 = Z6.n('sendMessage');
+        await Promise.all([zl.sendReply({ chatId: 'u-600', text: 'a' }), zl.sendReply({ chatId: 'u-600', text: 'b' })]);
+        Z6.slow = 0;
+        const qAdm = await adm('zalo');
+        delete process.env.ZALO_MONTHLY_LIMIT;
+        const reserveOk = Z6.n('sendMessage') === s0 + 1 && qAdm.quota.used === u0 + 1;
+
+        // another bot behind the token: what the old one had waiting goes to Telegram
+        const oB = await order();
+        Z6.me = zlMe('zbot-2', 'Siri Nono QA');
+        await zl.ensureBot(true);
+        await zl.processOutbox();
+        const botChOk = rowOf('zalo', oB).status === 'CANCELLED' && rowOf('zalo', oB).lastError === 'BOT_CHANGED' && !!rowOf('telegram', oB) && rowOf('telegram', oB).failoverOf === 'zalo';
+
+        // a person's message without is_bot still links
+        const noFlag = zl.applyUpdates([zlUpd('m-610', 'u-610', await code6('zalo'), { from: { id: 'u-610', display_name: 'Chủ shop' } })]);
+        const flagOk = noFlag.length === 1 && (await st6('zalo')).linked === true;
+
+        tg.setTransport(null);
+        zl.setTransport(null);
+        if (process.env.QA_DBG || !(classOk && recheckOk && hookFailOk && failOk && snapOk && dupOk && reserveOk && botChOk && flagOk)) console.log('DBG196', JSON.stringify({ classOk, recheckOk, hookFailOk, failOk, snapOk, dupOk, reserveOk, botChOk, flagOk, verErr, hookErr }));
+        assert(
+          classOk && recheckOk && hookFailOk && failOk && snapOk && dupOk && reserveOk && botChOk && flagOk,
+          '196. V4.8.6: Zalo: an HTTP 200 without ok:true is never "sent", and one without a message id is neither resent, handed over nor requeued; a 503 on the bot recheck keeps the bot, a 401 stops it; a webhook Zalo could not reach (or did not confirm) keeps new and waiting alerts on Telegram; alerts handed to the other app are not requeued; nothing is handed to a chat linked after the order or onto an alert that already ended there; the last message of the month goes to one sender only; a changed bot hands its waiting alerts over; a person without is_bot links'
+        );
+      }
     }
 
-    const EXPECTED_ASSERTS = 195;
+    const EXPECTED_ASSERTS = 196;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

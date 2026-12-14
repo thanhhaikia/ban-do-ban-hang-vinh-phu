@@ -485,7 +485,7 @@ module.exports = function registerV462Routes(app, deps) {
       const T = ch.name.toUpperCase();
       if (tg.dead) system.push({ type: `${T}_FAILED`, severity: 'medium', detail: `${tg.dead} thông báo ${L} cho shop không gửi được (xem mục ${L})`, at: null });
       if (tg.botError) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `Bot ${L} chưa sẵn sàng (${tg.botError}): không gửi và không liên kết được`, at: null });
-      if (tg.paused) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `Kênh ${L} đang tạm dừng vì hết hạn mức tin nhắn (${tg.paused.detail || ''}). Kiểm tra với ${L} rồi bấm "Mở lại kênh" ở mục ${L}`, at: tg.paused.since });
+      if (tg.paused) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `Kênh ${L} đang tạm dừng ${tg.paused.reason === 'RESTORED' ? 'sau khi khôi phục dữ liệu' : 'vì hết hạn mức tin nhắn'} (${tg.paused.detail || ''}). Kiểm tra với ${L} rồi bấm "Mở lại kênh" ở mục ${L}`, at: tg.paused.since });
       if (tg.quota && tg.quota.gone) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `${L}: đã gửi ${tg.quota.used}/${tg.quota.limit} tin trong tháng, ngừng gửi tới tháng sau hoặc tới khi tăng ${T}_MONTHLY_LIMIT`, at: null });
       else if (tg.quota && tg.quota.tight) system.push({ type: `${T}_BACKLOG`, severity: 'medium', detail: `${L}: đã gửi ${tg.quota.used}/${tg.quota.limit} tin trong tháng; tin thử và câu trả lời của bot đã tắt để dành cho tin đơn mới`, at: null });
       if (tg.pollError) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `Máy chủ không nhận được tin từ ${L} (${tg.pollError.error}): shop chưa liên kết được`, at: tg.pollError.since });

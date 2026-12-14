@@ -31,7 +31,8 @@ const SEEN_KEEP_MS = 8 * 24 * 3600 * 1000;
 const SEEN_MAX = 1000;
 const RECHECK_MS = 10 * 60 * 1000;
 const MAX_COOLDOWN_MS = 24 * 3600 * 1000;
-const META_KEYS = ['SeenUpdates', 'LastUpdateId', 'LastUpdateAt', 'PollError', 'CooldownUntil', '429', 'Paused', 'Quota'];
+// what a restore makes the server forget about a bot; the month's message count is kept (it can only be too low)
+const META_KEYS = ['SeenUpdates', 'LastUpdateId', 'LastUpdateAt', 'PollError', 'CooldownUntil', '429', 'Paused'];
 const EVENTS = { ORDER_CREATED: 'ORDER_NEW', ERRAND_NEW: 'ERRAND_NEW' };
 const PAY_LABEL = { CASH_COD: 'Tiền mặt khi nhận hàng', TRANSFER_ON_DELIVERY: 'Chuyển khoản khi nhận hàng', VIETQR_NOW: 'VietQR trả trước' };
 
@@ -132,6 +133,7 @@ function createChannel(a) {
   // ---- bot identity ----
   // The bot name shown to shops comes from the service (getMe), never from configuration alone: a wrong
   // name would send shops, and their one-time codes, to somebody else's bot.
+  const errText = (res) => (a.errText ? a.errText(res) : `${res.status} ${String((res.data && res.data.description) || '')}`.trim());
   let bot = { id: null, username: null, checkedAt: 0, error: null };
   let hookState = { ok: false, error: null, checkedAt: 0 };
   // one getMe at a time: callers that arrive together share its answer
@@ -149,21 +151,24 @@ function createChannel(a) {
         bot.checkedAt = Date.now();
         return true;
       }
-      // no clear answer (network, their server): keep what is known and ask again in a minute
-      if (!who && again.status !== 401 && again.status !== 404 && !(again.data && again.data.ok === false)) {
+      // only "token refused / no such bot" or another bot ends what is known; anything else (maintenance,
+      // network, their server busy) keeps it and asks again in a minute
+      const refused = !who && (a.authFail ? a.authFail(again) : again.status === 401 || again.status === 404);
+      if (!who && !refused) {
         bot.checkedAt = Date.now() - RECHECK_MS + 60 * 1000;
         return true;
       }
-      halt(`getMe ${again.status}`);
+      halt(who ? 'getMe: token này thuộc bot khác' : `getMe ${errText(again)}`);
       bot.checkedAt = 0;
     }
     if (!force && Date.now() - bot.checkedAt < 55 * 1000) return false;
     bot.checkedAt = Date.now();
+    const before = bot.id;
     const res = await safeCall('getMe', {});
     const info = a.botInfo(res);
     const name = info && info.name;
     if (!name || !info.id) {
-      bot = { id: null, username: null, checkedAt: bot.checkedAt, error: `getMe ${res.status} ${String((res.data && res.data.description) || '').slice(0, 80)}`.trim() };
+      bot = { id: null, username: null, checkedAt: bot.checkedAt, error: `getMe ${errText(res).slice(0, 90)}` };
       return false;
     }
     const want = env('BOT_USERNAME').replace(/^@/, '');
@@ -172,6 +177,8 @@ function createChannel(a) {
       return false;
     }
     bot = { id: String(info.id), username: name, checkedAt: bot.checkedAt, error: null };
+    // another bot now: what the old one had queued goes to the shop's other app (see stale())
+    if (before && before !== bot.id) hookState = { ok: false, error: null, checkedAt: 0 };
     return true;
   }
 
@@ -197,9 +204,12 @@ function createChannel(a) {
       return false;
     }
     const what = secret ? 'setWebhook' : 'deleteWebhook';
+    const idAtStart = bot.id;
     const res = await safeCall(what, secret ? a.hookPayload(`${baseUrl()}${a.hookPath}`, secret) : {});
-    const ok = a.hookOk(res);
-    hookState = { ok, checkedAt: at, error: ok ? null : `${what} ${res.status} ${String((res.data && res.data.description) || '').slice(0, 80)}`.trim() };
+    const ok = a.hookOk(res, what);
+    // the bot was refused or replaced meanwhile: this answer is about the old one
+    if (bot.id !== idAtStart) return false;
+    hookState = { ok, checkedAt: at, error: ok ? null : `${what} ${(a.hookDetail && secret && res.status === 200 ? a.hookDetail(res) : errText(res)).slice(0, 200)}` };
     return ok;
   }
   // nothing is sent and nothing is polled before both steps succeeded; each is retried about once a minute
@@ -319,8 +329,9 @@ function createChannel(a) {
       // said once; after that the chat gets silence until the 10 minutes pass
       const e = wrongCodes.get(chatId);
       if (e.told) return null;
-      e.told = true;
-      return info('Bạn nhập sai mã quá nhiều lần. Vui lòng thử lại sau 10 phút.');
+      const r = info('Bạn nhập sai mã quá nhiều lần. Vui lòng thử lại sau 10 phút.');
+      if (r) e.told = true;
+      return r;
     }
     const code = m[1].toUpperCase();
     const link = links(db).find((l) => {
@@ -352,7 +363,8 @@ function createChannel(a) {
     return `Siri Nono: Đơn hàng mới #${rec.orderCode}${at}\nTổng tiền: ${vnd(rec.totalAmount)}\nThanh toán: ${PAY_LABEL[rec.paymentMethod] || 'Khác'}${open}`;
   }
 
-  function push(db, shopId, event, code, text, bareText, failoverOf) {
+  // altLinks: the shop's links on the other apps when the order came in; an alert is handed over only to one of those
+  function push(db, shopId, event, code, text, bareText, failoverOf, altLinks) {
     // nothing is queued while nothing can be sent (no token, switched off, development):
     // otherwise a pile of old alerts would go out the moment sending is turned on
     if (!canSend()) return null;
@@ -361,20 +373,20 @@ function createChannel(a) {
     const dedupeKey = event === 'TEST' ? `TEST:${NAME}:${shopId}:${Date.now()}` : `${event}:${NAME}:${shopId}:${code}`;
     const dup = outbox(db).find((m) => m.dedupeKey === dedupeKey);
     if (dup) return dup;
-    const row = { id: `${a.idPrefix}_${crypto.randomBytes(8).toString('hex')}`, channel: NAME, dedupeKey, shopId, linkVersion: ver(link), botId: link.botId || null, event, orderCode: code || '', text: String(text).slice(0, a.maxText || 4000), bareText: bareText ? String(bareText).slice(0, a.maxText || 4000) : null, failoverOf: failoverOf || null, status: 'PENDING', attempts: 0, nextAt: nowIso(), leaseUntil: null, lastError: null, messageId: null, createdAt: nowIso(), updatedAt: nowIso() };
+    const row = { id: `${a.idPrefix}_${crypto.randomBytes(8).toString('hex')}`, channel: NAME, dedupeKey, shopId, linkVersion: ver(link), botId: link.botId || null, event, orderCode: code || '', text: String(text).slice(0, a.maxText || 4000), bareText: bareText ? String(bareText).slice(0, a.maxText || 4000) : null, failoverOf: failoverOf || null, altLinks: altLinks || null, status: 'PENDING', attempts: 0, nextAt: nowIso(), leaseUntil: null, lastError: null, messageId: null, createdAt: nowIso(), updatedAt: nowIso() };
     allOutbox(db).push(row);
     return row;
   }
 
   // called from createNotification, before the order is saved: the alert is stored together with the order
-  function enqueueForNotification(db, notif) {
+  function enqueueForNotification(db, notif, altLinks) {
     try {
       const event = notif && notif.recipientType === 'SHOP' && EVENTS[notif.type];
       if (!event) return null;
       const rec = event === 'ORDER_NEW' ? (db.orders || []).find((o) => o.id === notif.orderId) : (db.errands || []).find((e) => e.id === notif.orderId);
       if (!rec) return null;
       const shopId = notif.recipientId;
-      return push(db, shopId, event, rec.orderCode || rec.code, buildText(db, event, rec, shopId), buildText(db, event, rec, shopId, true));
+      return push(db, shopId, event, rec.orderCode || rec.code, buildText(db, event, rec, shopId), buildText(db, event, rec, shopId, true), null, altLinks);
     } catch (_) {
       return null; // an alert must never break an order
     }
@@ -382,14 +394,28 @@ function createChannel(a) {
 
   const enqueueTest = (db, shopId) => push(db, shopId, 'TEST', '', buildText(db, 'TEST', null, shopId), buildText(db, 'TEST', null, shopId, true));
   // an alert another channel could not deliver, taken over as it was written (its age included)
+  // Only to the chat this shop had linked here when the order came in (not one linked since), and not when the
+  // same alert already ended here (dead, cancelled): then nothing is handed over and the first app's row says so.
+  const linkStamp = (db, shopId) => {
+    const l = linkOf(db, shopId);
+    return linkLive(db, l) ? { version: ver(l), botId: l.botId || null } : null;
+  };
   function takeOver(db, m, from) {
+    const was = m.altLinks && m.altLinks[NAME];
+    const now = linkStamp(db, m.shopId);
+    if (!was || !now || was.version !== now.version || was.botId !== now.botId) return null;
+    const key = `${m.event}:${NAME}:${m.shopId}:${m.orderCode}`;
+    const dup = outbox(db).find((x) => x.dedupeKey === key);
+    if (dup) return dup.status === 'PENDING' || dup.status === 'SENT' ? dup : null;
     const row = push(db, m.shopId, m.event, m.orderCode, m.text, m.bareText, from);
-    if (row && row.failoverOf === from) row.createdAt = m.createdAt;
+    if (row) row.createdAt = m.createdAt;
     return row;
   }
 
   // why a waiting alert may no longer be sent, or '' when it may
   function stale(db, m) {
+    // the server now speaks for another bot: the old bot's alerts cannot go out here
+    if (bot.id && m.botId && m.botId !== bot.id) return 'BOT_CHANGED';
     const link = linkOf(db, m.shopId);
     if (!linkLive(db, link)) return 'SHOP_OR_LINK_INACTIVE';
     if (ver(link) !== Number(m.linkVersion)) return 'LINK_CHANGED';
@@ -430,14 +456,23 @@ function createChannel(a) {
   // the bot as a whole (slow down, quota used up, token refused) is acted on here, whatever became of the
   // message it was said about.
   async function deliver(chatId, text) {
+    if (a.quota) {
+      // Every call counts, whatever comes back (timeouts included: it may have arrived). The message is counted
+      // before the call, in the same step as the check, so two senders cannot both take the last one.
+      const db = loadDb();
+      if (pausedInfo(db) || budgetGone(db)) return { r: { kind: 'held' }, err: 'HELD' };
+      db.meta = db.meta || {};
+      db.meta[mk('Quota')] = { month: quotaOf(db).month, used: quotaOf(db).used + 1 };
+      saveDb(db);
+    }
     const res = await safeCall('sendMessage', a.sendPayload(chatId, text));
     const r = a.classify(res);
-    const err = `${res.status} ${String(r.desc || '').slice(0, 120)}`.trim();
-    const counted = a.quota && res.status !== 0;
-    if (counted || r.kind === 'rate' || r.kind === 'quota') {
+    // no answer in time: the service may have it
+    if (res.status === 0 && /TIMEOUT/.test(String(res.data && res.data.description))) r.unsure = true;
+    const err = (a.errText ? a.errText(res) : `${res.status} ${String(r.desc || '')}`.trim()).slice(0, 140);
+    if (r.kind === 'rate' || r.kind === 'quota') {
       const db = loadDb();
       db.meta = db.meta || {};
-      if (counted) db.meta[mk('Quota')] = { month: quotaOf(db).month, used: quotaOf(db).used + 1 };
       if (r.kind === 'rate') r.waitMs = noteCooldown(db, r.wait);
       if (r.kind === 'quota' && !pausedInfo(db)) {
         db.meta[mk('Paused')] = { reason: 'QUOTA', since: nowIso(), detail: err };
@@ -472,7 +507,7 @@ function createChannel(a) {
       let db = loadDb();
       if (!up || pausedInfo(db) || budgetGone(db)) {
         // only when the channel is known to be down, not while it is merely being checked
-        if ((bot.error || pausedInfo(db) || budgetGone(db)) && moveWaiting(db)) saveDb(db);
+        if ((bot.error || hookState.error || pausedInfo(db) || budgetGone(db)) && moveWaiting(db)) saveDb(db);
       }
       let dirty = false;
       const close = (m, status, err) => {
@@ -489,6 +524,7 @@ function createChannel(a) {
         }
         const why = stale(db, m);
         if (why) {
+          if (why === 'BOT_CHANGED') giveUp(db, m);
           close(m, 'CANCELLED', why);
           out.cancelled += 1;
           continue;
@@ -513,6 +549,7 @@ function createChannel(a) {
         // the shop may have been suspended or unlinked a moment ago
         const why = stale(db, m);
         if (why) {
+          if (why === 'BOT_CHANGED') giveUp(db, m);
           Object.assign(m, { status: 'CANCELLED', lastError: why, leaseUntil: null, updatedAt: nowIso() });
           out.cancelled += 1;
           saveDb(db);
@@ -530,16 +567,17 @@ function createChannel(a) {
         // unlinked or cancelled while the answer was on its way: the row is closed already; what the answer
         // said about the bot itself was handled in deliver()
         if (!m || m.status !== 'PENDING') {
-          if (['rate', 'quota', 'halt'].includes(r.kind)) break;
+          if (['rate', 'quota', 'halt', 'held'].includes(r.kind)) break;
           continue;
         }
+        if (r.unsure) m.maybeSent = true;
         const linkNow = linkOf(db, m.shopId);
         const sameLink = !!linkNow && linkNow.chatId === sentTo.chatId && ver(linkNow) === sentTo.version;
         const dead = (why2) => {
           Object.assign(m, { status: 'DEAD', leaseUntil: null, lastError: why2, updatedAt: nowIso() });
           out.dead += 1;
-          // a clear "no" from this app: the shop's other app gets the alert
-          if (giveUp(db, m)) m.lastError = `${why2} · FAILOVER`.slice(0, 160);
+          // a clear "no" from this app: the shop's other app gets the alert (and this row is never requeued)
+          if (giveUp(db, m)) Object.assign(m, { failedOver: true, lastError: `${why2} · FAILOVER`.slice(0, 160) });
         };
         if (r.kind === 'sent') {
           Object.assign(m, { status: 'SENT', messageId: r.messageId == null ? null : String(r.messageId), sentAt: nowIso(), leaseUntil: null, lastError: null, updatedAt: nowIso() });
@@ -550,7 +588,11 @@ function createChannel(a) {
           out.retried += 1;
           saveDb(db);
           break; // the limit is per bot: stop this round
-        } else if (r.kind === 'quota' || r.kind === 'halt') {
+        } else if (r.kind === 'unsure') {
+          // accepted without a message id: counted as probably delivered, neither retried nor handed over
+          Object.assign(m, { status: 'DEAD', maybeSent: true, leaseUntil: null, lastError: `UNSURE ${err}`.slice(0, 160), updatedAt: nowIso() });
+          out.dead += 1;
+        } else if (r.kind === 'quota' || r.kind === 'halt' || r.kind === 'held') {
           // the bot itself was refused or has no messages left: the alert goes to the shop's other app, or
           // waits here (inside its 24 hours); Admin is told either way
           Object.assign(m, { attempts: m.attempts - 1, nextAt: new Date(Date.now() + 60 * 1000).toISOString(), leaseUntil: null, lastError: err, updatedAt: nowIso() });
@@ -623,15 +665,24 @@ function createChannel(a) {
   }
 
   let polling = false;
+  // after failed polls the next one waits: as told (429 retry_after), else 5 s doubling up to 10 minutes
+  let pollFails = 0;
+  let pollWaitUntil = 0;
   async function pollOnce() {
-    if (polling || !canSend() || webhookSecret()) return 0;
+    if (polling || !canSend() || webhookSecret() || Date.now() < pollWaitUntil) return 0;
     polling = true;
     try {
       if (!(await ready())) return 0;
+      const askedFor = bot.id;
       const res = await safeCall('getUpdates', a.pollRequest(loadDb().meta || {}));
       const p = a.pollResult(res);
+      pollFails = p.ok ? 0 : pollFails + 1;
+      // (one failure on its own is retried at the normal pace)
+      pollWaitUntil = p.ok ? 0 : Date.now() + (p.wait ? Math.min(p.wait, 3600) * 1000 : pollFails < 2 ? 0 : Math.min(10 * 60 * 1000, 5000 * 2 ** Math.min(pollFails - 2, 7)));
       // e.g. 401 (token revoked) or 409 (a webhook is still registered): linking is dead until fixed, so Admin must see it
-      notePollError(p.ok ? null : `${res.status} ${String((res.data && res.data.description) || '').slice(0, 120)}`.trim());
+      notePollError(p.ok ? null : errText(res).slice(0, 140));
+      // the bot changed or was refused while the answer was on its way: what it brought is not for this bot
+      if (bot.id !== askedFor) return 0;
       // a webhook is registered after all: set the update channel up again on the next round
       if (!p.ok && p.resetHook) hookState = { ok: false, error: null, checkedAt: 0 };
       if (!p.ok && p.halt) halt(`getUpdates ${res.status}`);
@@ -682,7 +733,7 @@ function createChannel(a) {
         .filter((m) => m.status === 'DEAD')
         .sort((x, y) => (x.updatedAt < y.updatedAt ? 1 : -1))
         .slice(0, 20)
-        .map((m) => ({ shopId: m.shopId, shopName: shops.get(m.shopId) || '', event: m.event, orderCode: m.orderCode, attempts: m.attempts, error: m.lastError, at: m.updatedAt }))
+        .map((m) => ({ shopId: m.shopId, shopName: shops.get(m.shopId) || '', event: m.event, orderCode: m.orderCode, attempts: m.attempts, error: m.lastError, at: m.updatedAt, maybeSent: !!m.maybeSent, failedOver: !!m.failedOver }))
     };
   }
 
@@ -716,11 +767,11 @@ function createChannel(a) {
     app.post(`${me}/test`, requireMemberShop, linkLimiter, (req, res) => {
       if (!available() || !shopAllowed(req.shop.id)) return off(res);
       const db = loadDb();
-      if (bot.error) return res.status(503).json({ error: `Bot ${a.label} của hệ thống chưa sẵn sàng. Vui lòng thử lại sau.`, code: `${ENV}_BOT_UNVERIFIED` });
+      if (bot.error || (canSend() && !isReady())) return res.status(503).json({ error: `Bot ${a.label} của hệ thống chưa sẵn sàng. Vui lòng thử lại sau.`, code: `${ENV}_BOT_UNVERIFIED` });
       if (holding(db) || budgetTight(db)) return res.status(503).json({ error: `Kênh ${a.label} đang tạm dừng hoặc sắp hết hạn mức tin nhắn. Vui lòng thử lại sau.`, code: `${ENV}_PAUSED` });
       const last = lastTest.get(req.shop.id) || 0;
       if (Date.now() - last < testEveryMs) return res.status(429).json({ error: `Mỗi ${Math.round(testEveryMs / 60000)} phút chỉ gửi thử được một lần.`, code: 'RATE_LIMITED' });
-      const day = new Date().toISOString().slice(0, 10);
+      const day = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
       const used = testsToday.get(req.shop.id);
       if (a.testsPerDay && used && used.day === day && used.n >= a.testsPerDay) return res.status(429).json({ error: `Mỗi ngày chỉ gửi thử được ${a.testsPerDay} lần qua ${a.label}.`, code: 'RATE_LIMITED' });
       if (!canSend()) return res.status(503).json({ error: `Máy chủ đang ở chế độ thử, không gửi tin ${a.label} thật.`, code: `${ENV}_NOT_SENDING` });
@@ -776,7 +827,8 @@ function createChannel(a) {
       let n = 0;
       for (const m of outbox(db)) {
         if (m.status !== 'DEAD' || m.event === 'TEST' || Date.now() - Date.parse(m.createdAt) > MAX_AGE_MS) continue;
-        if (stale(db, m)) continue;
+        // not what went to the other app, nor what may have arrived already: those would come twice
+        if (m.failedOver || m.maybeSent || stale(db, m)) continue;
         Object.assign(m, { status: 'PENDING', attempts: 0, nextAt: nowIso(), requeuedAt: nowIso(), leaseUntil: null, updatedAt: nowIso() }); // requeuedAt is a record only
         n += 1;
       }
@@ -788,16 +840,21 @@ function createChannel(a) {
     });
 
     // the service calls this only when <NAME>_WEBHOOK_SECRET is set; the secret header is the only credential
-    app.post(a.hookPath, hookLimiter, (req, res) => {
+    // the secret is checked before the rate limit, so calls without it cannot use up the service's share
+    const hookSecretOk = (req, res, next) => {
       const secret = webhookSecret();
       const given = String(req.headers[a.hookHeader] || '');
       const x = crypto.createHash('sha256').update(given).digest();
       const y = crypto.createHash('sha256').update(secret).digest();
       if (!secret || !enabled() || !crypto.timingSafeEqual(x, y)) return res.status(404).json({ error: 'Không tìm thấy API endpoint.' });
+      return next();
+    };
+    app.post(a.hookPath, hookSecretOk, hookLimiter, (req, res) => {
       // Nothing is linked through a bot this server has not confirmed (getMe failed, wrong bot name): the service
       // is asked to come back later. The update channel itself may still be being set up: some services call
       // this address once while they register it.
-      if (!bot.id) return res.status(503).json({ ok: false });
+      // The bot must also have been confirmed recently (getMe is asked again every 10 minutes).
+      if (!bot.id || bot.error || !canSend() || Date.now() - bot.checkedAt > 2 * RECHECK_MS) return res.status(503).json({ ok: false });
       const replies = applyUpdates([req.body || {}]);
       res.json({ ok: true });
       replies.reduce((p, r) => p.then(() => sendReply(r)), Promise.resolve());
@@ -828,12 +885,14 @@ function createChannel(a) {
     lastInfo.clear();
     infoHour = { start: 0, n: 0 };
     wrongCodes.clear();
+    pollFails = 0;
+    pollWaitUntil = 0;
   }
   // may an alert be handed to this channel right now, and would it go out without waiting
   const linkedFor = (db, shopId) => canSend() && linkLive(db, linkOf(db, shopId));
-  const openFor = (db, shopId) => linkedFor(db, shopId) && !bot.error && !pausedInfo(db) && !budgetGone(db) && coolLeft(db) < 60 * 1000;
+  const openFor = (db, shopId) => linkedFor(db, shopId) && isReady() && !bot.error && !pausedInfo(db) && !budgetGone(db) && coolLeft(db) < 60 * 1000;
 
-  const ch = { name: NAME, label: a.label, metaKeys: META_KEYS.map(mk), ensureBot, setupUpdates, registerRoutes, startWorker, enqueueForNotification, takeOver, linkedFor, openFor, processOutbox, pollOnce, sendReply, handleUpdate, applyUpdates, statusFor, adminSummary, setTransport, configured, buildText, unlink, linkOf };
+  const ch = { name: NAME, label: a.label, quota: !!a.quota, linkStamp, metaKeys: META_KEYS.map(mk), ensureBot, setupUpdates, registerRoutes, startWorker, enqueueForNotification, takeOver, linkedFor, openFor, processOutbox, pollOnce, sendReply, handleUpdate, applyUpdates, statusFor, adminSummary, setTransport, configured, buildText, unlink, linkOf };
   giveUp = (db, m) => failover(db, ch, m);
   channels.push(ch);
   return ch;
@@ -856,13 +915,16 @@ function enqueueForNotification(db, notif) {
   const linked = orderFor(db, shopId, channels.filter((c) => c.linkedFor(db, shopId)));
   if (!linked.length) return [];
   const pick = modeOf(db, shopId) === 'both' ? linked : [linked.find((c) => c.openFor(db, shopId)) || linked[0]];
-  return pick.map((c) => c.enqueueForNotification(db, notif)).filter(Boolean);
+  const stamps = {};
+  for (const c of linked) stamps[c.name] = c.linkStamp(db, shopId);
+  return pick.map((c) => c.enqueueForNotification(db, notif, stamps)).filter(Boolean);
 }
 
 // An alert one app clearly could not deliver goes to the shop's other app, once: never back again, never
 // for a test message, and not when the shop already gets everything on both.
 function failover(db, from, m) {
-  if (m.event === 'TEST' || m.failoverOf || modeOf(db, m.shopId) === 'both') return null;
+  // nor when it may have arrived already (no answer in time, or accepted without a message id)
+  if (m.event === 'TEST' || m.failoverOf || m.maybeSent || modeOf(db, m.shopId) === 'both') return null;
   if (Date.now() - Date.parse(m.createdAt) > MAX_AGE_MS) return null;
   for (const c of orderFor(db, m.shopId, channels.filter((x) => x !== from && x.openFor(db, m.shopId)))) {
     const row = c.takeOver(db, m, from.name);

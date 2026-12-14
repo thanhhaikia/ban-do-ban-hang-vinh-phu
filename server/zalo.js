@@ -14,10 +14,17 @@
  */
 const notify = require('./notify');
 
+// 200 only for an HTTP 200 whose body says ok: true. Anything else is the error number from the body, or the
+// HTTP status when that is not 200, or 0 (no clear answer): never "sent".
 const codeOf = (res) => {
   const d = (res && res.data) || {};
-  if (d.ok === true) return 200;
-  return Number(d.error_code) || Number(res && res.status) || 0;
+  const http = Number(res && res.status) || 0;
+  if (http === 200 && d.ok === true) return 200;
+  return Number(d.error_code) || (http !== 200 ? http : 0);
+};
+const descOf = (res) => {
+  const d = (res && res.data) || {};
+  return String(d.description || d.message || '');
 };
 const ok = (res) => !!res && res.status === 200 && !!res.data && res.data.ok === true;
 
@@ -29,7 +36,11 @@ const channel = notify.createChannel({
   url: (token, method) => `https://bot-api.zaloplatforms.com/bot${token}/${method}`,
   botInfo: (res) => (ok(res) && res.data.result && res.data.result.id && res.data.result.account_name ? { id: String(res.data.result.id), name: String(res.data.result.account_name) } : null),
   // Zalo has no address built from the bot name: the link (or QR target) the owner copied from Zalo Bot Manager
-  botLink: (_name, env) => (/^https:\/\/zalo\.me\/[\w./?=&%-]{1,200}$/.test(env('BOT_LINK')) ? env('BOT_LINK') : null),
+  // Shown only when ZALO_BOT_USERNAME is set too, so the server has checked with getMe that the token belongs to
+  // the bot of that name; whoever sets the link must open it once and see that same name.
+  botLink: (_name, env) => (env('BOT_USERNAME') && /^https:\/\/zalo\.me\/[\w./?=&%-]{1,200}$/.test(env('BOT_LINK')) ? env('BOT_LINK') : null),
+  authFail: (res) => [401, 404].includes(codeOf(res)),
+  errText: (res) => `${codeOf(res) || res.status} ${descOf(res)}`.trim(),
   quota: true,
   maxText: 2000,
   // nobody gets "please send a code" from this bot: each answer is one message off the monthly quota
@@ -43,13 +54,18 @@ const channel = notify.createChannel({
   hookHeader: 'x-bot-api-secret-token',
   hookPayload: (url, secret) => ({ url, secret_token: secret }),
   // the address is saved even when Zalo's own trial call to it failed, so that result is read too
-  hookOk: (res) => ok(res) && !((res.data.result || {}).verification && res.data.result.verification.ok === false),
+  // result.verification.ok tells whether the address answered 2xx: required, not just "not false"
+  hookOk: (res, what) => ok(res) && (what !== 'setWebhook' || (!!res.data.result && !!res.data.result.verification && res.data.result.verification.ok === true)),
+  hookDetail: (res) => {
+    const v = (res && res.data && res.data.result && res.data.result.verification) || null;
+    return v ? `${String(v.outcome || '').slice(0, 40)} ${String(v.hint || '').slice(0, 160)}`.trim() : descOf(res) || 'thiếu kết quả verification';
+  },
   pollEveryMs: 1000,
   pollRequest: () => ({ timeout: '5' }),
   pollResult: (res) => {
     const c = codeOf(res);
     if (c === 408) return { ok: true, list: [] }; // nothing came in: the normal answer
-    if (c !== 200) return { ok: false, list: [], halt: c === 401 };
+    if (c !== 200) return { ok: false, list: [], halt: c === 401 || c === 404 };
     const r = res.data.result;
     return { ok: true, list: Array.isArray(r) ? r : r && typeof r === 'object' ? [r] : [] };
   },
@@ -59,16 +75,17 @@ const channel = notify.createChannel({
     const id = msg && typeof msg.message_id === 'string' && msg.message_id ? msg.message_id.slice(0, 100) : null;
     if (!id) return null;
     const chat = msg.chat || {};
-    const fromBot = !msg.from || msg.from.is_bot !== false;
+    const fromBot = !msg.from || msg.from.is_bot === true;
     if (e.event_name !== 'message.text.received' || typeof msg.text !== 'string' || typeof chat.id !== 'string' || !chat.id || fromBot) return { id };
     return { id, chatId: chat.id.slice(0, 100), text: msg.text, private: chat.chat_type === 'PRIVATE' };
   },
   sendPayload: (chatId, text) => ({ chat_id: String(chatId), text }),
   classify: (res) => {
     const d = (res && res.data) || {};
-    const desc = String(d.description || d.message || '');
+    const desc = descOf(res);
     const c = codeOf(res);
-    if (c === 200) return { kind: 'sent', messageId: d.result && d.result.message_id };
+    // accepted but no message id: it probably arrived; not sent again, not handed to the other app
+    if (c === 200) return d.result && d.result.message_id ? { kind: 'sent', messageId: d.result.message_id } : { kind: 'unsure', desc: 'no message_id' };
     if (c === 429) return { kind: 'quota', desc }; // the month's messages are used up; when it opens again is not assumed
     if (c === 401 || c === 404) return { kind: 'halt', desc }; // token refused or no such bot
     if (c === 410 || c === 422) return { kind: 'unlink', desc }; // no such chat, or the owner no longer lets the bot write

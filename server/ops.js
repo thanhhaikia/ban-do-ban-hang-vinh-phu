@@ -288,7 +288,10 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
 // Restore holds the exclusive lock (server cannot start meanwhile), verifies the copy, snapshots the current
 // database, swaps atomically and rolls back to the snapshot if the result does not verify
 // must list every key server/notify.js keeps per channel (a test compares the two)
-const RESTORE_META_KEYS = ['telegram', 'zalo'].flatMap((c) => ['SeenUpdates', 'LastUpdateId', 'LastUpdateAt', 'PollError', 'CooldownUntil', '429', 'Paused', 'Quota'].map((k) => c + k));
+// (the month's message count is kept: a restored count can only be too low, so channels with a monthly quota
+// are paused after a restore until Admin has checked the real count with the service)
+const RESTORE_META_KEYS = ['telegram', 'zalo'].flatMap((c) => ['SeenUpdates', 'LastUpdateId', 'LastUpdateAt', 'PollError', 'CooldownUntil', '429', 'Paused'].map((k) => c + k));
+const RESTORE_PAUSE_CHANNELS = ['zalo'];
 
 async function restoreDb(file, dbPath) {
   verifyBackup(file);
@@ -325,6 +328,9 @@ async function restoreDb(file, dbPath) {
       // what the server remembered about each bot (updates seen, pauses, errors, messages counted) belongs to the
       // time of the backup; the keys are named one by one so nothing else in meta is touched
       for (const key of RESTORE_META_KEYS) t.prepare('DELETE FROM meta WHERE key = ?').run(key);
+      for (const ch of RESTORE_PAUSE_CHANNELS) {
+        t.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(ch + 'Paused', JSON.stringify({ reason: 'RESTORED', since: new Date().toISOString(), detail: 'dữ liệu vừa được khôi phục: kiểm tra số tin đã dùng trong tháng với nhà cung cấp rồi mở lại' }));
+      }
       t.pragma('wal_checkpoint(TRUNCATE)');
     } finally {
       t.close();
