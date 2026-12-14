@@ -2,6 +2,22 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.0
+
+Ba mục gia cố B, C, D thống nhất, cùng các lỗi nhỏ của V4.7.10.
+
+- **Thời hạn mã theo dõi đơn**: mã theo dõi lưu trên máy khách hết hiệu lực 90 ngày sau lần thay đổi cuối cùng của đơn đã hoàn tất / đã hủy (đổi bằng `TRACKING_TOKEN_DAYS`). Đơn đang xử lý và đơn có khiếu nại đang mở không hết hạn. Áp dụng cho đơn hàng và yêu cầu Đi chợ hộ: xem đơn, thông báo, đặt lại, báo chuyển khoản, xác nhận nhận hàng, khiếu nại, đổi thưởng. Đăng nhập của shop và Admin không bị ảnh hưởng. Bằng chứng mở ví điểm bằng đơn cũ chưa áp thời hạn này.
+- **Một câu trả lời 404**: mã đơn không tồn tại, sai mã theo dõi, thiếu mã theo dõi và mã hết hạn đều trả đúng một nội dung `ORDER_NOT_FOUND` (trước đây là 403 hoặc 404 tùy trường hợp, để lộ mã đơn có tồn tại).
+- **Thư mục sao lưu**: từ chối sao lưu, không ghi file nào, khi `BACKUP_DIR` là chính thư mục database, hoặc `BACKUP_OFFSITE_DIR` trùng / nằm trong / chứa thư mục database hay `BACKUP_DIR`.
+- **Điểm thưởng (B, C, D)**: máy chủ trả lỗi khi đọc số dư thì số dư và lựa chọn "dùng điểm" bị xóa; chỉ mất mạng mới giữ. Đổi số điện thoại thì lựa chọn "dùng điểm" bị bỏ.
+- **Giỏ nạp lại (C, D)**: khách sửa giỏ trong lúc đọc lại khuyến mãi thì không hiện cảnh báo của giỏ cũ.
+
+**Cần kiểm khi nâng cấp**: nếu `BACKUP_OFFSITE_DIR` đang đặt bên trong thư mục database hoặc trong `BACKUP_DIR`, sao lưu sẽ báo lỗi cho tới khi chuyển sang thư mục riêng.
+
+QA 188/188 và 10/10 test trình duyệt, 3 lần liên tiếp. Test trình duyệt vẫn dùng voucher / điểm giả lập.
+
+Chưa làm: thông báo đơn mới cho chủ shop (Telegram rồi Web Push), sao chép link theo dõi đơn, liên kết hộp thư Admin mở đúng đơn, test trình duyệt cho Yêu thích và hủy báo giá, đo trên điện thoại thật.
+
 ## V4.7.10
 
 Sửa các lỗi nhỏ B và D nêu ở V4.7.9, thêm test chạy trên trình duyệt thật.
