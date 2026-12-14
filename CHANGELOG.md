@@ -4,11 +4,12 @@ Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
 ## V4.9.7
 
-Lỗi tìm ra khi chạy thử V4.9.6 bằng Chrome thật với dịch vụ thông báo thật của Google (không phải bản giả lập).
+Lỗi tìm ra khi chạy thử V4.9.6 bằng trình duyệt Chrome thật với dịch vụ thông báo thật của Google (không phải bản giả lập).
 
-- Chrome thật bị từ chối khi bật thông báo: Chrome hiện cấp địa chỉ nhận thông báo trên máy chủ `jmt17.google.com`, trong khi danh sách máy chủ được phép chỉ có `fcm.googleapis.com`. Chủ shop bấm "Bật thông báo trên máy này" thì nhận lỗi "Đăng ký thông báo không hợp lệ". Đã thêm đúng một tên máy chủ này (không mở cho mọi `*.google.com`), có test cho cả chiều được phép và chiều bị từ chối.
-- Sau khi sửa, thử lại trên Chrome thật (máy tính): bật thông báo, gửi thử, đơn giả lúc đã đóng trang, bấm thông báo mở đúng trang đơn hàng của shop đều đạt. Thông báo chỉ ghi "Cửa hàng có đơn mới", không có thông tin khách.
-- Chưa thử: Chrome Android và Safari iPhone thật.
+- Bật thông báo bị từ chối trên Chrome bản thử nghiệm: các bản Chrome không phải bản chính thức (Beta, Dev, Canary, Chrome for Testing) nhận địa chỉ thông báo trên máy chủ `jmt17.google.com`, trong khi danh sách máy chủ được phép chỉ có `fcm.googleapis.com`. Chủ shop dùng các bản này bấm "Bật thông báo trên máy này" thì nhận lỗi "Đăng ký thông báo không hợp lệ". Đã thêm đúng một tên máy chủ này (không mở cho mọi `*.google.com`), có test cho cả chiều được phép và chiều bị từ chối.
+- Đính chính: bản ghi chú đầu tiên của V4.9.7 viết rằng "Chrome hiện cấp địa chỉ này", là sai. Theo mã nguồn Chromium (`components/push_messaging/push_messaging_utils.cc`), Chrome bản chính thức trên điện thoại và máy tính của người dùng vẫn dùng `fcm.googleapis.com`, nên V4.9.6 không bị lỗi này với Chrome bản chính thức. Máy dùng để thử chạy Chrome for Testing 156.
+- Sau khi sửa, thử lại trên Chrome for Testing (máy tính Linux): bật thông báo, gửi thử, đơn giả lúc đã đóng trang, bấm thông báo mở đúng trang đơn hàng của shop đều đạt. Thông báo chỉ ghi "Cửa hàng có đơn mới", không có thông tin khách. Bật "hiện chi tiết" thì thông báo có mã đơn, tổng tiền, hình thức thanh toán. Đăng xuất thì trình duyệt hủy đăng ký và đơn sau đó không còn thông báo.
+- Chưa thử: Chrome bản chính thức, Chrome Android và Safari iPhone thật.
 
 ## V4.9.6
 
