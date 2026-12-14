@@ -2,6 +2,33 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.6
+
+Sửa theo góp ý của B, C, D cho V4.7.5. Không thêm tính năng lớn.
+
+**Đặt hàng (lỗi nghiêm trọng C nêu)**
+- Màn hình đặt hàng và yêu cầu gửi đi dùng chung một bảng tính. Sau khi máy chủ báo tổng mới, màn hình hiện đúng tổng và phí giao của máy chủ, nút đổi thành "Đồng ý tổng mới và đặt hàng"; đổi giỏ, địa chỉ, voucher hoặc điểm thì bảng tính đó bị hủy. Tổng trên màn hình chưa kịp cập nhật thì không gửi đơn, vẽ lại rồi yêu cầu khách bấm lần nữa.
+- Báo "Tổng cũ → tổng mới (tăng/giảm ...)"; câu báo của máy chủ có thêm phần giảm voucher / điểm.
+- `expectedTotalAmount` sai kiểu (chuỗi, null, số lẻ, số âm) → 400.
+- Giỏ nạp lại giá: món hết hàng bị bỏ có ghi lý do; số lượng vượt tồn kho được giảm xuống mức còn đủ và báo rõ.
+- Thêm vào giỏ một món đã có trong giỏ: dòng đó nhận luôn giá lẻ, giá sỉ, đơn vị bán hiện tại.
+
+**Yêu thích**
+- Đơn vị bán đổi (ví dụ lon → thùng): báo "Đơn vị bán đã đổi", không so giá hai đơn vị khác nhau.
+- Mất mạng: ghi rõ đây là giá lần xem trước, ẩn "Thêm vào giỏ" và "Đã biết giá mới"; hiện giờ cập nhật gần nhất.
+- Đầu bảng ghi số mặt hàng có thay đổi, nút "Chỉ xem mục có thay đổi", nút "Mở giỏ hàng"; hiện % tăng giảm.
+- Món hết hàng / shop không còn bán có nút "Tìm shop khác bán món này".
+- Số trên nút Yêu thích luôn là tổng số mục, kèm 🔔 số thay đổi. Vừa giảm giá vừa hết hàng thì ưu tiên nhãn hết hàng.
+- Dữ liệu lưu trên máy được kiểm tra và giới hạn khi tải; "Đã biết giá mới" cập nhật cả tên shop.
+
+**Khác**
+- Số tồn kho dạng số: tối đa 999.999.999 và 4 chữ số thập phân (như dạng chuỗi).
+- Nhật ký đăng ký shop, đổi mật khẩu ghi shop theo mã shop, không ghi số điện thoại.
+
+QA 184/184.
+
+Chưa làm: thông báo đơn mới ngoài trình duyệt cho chủ shop (B đề xuất), thời hạn mã theo dõi đơn, 404 thống nhất, chặn thư mục sao lưu trùng nhau, kiểm tra dữ liệu tồn kho cũ, gộp dòng trùng khi đặt lại, liên kết hộp thư Admin, QR đơn đã hoàn tất chuyển thiếu, đo trên điện thoại thật.
+
 ## V4.7.5
 
 Sửa các lỗi nhỏ C và D nêu ở V4.7.4, thêm Yêu thích và cảnh báo đổi giá.

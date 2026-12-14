@@ -2384,7 +2384,7 @@ function assert(cond, msg) {
       const noTotal = await postO({ items: [{ productId: wid, quantity: 1 }] }, { noAutoTotal: true });
       const strTotal = await postO({ items: [{ productId: wid, quantity: 1 }], expectedTotalAmount: String(q177.data.quote.totalAmount) });
       assert(
-        q177.status === 200 && noTotal.status === 400 && noTotal.data.code === 'EXPECTED_TOTAL_REQUIRED' && strTotal.status === 409 && cnt() === n0,
+        q177.status === 200 && noTotal.status === 400 && noTotal.data.code === 'EXPECTED_TOTAL_REQUIRED' && strTotal.status === 400 && strTotal.data.code === 'EXPECTED_TOTAL_REQUIRED' && cnt() === n0,
         '177. V4.7.5: an order without the total the customer saw (or with a non-integer one) is refused and nothing is created'
       );
 
@@ -2418,7 +2418,7 @@ function assert(cond, msg) {
       );
 
       const badStock = [];
-      for (const v of [null, true, [], [5], 'abc', '-1', '1e3', ' ', {}]) {
+      for (const v of [null, true, [], [5], 'abc', '-1', '1e3', ' ', {}, 1e20, 1.23456]) {
         badStock.push((await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Ton sai 181', price: 5000, unit: 'cái', stockQty: v }) })).status);
       }
       const badTpl = await req('/api/shops/me/products/from-template', { method: 'POST', headers: v44H, body: JSON.stringify({ templateId: tplId176, price: 20000, stockQty: true }) });

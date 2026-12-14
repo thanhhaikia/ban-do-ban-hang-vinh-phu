@@ -101,7 +101,7 @@ loadDb();
 // ============================================================================
 // stock comes in as a plain non-negative number ("12", 12, "2.5"); null, true, [] or "abc" are refused, never coerced
 function isStockInput(v) {
-  if (typeof v === 'number') return Number.isFinite(v) && v >= 0;
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v <= 999999999 && Number.isInteger(Math.round(v * 1e4 * 1e3) / 1e3);
   return typeof v === 'string' && /^\d{1,9}(\.\d{1,4})?$/.test(v.trim());
 }
 
@@ -747,7 +747,7 @@ app.post('/api/auth/register', registerLimiter, (req, res) => {
 
   db.shops.push(newShop);
   recordAuditLog(db, {
-    actor: `shop:${newShop.phone}`,
+    actor: `shop:${newShop.id}`,
     action: 'SHOP_REGISTERED',
     shopId: newShop.id,
     shopName: newShop.shopName,
@@ -1030,7 +1030,7 @@ function handleUpdateMyShop(req, res) {
   }
   if (sensitiveChanges.length > 0) {
     recordAuditLog(db, {
-      actor: `shop:${shop.phone}`,
+      actor: `shop:${shop.id}`,
       action: 'SENSITIVE_PROFILE_UPDATED',
       shopId: shop.id,
       shopName: shop.shopName,
@@ -1041,7 +1041,7 @@ function handleUpdateMyShop(req, res) {
   shop.updatedAt = new Date().toISOString();
   let securityNotif = null;
   if (patch.tokenVersion) {
-    recordAuditLog(db, { actor: `shop:${shop.phone}`, action: 'PASSWORD_CHANGED', shopId: shop.id, shopName: shop.shopName, detail: `IP ${req.ip || ''} · thu hồi mọi phiên cũ` });
+    recordAuditLog(db, { actor: `shop:${shop.id}`, action: 'PASSWORD_CHANGED', shopId: shop.id, shopName: shop.shopName, detail: `IP ${req.ip || ''} · thu hồi mọi phiên cũ` });
     securityNotif = createNotification(db, { recipientType: 'SHOP', recipientId: shop.id, type: 'SECURITY', title: 'Mật khẩu vừa được đổi', message: 'Mọi thiết bị khác đã bị đăng xuất. Nếu không phải bạn đổi, hãy liên hệ Ban quản trị ngay.' });
   }
   saveDb(db);
@@ -2084,11 +2084,12 @@ app.post('/api/orders', orderCreateLimiter, (req, res) => {
   }
   // the order is created only for the exact amount the customer saw: goods, delivery fee, voucher and points included
   if (!Number.isInteger(body.expectedTotalAmount) || body.expectedTotalAmount !== promoResult.totalAmount) {
-    const missing = body.expectedTotalAmount === undefined;
+    const missing = !Number.isInteger(body.expectedTotalAmount) || body.expectedTotalAmount < 0;
+    const cut = promoResult.voucherDiscount + promoResult.pointsDiscount;
     return res.status(missing ? 400 : 409).json({
       error: missing
-        ? 'Thiếu tổng tiền khách đã xem. Tải lại trang rồi đặt lại.'
-        : `Tổng tiền vừa thay đổi: hiện là ${promoResult.totalAmount.toLocaleString('vi-VN')}đ (tiền hàng ${subtotal.toLocaleString('vi-VN')}đ, phí giao ${promoResult.shippingFee.toLocaleString('vi-VN')}đ). Xem lại rồi bấm đặt lần nữa.`,
+        ? 'Thiếu tổng tiền khách đã xem (phải là số nguyên đồng). Tải lại trang rồi đặt lại.'
+        : `Tổng tiền vừa thay đổi: hiện là ${promoResult.totalAmount.toLocaleString('vi-VN')}đ (tiền hàng ${subtotal.toLocaleString('vi-VN')}đ, phí giao ${promoResult.shippingFee.toLocaleString('vi-VN')}đ${cut > 0 ? `, giảm ${cut.toLocaleString('vi-VN')}đ` : ''}). Xem lại rồi bấm đặt lần nữa.`,
       code: missing ? 'EXPECTED_TOTAL_REQUIRED' : 'TOTAL_CHANGED',
       quote: { subtotal, shippingFee: promoResult.shippingFee, voucherDiscount: promoResult.voucherDiscount, pointsDiscount: promoResult.pointsDiscount, totalAmount: promoResult.totalAmount }
     });

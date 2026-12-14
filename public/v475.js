@@ -9,22 +9,35 @@
   const vnd = (n) => (Number(n) || 0).toLocaleString('vi-VN') + 'đ';
   const lang = () => (window.SiriI18n && window.SiriI18n.lang) || 'vi';
   const TEXT = {
-    vi: { nav: 'Yêu thích', title: 'Shop và mặt hàng yêu thích', empty: 'Chưa có mục nào. Mở một shop rồi bấm ♡ ở shop hoặc mặt hàng để lưu.', shops: 'Shop đã lưu', products: 'Mặt hàng đã lưu', open: 'Xem shop', add: 'Thêm vào giỏ', remove: 'Bỏ lưu', ack: 'Đã xem', down: 'Giảm', up: 'Tăng', back: 'Có hàng trở lại', out: 'Đang hết hàng', gone: 'Shop không còn bán', shopGone: 'Shop tạm ngừng hoạt động', saved: 'Giá lúc lưu', now: 'Giá hiện tại', same: 'Giá không đổi', savedToast: 'Đã lưu vào Yêu thích', removedToast: 'Đã bỏ khỏi Yêu thích', full: 'Danh sách yêu thích đã đầy. Bỏ bớt mục cũ rồi lưu tiếp.', offline: 'Chưa lấy được giá hiện tại. Đang hiện giá lúc lưu.', note: 'Danh sách lưu trên thiết bị này. Giá và tồn kho lấy mới mỗi lần mở.', addedCart: 'Đã thêm vào giỏ theo giá hiện tại' },
-    en: { nav: 'Favourites', title: 'Favourite shops and products', empty: 'Nothing saved yet. Open a shop and tap ♡ on the shop or a product.', shops: 'Saved shops', products: 'Saved products', open: 'View shop', add: 'Add to cart', remove: 'Remove', ack: 'Seen', down: 'Down', up: 'Up', back: 'Back in stock', out: 'Out of stock', gone: 'No longer sold', shopGone: 'Shop is not active', saved: 'Price when saved', now: 'Price now', same: 'Price unchanged', savedToast: 'Saved to Favourites', removedToast: 'Removed from Favourites', full: 'Favourites list is full. Remove an item first.', offline: 'Could not get current prices. Showing saved prices.', note: 'Saved on this device. Prices and stock are refreshed each time you open this.', addedCart: 'Added to cart at the current price' },
-    zh: { nav: '收藏', title: '收藏的店铺和商品', empty: '还没有收藏。打开店铺后点 ♡ 收藏店铺或商品。', shops: '已收藏店铺', products: '已收藏商品', open: '查看店铺', add: '加入购物车', remove: '取消收藏', ack: '已查看', down: '降价', up: '涨价', back: '重新有货', out: '暂时缺货', gone: '已下架', shopGone: '店铺暂停营业', saved: '收藏时价格', now: '当前价格', same: '价格未变', savedToast: '已加入收藏', removedToast: '已取消收藏', full: '收藏已满，请先删除旧项目。', offline: '无法获取当前价格，显示收藏时价格。', note: '收藏保存在本设备。每次打开都会更新价格和库存。', addedCart: '已按当前价格加入购物车' }
+    vi: { unitNow: 'Đơn vị bán đã đổi', stale: 'Chưa lấy được giá mới. Đây là giá của lần xem trước', at: 'Cập nhật lúc', other: 'Tìm shop khác bán món này', cart: 'Mở giỏ hàng', changedN: 'mặt hàng vừa đổi giá hoặc tồn kho', close: 'Đóng', onlyChanged: 'Chỉ xem mục có thay đổi', all: 'Xem tất cả', nav: 'Yêu thích', title: 'Shop và mặt hàng yêu thích', empty: 'Chưa có mục nào. Mở một shop rồi bấm ♡ ở shop hoặc mặt hàng để lưu.', shops: 'Shop đã lưu', products: 'Mặt hàng đã lưu', open: 'Xem shop', add: 'Thêm vào giỏ', remove: 'Bỏ lưu', ack: 'OK, đã biết giá mới', down: 'Giảm', up: 'Tăng', back: 'Có hàng trở lại', out: 'Đang hết hàng', gone: 'Shop không còn bán', shopGone: 'Shop tạm ngừng hoạt động', saved: 'Giá lúc lưu', now: 'Giá hiện tại', same: 'Giá không đổi', savedToast: 'Đã lưu vào Yêu thích', removedToast: 'Đã bỏ khỏi Yêu thích', full: 'Danh sách yêu thích đã đầy. Bỏ bớt mục cũ rồi lưu tiếp.', offline: 'Chưa lấy được giá hiện tại. Đang hiện giá lúc lưu.', note: 'Danh sách lưu trên thiết bị này. Giá và tồn kho lấy mới mỗi lần mở.', addedCart: 'Đã thêm vào giỏ theo giá hiện tại' },
+    en: { unitNow: 'Selling unit changed', stale: 'Could not get new prices. These are from the last check', at: 'Updated at', other: 'Find other shops selling this', cart: 'Open cart', changedN: 'item(s) changed price or stock', close: 'Close', onlyChanged: 'Show changes only', all: 'Show all', nav: 'Favourites', title: 'Favourite shops and products', empty: 'Nothing saved yet. Open a shop and tap ♡ on the shop or a product.', shops: 'Saved shops', products: 'Saved products', open: 'View shop', add: 'Add to cart', remove: 'Remove', ack: 'Seen', down: 'Down', up: 'Up', back: 'Back in stock', out: 'Out of stock', gone: 'No longer sold', shopGone: 'Shop is not active', saved: 'Price when saved', now: 'Price now', same: 'Price unchanged', savedToast: 'Saved to Favourites', removedToast: 'Removed from Favourites', full: 'Favourites list is full. Remove an item first.', offline: 'Could not get current prices. Showing saved prices.', note: 'Saved on this device. Prices and stock are refreshed each time you open this.', addedCart: 'Added to cart at the current price' },
+    zh: { unitNow: '销售单位已更改', stale: '无法获取最新价格，以下为上次查看的价格', at: '更新时间', other: '查找其他有售店铺', cart: '打开购物车', changedN: '个商品价格或库存有变化', close: '关闭', onlyChanged: '只看有变化的', all: '查看全部', nav: '收藏', title: '收藏的店铺和商品', empty: '还没有收藏。打开店铺后点 ♡ 收藏店铺或商品。', shops: '已收藏店铺', products: '已收藏商品', open: '查看店铺', add: '加入购物车', remove: '取消收藏', ack: '已查看', down: '降价', up: '涨价', back: '重新有货', out: '暂时缺货', gone: '已下架', shopGone: '店铺暂停营业', saved: '收藏时价格', now: '当前价格', same: '价格未变', savedToast: '已加入收藏', removedToast: '已取消收藏', full: '收藏已满，请先删除旧项目。', offline: '无法获取当前价格，显示收藏时价格。', note: '收藏保存在本设备。每次打开都会更新价格和库存。', addedCart: '已按当前价格加入购物车' }
   };
   const T = (k) => (TEXT[lang()] || TEXT.vi)[k] || TEXT.vi[k];
 
+  // what is on the device is not trusted: wrong shapes are dropped, texts and counts are capped
   function load() {
+    const out = { shops: {}, products: {} };
     try {
-      const d = JSON.parse(localStorage.getItem(KEY) || '{}');
-      return { shops: d && typeof d.shops === 'object' && d.shops ? d.shops : {}, products: d && typeof d.products === 'object' && d.products ? d.products : {} };
-    } catch (_) {
-      return { shops: {}, products: {} };
-    }
+      const d = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+      const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+      const rows = (o, max) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).filter((id) => id.length <= 80 && o[id] && typeof o[id] === 'object').slice(0, max) : []);
+      rows(d.products, MAX_PRODUCTS).forEach((id) => {
+        const r = d.products[id];
+        if (typeof r.shopId !== 'string' || !r.shopId || r.shopId.length > 80) return;
+        out.products[id] = { shopId: r.shopId, shopName: str(r.shopName, 120), name: str(r.name, 160), unit: str(r.unit, 40), price: Math.max(0, Math.round(Number(r.price) || 0)), inStock: r.inStock !== false, at: Number(r.at) || 0 };
+      });
+      rows(d.shops, MAX_SHOPS).forEach((id) => {
+        out.shops[id] = { shopName: str(d.shops[id].shopName, 120), at: Number(d.shops[id].at) || 0 };
+      });
+    } catch (_) {}
+    return out;
   }
   let fav = load();
   let live = null; // last lookup: { products: {id: row}, shops: {id: row} }
+  let liveAt = 0; // when that lookup succeeded
+  let stale = false; // the last lookup failed: what is shown is not today's price
+  let onlyChanged = false;
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(fav));
@@ -39,17 +52,23 @@
     if (n.status === 'REMOVED') return { kind: 'gone', text: T('gone') };
     const out = [];
     let kind = '';
-    if (n.price !== s.price) {
+    const unitChanged = String(n.unit || '') !== String(s.unit || '');
+    if (unitChanged) {
+      // a price per crate cannot be compared with a price per bottle
+      kind = 'up';
+      out.push(`${T('unitNow')}: ${s.unit || '?'} → ${n.unit || '?'}`);
+    } else if (n.price !== s.price) {
       const diff = n.price - s.price;
       kind = diff < 0 ? 'down' : 'up';
-      out.push(`${T(kind)} ${vnd(Math.abs(diff))}`);
+      const pct = s.price > 0 ? ` (${Math.round((Math.abs(diff) / s.price) * 100)}%)` : '';
+      out.push(`${T(kind)} ${vnd(Math.abs(diff))}${pct}`);
     }
     if (s.inStock === false && n.inStock) {
       kind = kind || 'back';
       out.push(T('back'));
     }
     if (s.inStock !== false && !n.inStock) {
-      kind = kind || 'out';
+      kind = 'out';
       out.push(T('out'));
     }
     return out.length ? { kind, text: out.join(' · ') } : null;
@@ -68,8 +87,11 @@
       live = { products: {}, shops: {} };
       (r.products || []).forEach((p) => (live.products[p.id] = p));
       (r.shops || []).forEach((s) => (live.shops[s.id] = s));
+      liveAt = Date.now();
+      stale = false;
       return true;
     } catch (_) {
+      stale = true;
       return false;
     }
   }
@@ -79,10 +101,10 @@
     if (!b) return;
     const alerts = alertCount();
     const total = Object.keys(fav.products).length + Object.keys(fav.shops).length;
-    b.textContent = String(alerts || total);
+    b.textContent = alerts > 0 ? `${total} 🔔${alerts}` : String(total);
     b.classList.toggle('hidden', !total);
     b.classList.toggle('badge-accent', alerts > 0);
-    b.title = alerts > 0 ? `${alerts} thay đổi giá / tồn kho` : '';
+    b.title = alerts > 0 ? `${alerts} ${T('changedN')}` : '';
   }
 
   function toggleShop(shop) {
@@ -138,10 +160,13 @@
     document.head.appendChild(st);
   }
 
-  function render(offline) {
+  function render() {
+    const offline = stale;
     const box = document.querySelector('#favPanel .fav-body');
     if (!box) return;
-    const pIds = Object.keys(fav.products).sort((a, b) => (changeOf(b) ? 1 : 0) - (changeOf(a) ? 1 : 0) || fav.products[b].at - fav.products[a].at);
+    const alerts = alertCount();
+    if (!alerts) onlyChanged = false;
+    const pIds = Object.keys(fav.products).filter((id) => !onlyChanged || changeOf(id)).sort((a, b) => (changeOf(b) ? 1 : 0) - (changeOf(a) ? 1 : 0) || fav.products[b].at - fav.products[a].at);
     const sIds = Object.keys(fav.shops).sort((a, b) => fav.shops[b].at - fav.shops[a].at);
     if (!pIds.length && !sIds.length) {
       box.innerHTML = `<p class="text-muted">${esc(T('empty'))}</p>`;
@@ -153,9 +178,12 @@
         const n = (live && live.products[id]) || null;
         const ch = changeOf(id);
         const gone = n && n.status === 'REMOVED';
-        const canBuy = n && n.status === 'OK';
+        const canBuy = n && n.status === 'OK' && !offline;
+        const unitChanged = n && !gone && String(n.unit || '') !== String(s.unit || '');
         const priceLine = !n || gone
           ? `${esc(T('saved'))}: <strong>${vnd(s.price)}</strong> / ${esc(s.unit || '')}`
+          : unitChanged
+            ? `${esc(T('saved'))}: ${vnd(s.price)} / ${esc(s.unit || '')} → ${esc(T('now'))}: <strong>${vnd(n.price)}</strong> / ${esc(n.unit || '')}`
           : n.price !== s.price
             ? `${esc(T('saved'))}: <s>${vnd(s.price)}</s> → ${esc(T('now'))}: <strong>${vnd(n.price)}</strong> / ${esc(n.unit || '')}`
             : `${esc(T('now'))}: <strong>${vnd(n.price)}</strong> / ${esc(n.unit || '')} · ${esc(T('same'))}`;
@@ -167,7 +195,8 @@
           <div class="fav-actions">
             ${canBuy ? `<button type="button" class="btn btn-sm btn-primary" data-fav-add="${esc(id)}">🛒 ${esc(T('add'))}</button>` : ''}
             ${!gone ? `<button type="button" class="btn btn-sm btn-outline" data-fav-open="${esc(s.shopId)}">${esc(T('open'))}</button>` : ''}
-            ${ch && !gone ? `<button type="button" class="btn btn-sm btn-outline" data-fav-ack="${esc(id)}">✓ ${esc(T('ack'))}</button>` : ''}
+            ${n && (gone || !n.inStock) ? `<button type="button" class="btn btn-sm btn-outline" data-fav-other="${esc(id)}">🔎 ${esc(T('other'))}</button>` : ''}
+            ${ch && !gone && !offline ? `<button type="button" class="btn btn-sm btn-outline" data-fav-ack="${esc(id)}">✓ ${esc(T('ack'))}</button>` : ''}
             <button type="button" class="btn btn-sm btn-outline" data-fav-del="${esc(id)}">${esc(T('remove'))}</button>
           </div>
         </div>`;
@@ -189,8 +218,10 @@
       })
       .join('');
     box.innerHTML = `
-      ${offline ? `<p class="fav-chip up">${esc(T('offline'))}</p>` : ''}
-      <p class="fav-sub">${esc(T('note'))}</p>
+      ${offline ? `<p class="fav-chip up">${esc(live ? T('stale') : T('offline'))}</p>` : ''}
+      <p class="fav-sub">${esc(T('note'))}${liveAt ? ` · ${esc(T('at'))} ${new Date(liveAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : ''}</p>
+      ${alerts ? `<p class="fav-chip up" style="font-size:14px;">🔔 ${alerts} ${esc(T('changedN'))}</p> <button type="button" class="btn btn-sm btn-outline" data-fav-filter="1">${esc(onlyChanged ? T('all') : T('onlyChanged'))}</button>` : ''}
+      <div class="fav-actions"><button type="button" class="btn btn-sm btn-accent" data-fav-cart="1">🛒 ${esc(T('cart'))}</button></div>
       ${pIds.length ? `<h3>${esc(T('products'))} (${pIds.length})</h3>${prodHtml}` : ''}
       ${sIds.length ? `<h3>${esc(T('shops'))} (${sIds.length})</h3>${shopHtml}` : ''}`;
   }
@@ -209,15 +240,19 @@
       const detail = await A().apiRequest(`/api/shops/${encodeURIComponent(s.shopId)}`);
       const prods = Array.isArray(detail.products) ? detail.products : (detail.shop && detail.shop.products) || [];
       const p = prods.find((x) => x.id === id);
-      if (!p || p.inStock === false || !(Number(p.stockQty) > 0)) {
+      if (!p || p.inStock === false || (p.stockQty !== undefined && !(Number(p.stockQty) > 0))) {
         await refresh();
-        render(false);
+        render();
         badge();
         return A().showToast(T('out'), 'error');
       }
       if (A().addProductToCart(detail.shop, p, 1, p.unit, { silent: true })) A().showToast(`${T('addedCart')}: ${p.name} — ${vnd(p.price)}`);
     } catch (err) {
       A().showToast(err.message, 'error');
+      // the shop may just have been hidden: show today's state
+      await refresh();
+      render();
+      badge();
     } finally {
       btn.disabled = false;
     }
@@ -229,7 +264,7 @@
     const el = document.createElement('div');
     el.id = 'favPanel';
     el.innerHTML = `<div class="fav-box" role="dialog" aria-modal="true" aria-label="${esc(T('title'))}">
-      <div style="display:flex;align-items:center;gap:8px;"><h2>♥ ${esc(T('title'))}</h2><button type="button" class="btn-icon-close" data-fav-close aria-label="Đóng">×</button></div>
+      <div style="display:flex;align-items:center;gap:8px;"><h2>♥ ${esc(T('title'))}</h2><button type="button" class="btn-icon-close" data-fav-close aria-label="${esc(T('close'))}">×</button></div>
       <div class="fav-body"><p class="text-muted">…</p></div>
     </div>`;
     document.body.appendChild(el);
@@ -239,22 +274,32 @@
       if (!t) return;
       const d = t.dataset;
       if (d.favAdd) return addToCart(d.favAdd, t);
+      if (d.favCart) {
+        closePanel();
+        return A().openCheckoutModal();
+      }
+      if (d.favOther) {
+        const name = (fav.products[d.favOther] || {}).name || '';
+        closePanel();
+        return A().searchFor(name);
+      }
+      if (d.favFilter) onlyChanged = !onlyChanged;
       if (d.favOpen) {
         closePanel();
         return A().openShopDetailDrawer(d.favOpen);
       }
       if (d.favAck) {
         const n = live && live.products[d.favAck];
-        if (n && fav.products[d.favAck]) Object.assign(fav.products[d.favAck], { price: n.price, inStock: n.inStock, name: n.name, unit: n.unit });
+        if (n && fav.products[d.favAck]) Object.assign(fav.products[d.favAck], { price: n.price, inStock: n.inStock, name: n.name, unit: n.unit, shopId: n.shopId || fav.products[d.favAck].shopId, shopName: n.shopName || fav.products[d.favAck].shopName });
       }
       if (d.favDel) delete fav.products[d.favDel];
       if (d.favDelshop) delete fav.shops[d.favDelshop];
       save();
       badge();
-      render(false);
+      render();
     });
-    const ok = await refresh();
-    render(!ok);
+    await refresh();
+    render();
     badge();
   }
 

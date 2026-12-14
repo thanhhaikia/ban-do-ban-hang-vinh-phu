@@ -1995,6 +1995,18 @@
 
     if (existing) {
       existing.quantity += cleanQty;
+      // the line takes today's record, so an old price never stays in the cart
+      Object.assign(existing, {
+        name: product.name,
+        unit: product.unit || 'Sản phẩm',
+        basePrice: Number(product.price) || 0,
+        wholesalePrice: product.wholesalePrice ? Number(product.wholesalePrice) : null,
+        wholesaleMinQty: product.wholesaleMinQty ? Number(product.wholesaleMinQty) : null,
+        unitOptions:
+          Array.isArray(product.unitOptions) && product.unitOptions.length
+            ? product.unitOptions
+            : [{ unit: product.unit || 'Sản phẩm', price: Number(product.price) || 0 }]
+      });
     } else {
       state.cart.items.push({
         key,
@@ -2099,8 +2111,24 @@
           changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn bán theo đơn vị này.`);
           continue;
         }
+        const stock = product.stockQty === undefined ? null : Number(product.stockQty) || 0;
+        if (product.inStock === false || (stock !== null && stock <= 0)) {
+          changes.push(`Đã bỏ khỏi giỏ: ${label} — shop đang hết hàng.`);
+          continue;
+        }
+        const opt = opts.find((u) => String(u.unit || '').toLowerCase() === String(it.selectedUnit || '').toLowerCase()) || {};
+        const factor = Number(opt.conversionFactor) > 0 ? Number(opt.conversionFactor) : 1;
+        let qty = it.quantity;
+        if (stock !== null && qty * factor > stock) {
+          qty = Math.floor(stock / factor);
+          if (qty < 1) {
+            changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn đủ hàng.`);
+            continue;
+          }
+          changes.push(`${label}: shop chỉ còn đủ ${qty}, số lượng giảm từ ${it.quantity} xuống ${qty}.`);
+        }
         const was = resolveCartItemUnitPrice(it);
-        if (!addProductToCart(detail.shop, product, it.quantity, it.selectedUnit, { silent: true, forceSwitchShop: true })) continue;
+        if (!addProductToCart(detail.shop, product, qty, it.selectedUnit, { silent: true, forceSwitchShop: true })) continue;
         const now = state.cart.items.find((x) => x.key === it.key) || state.cart.items[state.cart.items.length - 1];
         if (now && it.note) now.note = it.note;
         const is = now ? resolveCartItemUnitPrice(now) : was;
@@ -2140,6 +2168,28 @@
     refreshCheckoutPromoData();
   }
 
+  // The one quote both the checkout screen and the order request use. After the server corrected the total,
+  // its figures replace the local ones for as long as the cart, address, voucher and points stay the same.
+  function currentCheckoutQuote() {
+    const shop = state.cart.shopSnapshot || {};
+    const distKm = haversineKm(state.customerLoc.lat, state.customerLoc.lng, shop.lat, shop.lng);
+    const subtotal = computeCartSubtotal();
+    const ship = computeShippingClient(shop, distKm, subtotal);
+    const promoCalc = computeCheckoutPromo(shop, subtotal, ship.shippingFee);
+    const key = JSON.stringify([
+      state.cart.shopId,
+      state.cart.items.map((it) => [it.productId, it.quantity, it.selectedUnit]),
+      subtotal,
+      state.customerLoc.lat,
+      state.customerLoc.lng,
+      promoCalc.voucher ? promoCalc.voucher.code : '',
+      promoCalc.points || 0
+    ]);
+    if (state.checkoutAgreed && state.checkoutAgreed.key !== key) state.checkoutAgreed = null;
+    const server = state.checkoutAgreed ? state.checkoutAgreed.quote : null;
+    return { key, shop, subtotal, ship, promoCalc, server, totalAmount: server ? server.totalAmount : Math.round(promoCalc.totalAmount) };
+  }
+
   function renderCheckoutCart() {
     const emptyEl = document.getElementById('emptyCartState');
     const formEl = document.getElementById('checkoutForm');
@@ -2153,12 +2203,9 @@
     emptyEl.classList.add('hidden');
     formEl.classList.remove('hidden');
 
-    const shop = state.cart.shopSnapshot;
-    const distKm = haversineKm(state.customerLoc.lat, state.customerLoc.lng, shop.lat, shop.lng);
-    const subtotal = computeCartSubtotal();
-    const ship = computeShippingClient(shop, distKm, subtotal);
-    const promoCalc = computeCheckoutPromo(shop, subtotal, ship.shippingFee);
-    const totalAmount = promoCalc.totalAmount;
+    const quote = currentCheckoutQuote();
+    const { shop, subtotal, ship, promoCalc, totalAmount } = quote;
+    state.checkoutShown = { key: quote.key, total: totalAmount };
     renderCheckoutPromoBox(shop, subtotal, promoCalc);
 
     document.getElementById('checkoutShopBanner').innerHTML = `
@@ -2204,7 +2251,9 @@
 
     document.getElementById('checkoutSubtotal').textContent = formatVnd(subtotal);
     document.getElementById('checkoutDistance').textContent = formatKm(ship.distanceKm);
-    document.getElementById('checkoutShipFee').textContent = ship.isFreeShip
+    document.getElementById('checkoutShipFee').textContent = quote.server
+      ? formatVnd(quote.server.shippingFee)
+      : ship.isFreeShip
       ? '0đ (Miễn phí)'
       : promoCalc.shippingDiscount > 0
         ? '0đ (Voucher miễn phí ship)'
@@ -2231,8 +2280,9 @@
     }
 
     const submitBtn = document.getElementById('btnSubmitOrder');
-    submitBtn.textContent =
-      selectedMethod === 'VIETQR_NOW'
+    submitBtn.textContent = quote.server
+      ? `Đồng ý tổng mới và đặt hàng (${formatVnd(totalAmount)})`
+      : selectedMethod === 'VIETQR_NOW'
         ? `Đặt hàng & Tạo mã VietQR (${formatVnd(totalAmount)})`
         : `Xác nhận Đặt giao hàng (${formatVnd(totalAmount)})`;
   }
@@ -2431,21 +2481,18 @@
           note: String(it.note || '').trim().slice(0, 200)
         }))
       };
-      const shopSnap = state.cart.shopSnapshot || {};
-      const promoCalc = computeCheckoutPromo(
-        shopSnap,
-        computeCartSubtotal(),
-        computeShippingClient(
-          shopSnap,
-          haversineKm(state.customerLoc.lat, state.customerLoc.lng, shopSnap.lat, shopSnap.lng),
-          computeCartSubtotal()
-        ).shippingFee
-      );
-      // the total the customer is looking at; after the server corrected it once, the corrected total is what the customer sees
-      const agreedKey = JSON.stringify([payload.items, payload.customerLat, payload.customerLng, promoCalc.voucher ? promoCalc.voucher.code : '', promoCalc.points || 0]);
-      state.checkoutLastKey = agreedKey;
-      payload.expectedTotalAmount =
-        state.checkoutAgreed && state.checkoutAgreed.key === agreedKey ? state.checkoutAgreed.total : Math.round(promoCalc.totalAmount);
+      // send exactly the total that is on screen; if the screen is out of date, redraw it and let the customer look first
+      const quote = currentCheckoutQuote();
+      const promoCalc = quote.promoCalc;
+      if (!state.checkoutShown || state.checkoutShown.key !== quote.key || state.checkoutShown.total !== quote.totalAmount) {
+        renderCheckoutCart();
+        const e = new Error(`Tổng tiền trên màn hình vừa được cập nhật thành ${formatVnd(quote.totalAmount)}. Xem lại rồi bấm đặt lần nữa.`);
+        e.keepLabel = true;
+        throw e;
+      }
+      state.checkoutLastKey = quote.key;
+      payload.expectedTotalAmount = quote.totalAmount;
+      state.checkoutSentTotal = quote.totalAmount;
       if (promoCalc.voucher) payload.voucherCode = promoCalc.voucher.code;
       if (promoCalc.points > 0) {
         payload.redeemPoints = promoCalc.points;
@@ -2498,15 +2545,15 @@
     } catch (err) {
       const code = err.payload && err.payload.code;
       // the button keeps its old label unless the cart was just re-priced
-      submitBtn.textContent = prevText;
+      if (!err.keepLabel) submitBtn.textContent = prevText;
       let lines = [];
       if (code === 'SUBTOTAL_CHANGED' || code === 'UNIT_REMOVED' || code === 'INSUFFICIENT_STOCK') lines = await reloadCartPrices();
       if (code === 'TOTAL_CHANGED' && err.payload.quote) {
         const q = err.payload.quote;
-        state.checkoutAgreed = { key: state.checkoutLastKey, total: q.totalAmount };
-        lines = [`Tiền hàng ${formatVnd(q.subtotal)} + phí giao ${formatVnd(q.shippingFee)}${q.voucherDiscount || q.pointsDiscount ? ` − giảm ${formatVnd((q.voucherDiscount || 0) + (q.pointsDiscount || 0))}` : ''} = ${formatVnd(q.totalAmount)}`];
-        document.getElementById('checkoutTotalAmount').textContent = formatVnd(q.totalAmount);
-        submitBtn.textContent = `Đồng ý tổng mới và đặt hàng (${formatVnd(q.totalAmount)})`;
+        state.checkoutAgreed = { key: state.checkoutLastKey, quote: q };
+        const dif = q.totalAmount - (state.checkoutSentTotal || 0);
+        lines = [`Tổng cũ ${formatVnd(state.checkoutSentTotal)} → tổng mới ${formatVnd(q.totalAmount)} (${dif > 0 ? 'tăng' : 'giảm'} ${formatVnd(Math.abs(dif))})`, `Tiền hàng ${formatVnd(q.subtotal)} + phí giao ${formatVnd(q.shippingFee)}${q.voucherDiscount || q.pointsDiscount ? ` − giảm ${formatVnd((q.voucherDiscount || 0) + (q.pointsDiscount || 0))}` : ''} = ${formatVnd(q.totalAmount)}`];
+        renderCheckoutCart();
       }
       errBox.textContent = [err.message].concat(lines).join('\n');
       errBox.style.whiteSpace = 'pre-line';
