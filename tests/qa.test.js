@@ -35,12 +35,21 @@ function assert(cond, msg) {
   const base = `http://127.0.0.1:${port}`;
 
   async function req(urlPath, opts = {}) {
-    const { headers: h, noAutoCoords, ...rest } = opts;
+    const { headers: h, noAutoCoords, noAutoTotal, ...rest } = opts;
     // Orders must carry a pinned delivery location; most tests are not about that, so pin near the center
     if (urlPath === '/api/orders' && rest.method === 'POST' && !noAutoCoords && rest.body) {
       const b = JSON.parse(rest.body);
       if (b.customerLat === undefined && b.customerLng === undefined) {
         rest.body = JSON.stringify({ ...b, customerLat: 15.6567, customerLng: 108.4104 });
+      }
+    }
+    // like the real client: an order carries the total the customer was shown (asked from the server as a quote first)
+    if (urlPath === '/api/orders' && rest.method === 'POST' && rest.body && !opts.noAutoTotal) {
+      const b = JSON.parse(rest.body);
+      if (b.expectedTotalAmount === undefined && b.quoteOnly !== true) {
+        const qr = await fetch(base + urlPath, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(h || {}) }, body: JSON.stringify({ ...b, quoteOnly: true, idempotencyKey: undefined }) });
+        const qd = await qr.json().catch(() => ({}));
+        if (qr.status === 200 && qd.quote) rest.body = JSON.stringify({ ...b, expectedTotalAmount: qd.quote.totalAmount });
       }
     }
     const r = await fetch(base + urlPath, {
@@ -2366,12 +2375,110 @@ function assert(cond, msg) {
         toggleOk && putOk && noDefault && wholesaleOk && totalOk,
         '176. V4.7.4: one-touch stock needs a boolean target + current stock version (old tab refused, audited); price edits need expectedUpdatedAt (form and quick update); an untouched save moves no version or clock and the client cannot set the price clock; new products need a stock number; reorder prices by the quantity still orderable; checkout refuses a total the customer has not seen' + JSON.stringify([toggleOk, putOk, noDefault, wholesaleOk, totalOk])
       );
+
+      // ---- V4.7.5 (one behaviour per assert) ----
+      const postO = (body, extra = {}) => req('/api/orders', { method: 'POST', ...extra, body: JSON.stringify({ shopId: v44Shop, customerName: 'Khách 475', customerPhone: '0911000475', customerLat: 15.661, customerLng: 108.411, paymentMethod: 'CASH_COD', ...body }) });
+      const cnt = () => store.loadDb().orders.length;
+      const q177 = await postO({ items: [{ productId: wid, quantity: 1 }], quoteOnly: true });
+      const n0 = cnt();
+      const noTotal = await postO({ items: [{ productId: wid, quantity: 1 }] }, { noAutoTotal: true });
+      const strTotal = await postO({ items: [{ productId: wid, quantity: 1 }], expectedTotalAmount: String(q177.data.quote.totalAmount) });
+      assert(
+        q177.status === 200 && noTotal.status === 400 && noTotal.data.code === 'EXPECTED_TOTAL_REQUIRED' && strTotal.status === 409 && cnt() === n0,
+        '177. V4.7.5: an order without the total the customer saw (or with a non-integer one) is refused and nothing is created'
+      );
+
+      const wrongTotal = await postO({ items: [{ productId: wid, quantity: 1 }], expectedTotalAmount: q177.data.quote.totalAmount - 1000 });
+      const rightTotal = await postO({ items: [{ productId: wid, quantity: 1 }], expectedTotalAmount: wrongTotal.data.quote && wrongTotal.data.quote.totalAmount });
+      assert(
+        wrongTotal.status === 409 && wrongTotal.data.code === 'TOTAL_CHANGED' && wrongTotal.data.quote.totalAmount === q177.data.quote.totalAmount && wrongTotal.data.quote.shippingFee === q177.data.quote.shippingFee && cnt() === n0 + 1 && rightTotal.status === 201 && rightTotal.data.order.totalAmount === q177.data.quote.totalAmount,
+        '178. V4.7.5: a different total (delivery fee / voucher / points included) returns 409 TOTAL_CHANGED with the current breakdown; the order goes through only at that total'
+      );
+
+      const gone = await postO({ items: [{ productId: wid, quantity: 1, selectedUnit: 'thùng không còn bán' }] });
+      assert(
+        gone.status === 409 && gone.data.code === 'UNIT_REMOVED' && gone.data.productId === wid && cnt() === n0 + 1,
+        '179. V4.7.5: a selling unit the shop removed is refused (UNIT_REMOVED), never replaced by the base unit'
+      );
+
+      const getW = async () => (await prods176()).find((x) => x.id === wid);
+      const putW = (body) => req('/api/shops/me/products/' + wid, { method: 'PUT', headers: v44H, body: JSON.stringify(body) });
+      const w0 = await getW();
+      const minNoAt = await putW({ name: w0.name, price: w0.price, unit: w0.unit, wholesaleMinQty: 7 });
+      await new Promise((r) => setTimeout(r, 15));
+      const minOk = await putW({ name: w0.name, price: w0.price, unit: w0.unit, wholesaleMinQty: 7, expectedUpdatedAt: w0.updatedAt });
+      const w1b = await getW();
+      const minStale = await putW({ name: w0.name, price: w0.price, unit: w0.unit, wholesaleMinQty: 9, expectedUpdatedAt: w0.updatedAt });
+      await new Promise((r) => setTimeout(r, 15));
+      const wpOk = await putW({ name: w0.name, price: w0.price, unit: w0.unit, wholesalePrice: 7500, expectedUpdatedAt: w1b.updatedAt });
+      const w2b = await getW();
+      assert(
+        minNoAt.status === 400 && minNoAt.data.code === 'EXPECTED_UPDATED_AT_REQUIRED' && minOk.status === 200 && w1b.wholesaleMinQty === 7 && w1b.priceUpdatedAt > w0.priceUpdatedAt && minStale.status === 409 && minStale.data.code === 'PRODUCT_CONFLICT' && wpOk.status === 200 && w2b.wholesalePrice === 7500 && w2b.priceUpdatedAt > w1b.priceUpdatedAt && w2b.attention.stockVersion === w0.attention.stockVersion,
+        '180. V4.7.5: changing only the wholesale minimum needs expectedUpdatedAt (stale form refused); wholesale price / minimum changes refresh the price clock and leave the stock version alone'
+      );
+
+      const badStock = [];
+      for (const v of [null, true, [], [5], 'abc', '-1', '1e3', ' ', {}]) {
+        badStock.push((await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Ton sai 181', price: 5000, unit: 'cái', stockQty: v }) })).status);
+      }
+      const badTpl = await req('/api/shops/me/products/from-template', { method: 'POST', headers: v44H, body: JSON.stringify({ templateId: tplId176, price: 20000, stockQty: true }) });
+      const w3 = await getW();
+      const putBadQty = await putW({ name: w3.name, price: w3.price, unit: w3.unit, stockQty: [4], expectedStockVersion: w3.attention.stockVersion, expectedUpdatedAt: w3.updatedAt });
+      const putBadFlag = await putW({ name: w3.name, price: w3.price, unit: w3.unit, inStock: 'FALSE', expectedStockVersion: w3.attention.stockVersion, expectedUpdatedAt: w3.updatedAt });
+      const postBadFlag = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Co sai 181', price: 5000, unit: 'cái', stockQty: 3, inStock: 'false' }) });
+      const goodStr = await req('/api/shops/me/products', { method: 'POST', headers: v44H, body: JSON.stringify({ name: 'Ton chuoi 181', price: 5000, unit: 'cái', stockQty: '2.5' }) });
+      const w4 = await getW();
+      assert(
+        badStock.every((st) => st === 400) && badTpl.status === 400 && putBadQty.status === 400 && putBadQty.data.code === 'STOCK_INVALID' && putBadFlag.status === 400 && postBadFlag.status === 400 && goodStr.status === 201 && goodStr.data.product.stockQty === 2.5 && w4.stockQty === w3.stockQty && w4.inStock === w3.inStock && w4.updatedAt === w3.updatedAt,
+        '181. V4.7.5: stock must be a plain non-negative number and inStock a boolean on create / template / edit (null, true, arrays, "abc", "FALSE" refused, nothing saved)' + JSON.stringify(badStock)
+      );
+
+      const auditRows = store.loadDb().auditLogs.filter((a) => a.shopId === v44Shop && ['PRODUCT_UPDATED', 'PRODUCT_STOCK_TOGGLED', 'PRODUCTS_BULK_UPDATED'].includes(a.action));
+      const v44Phone = store.loadDb().shops.find((x) => x.id === v44Shop).phone;
+      const minRow = auditRows.find((a) => a.action === 'PRODUCT_UPDATED' && a.detail.includes('SL sỉ 5→7'));
+      const wpRow = auditRows.find((a) => a.action === 'PRODUCT_UPDATED' && a.detail.includes('giá sỉ 8000→7500'));
+      assert(
+        auditRows.length > 0 && !!minRow && !!wpRow && auditRows.every((a) => a.actor === 'shop:' + v44Shop && !a.actor.includes(v44Phone) && a.detail.length <= 1500),
+        '182. V4.7.5: the audit log records old → new for wholesale price / minimum too, and names the shop by id, not by phone number'
+      );
+
+      const pubShop = (await req('/api/shops/' + v44Shop)).data.shop;
+      const rawDb = store.loadDb();
+      rawDb.shops.find((x) => x.id === v44Shop).internalRiskNote = 'chi noi bo 183';
+      store.saveDb(rawDb);
+      const pubShop2 = (await req('/api/shops/' + v44Shop)).data.shop;
+      const listed183 = ((await req('/api/shops')).data.shops || []).find((x) => x.id === v44Shop) || {};
+      const hidden = ['internalRiskNote', 'tokenVersion', 'verificationNote', 'mustChangePassword', 'businessCode', 'passwordHash', 'pendingBankChange', 'createdAt', 'updatedAt'];
+      const ownShop = (await req('/api/shops/me', { headers: v44H })).data.shop;
+      assert(
+        !!pubShop && !!pubShop.shopName && typeof pubShop.lat === 'number' && hidden.every((k) => pubShop2[k] === undefined && listed183[k] === undefined) && ownShop.internalRiskNote === 'chi noi bo 183',
+        '183. V4.7.5: public shop data is an allowlist: a field added to the shop record stays private (the owner still sees its own record)'
+      );
+
+      const before184 = JSON.stringify(store.loadDb().products);
+      const wPre = await getW();
+      await patchB([{ id: wid, stockQty: 10, inStock: true, expectedStockVersion: wPre.attention.stockVersion }]);
+      const fav = await req('/api/favorites/lookup', { method: 'POST', body: JSON.stringify({ productIds: [wid, 'khong-co-184', wid, 42], shopIds: [v44Shop, 'shop-khong-co'] }) });
+      const fp = (fav.data.products || []).find((x) => x.id === wid) || {};
+      const fMissing = (fav.data.products || []).find((x) => x.id === 'khong-co-184') || {};
+      const wNow = await getW();
+      await tog(wid, { inStock: false, expectedStockVersion: wNow.attention.stockVersion });
+      const fav2 = await req('/api/favorites/lookup', { method: 'POST', body: JSON.stringify({ productIds: [wid] }) });
+      const favBig = await req('/api/favorites/lookup', { method: 'POST', body: JSON.stringify({ productIds: Array.from({ length: 500 }, (_, i) => 'x' + i) }) });
+      const favKeys = Object.keys(fp).sort().join(',');
+      assert(
+        fav.status === 200 && fav.data.products.length === 2 && fp.status === 'OK' && fp.price === wNow.price && fp.wholesalePrice === 7500 && fp.shopId === v44Shop && fMissing.status === 'REMOVED' && favKeys === 'id,inStock,name,price,priceUpdatedAt,shopId,shopName,status,unit,wholesaleMinQty,wholesalePrice' && fav.data.shops[0].status === 'OK' && fav.data.shops[1].status === 'REMOVED' && fav2.data.products[0].status === 'OUT_OF_STOCK' && fav2.data.products[0].inStock === false && favBig.data.products.length === 60,
+        '184. V4.7.5: favourites lookup returns today\'s public price / stock for saved ids only (no stock numbers, removed ids flagged, capped at 60)'
+      );
+      const wOff = await getW();
+      await tog(wid, { inStock: true, expectedStockVersion: wOff.attention.stockVersion });
+      void before184;
     }
     ai.setAiFetcher(null);
     await putAi({ enabled: false });
     }
 
-    const EXPECTED_ASSERTS = 176;
+    const EXPECTED_ASSERTS = 184;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

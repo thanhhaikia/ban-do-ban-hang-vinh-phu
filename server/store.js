@@ -347,7 +347,9 @@ function normalizeProductInput(input, shopId, shopCategory, existingProduct = nu
   const priceChanged =
     !existingProduct ||
     price !== Math.round(Number(base.price) || 0) ||
-    JSON.stringify(unitOptions || []) !== JSON.stringify(base.unitOptions || []);
+    JSON.stringify(unitOptions || []) !== JSON.stringify(base.unitOptions || []) ||
+    (wholesalePrice || null) !== (base.wholesalePrice || null) ||
+    (wholesaleMinQty || null) !== (base.wholesaleMinQty || null);
   // the server keeps the price clock: a client cannot set it
   const priceUpdatedAt =
     priceChanged
@@ -508,6 +510,13 @@ function enrichProductFreshness(product) {
   };
 }
 
+const PUBLIC_SHOP_FIELDS = [
+  'id', 'shopName', 'ownerName', 'phone', 'email', 'category', 'description', 'address', 'commune', 'communeOld',
+  'lat', 'lng', 'openHours', 'deliveryRadiusKm', 'baseShipFee', 'shipFeePerKm', 'freeShipMinOrder',
+  'bankBin', 'bankShortName', 'bankAccountNo', 'bankAccountName', 'zaloPhone', 'showPhone', 'showZalo',
+  'shippingMode', 'shippingFee', 'landmark', 'customCategories', 'isDemo', 'verificationStatus', 'active', 'errand'
+];
+
 function formatShopPublic(shop, allProducts = [], options = {}) {
   const {
     refLat = CENTER.lat,
@@ -520,7 +529,9 @@ function formatShopPublic(shop, allProducts = [], options = {}) {
   const safeShop = includeInactiveProducts
     ? rawSafe
     : (() => {
-        const { businessCode, pendingBankChange, tokenVersion, verificationNote, mustChangePassword, ...pubOnly } = rawSafe;
+        // customers get only the listed fields: anything added to the shop record later stays private until it is listed here
+        const pubOnly = {};
+        for (const k of PUBLIC_SHOP_FIELDS) if (rawSafe[k] !== undefined) pubOnly[k] = rawSafe[k];
         return {
           ...pubOnly,
           bankAccountNo: maskBankAccountPublic(pubOnly.bankAccountNo)

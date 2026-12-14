@@ -2085,15 +2085,33 @@
       const detail = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}`);
       const prods = Array.isArray(detail.products) ? detail.products : (detail.shop && detail.shop.products) || [];
       state.cart = { shopId: null, shopSnapshot: null, items: [] };
+      const changes = [];
       for (const it of old) {
         const product = prods.find((p) => p.id === it.productId);
-        if (!product || !addProductToCart(detail.shop, product, it.quantity, it.selectedUnit, { silent: true, forceSwitchShop: true })) continue;
+        const label = `${it.name} (${it.selectedUnit})`;
+        if (!product) {
+          changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn bán hoặc đang hết hàng.`);
+          continue;
+        }
+        const opts = Array.isArray(product.unitOptions) && product.unitOptions.length ? product.unitOptions : [{ unit: product.unit }];
+        // a unit the shop removed is never swapped for another one: the item leaves the cart and the customer picks again
+        if (!opts.some((u) => String(u.unit || '').toLowerCase() === String(it.selectedUnit || '').toLowerCase())) {
+          changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn bán theo đơn vị này.`);
+          continue;
+        }
+        const was = resolveCartItemUnitPrice(it);
+        if (!addProductToCart(detail.shop, product, it.quantity, it.selectedUnit, { silent: true, forceSwitchShop: true })) continue;
         const now = state.cart.items.find((x) => x.key === it.key) || state.cart.items[state.cart.items.length - 1];
         if (now && it.note) now.note = it.note;
+        const is = now ? resolveCartItemUnitPrice(now) : was;
+        if (is !== was) changes.push(`${label}: ${formatVnd(was)} → ${formatVnd(is)}`);
       }
       persistAndRefreshCartBadges();
       renderCheckoutCart();
-    } catch (_) {}
+      return changes;
+    } catch (_) {
+      return [];
+    }
   }
 
   function openCheckoutModal() {
@@ -2405,6 +2423,7 @@
         note,
         paymentMethod,
         expectedSubtotal: computeCartSubtotal(),
+        expectedTotalAmount: 0,
         items: state.cart.items.map((it) => ({
           productId: it.productId,
           quantity: it.quantity,
@@ -2422,6 +2441,11 @@
           computeCartSubtotal()
         ).shippingFee
       );
+      // the total the customer is looking at; after the server corrected it once, the corrected total is what the customer sees
+      const agreedKey = JSON.stringify([payload.items, payload.customerLat, payload.customerLng, promoCalc.voucher ? promoCalc.voucher.code : '', promoCalc.points || 0]);
+      state.checkoutLastKey = agreedKey;
+      payload.expectedTotalAmount =
+        state.checkoutAgreed && state.checkoutAgreed.key === agreedKey ? state.checkoutAgreed.total : Math.round(promoCalc.totalAmount);
       if (promoCalc.voucher) payload.voucherCode = promoCalc.voucher.code;
       if (promoCalc.points > 0) {
         payload.redeemPoints = promoCalc.points;
@@ -2434,6 +2458,7 @@
         body: payload
       });
       state.checkoutIdempotencyKey = null;
+      state.checkoutAgreed = null;
 
       const order = res.order || res;
       if (res.vietqr && !order.vietqr) {
@@ -2471,11 +2496,20 @@
       showToast(`Đặt hàng thành công! Mã đơn: ${order.orderCode}`);
       submitBtn.textContent = prevText;
     } catch (err) {
-      const moved = err.payload && err.payload.code === 'SUBTOTAL_CHANGED';
+      const code = err.payload && err.payload.code;
       // the button keeps its old label unless the cart was just re-priced
       submitBtn.textContent = prevText;
-      if (moved) await reloadCartPrices();
-      errBox.textContent = err.message;
+      let lines = [];
+      if (code === 'SUBTOTAL_CHANGED' || code === 'UNIT_REMOVED' || code === 'INSUFFICIENT_STOCK') lines = await reloadCartPrices();
+      if (code === 'TOTAL_CHANGED' && err.payload.quote) {
+        const q = err.payload.quote;
+        state.checkoutAgreed = { key: state.checkoutLastKey, total: q.totalAmount };
+        lines = [`Tiền hàng ${formatVnd(q.subtotal)} + phí giao ${formatVnd(q.shippingFee)}${q.voucherDiscount || q.pointsDiscount ? ` − giảm ${formatVnd((q.voucherDiscount || 0) + (q.pointsDiscount || 0))}` : ''} = ${formatVnd(q.totalAmount)}`];
+        document.getElementById('checkoutTotalAmount').textContent = formatVnd(q.totalAmount);
+        submitBtn.textContent = `Đồng ý tổng mới và đặt hàng (${formatVnd(q.totalAmount)})`;
+      }
+      errBox.textContent = [err.message].concat(lines).join('\n');
+      errBox.style.whiteSpace = 'pre-line';
       errBox.classList.remove('hidden');
     } finally {
       submitBtn.disabled = false;
@@ -4975,6 +5009,8 @@
       closeModal,
       getCategoryMeta,
       openShopDetailDrawer,
+      addProductToCart,
+      openCheckoutModal,
       openMerchantPortal,
       executeSearch,
       searchFor(q) {

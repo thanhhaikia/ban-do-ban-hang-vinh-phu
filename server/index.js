@@ -99,6 +99,12 @@ loadDb();
 // ============================================================================
 // Auth Middleware (CRITICAL: Member-only Shop Guard)
 // ============================================================================
+// stock comes in as a plain non-negative number ("12", 12, "2.5"); null, true, [] or "abc" are refused, never coerced
+function isStockInput(v) {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0;
+  return typeof v === 'string' && /^\d{1,9}(\.\d{1,4})?$/.test(v.trim());
+}
+
 function requireMemberShop(req, res, next) {
   const token = extractBearerToken(req);
   if (!token) {
@@ -1177,8 +1183,8 @@ app.post('/api/shops/me/products/from-template', requireMemberShop, (req, res) =
     if (found) customCategoryName = found.name;
   }
 
-  if (body.stockQty === undefined || body.stockQty === '' || !(Number(body.stockQty) >= 0)) {
-    return res.status(400).json({ error: 'Vui lòng nhập số tồn kho hiện có (nhập 0 nếu đang hết hàng).', code: 'STOCK_REQUIRED' });
+  if (!isStockInput(body.stockQty) || (body.inStock !== undefined && typeof body.inStock !== 'boolean')) {
+    return res.status(400).json({ error: 'Vui lòng nhập số tồn kho hiện có bằng chữ số (nhập 0 nếu đang hết hàng).', code: 'STOCK_REQUIRED' });
   }
   const product = normalizeProductInput(
     {
@@ -1332,7 +1338,7 @@ app.patch('/api/shops/me/products/bulk', requireMemberShop, (req, res) => {
     if (diff.length) auditLines.push(`${prod.name}: ${diff.join(', ')}`);
   }
   shop.updatedAt = now;
-  recordAuditLog(db, { actor: `shop:${shop.phone || shop.id}`, action: 'PRODUCTS_BULK_UPDATED', shopId: shop.id, shopName: shop.shopName, detail: `${plan.length} mặt hàng. ${auditLines.slice(0, 20).join('; ')}`.slice(0, 1500) });
+  recordAuditLog(db, { actor: `shop:${shop.id}`, action: 'PRODUCTS_BULK_UPDATED', shopId: shop.id, shopName: shop.shopName, detail: `${plan.length} mặt hàng. ${auditLines.slice(0, 20).join('; ')}`.slice(0, 1500) });
   saveDb(db);
   const packWarnings = plan.filter(({ prod }) => prod.packPricesToCheck).map(({ prod }) => ({ id: prod.id, name: prod.name, units: packUnits(prod).map((u) => ({ unit: u.unit, price: u.price })) }));
   return res.json({ ok: true, updatedCount: plan.length, packWarnings, products: plan.map(({ prod }) => ({ ...prod, attention: productAttention(prod) })) });
@@ -1367,7 +1373,7 @@ app.patch('/api/shops/me/products/:productId/toggle-stock', requireMemberShop, (
     prod.inStock = turnOn;
     bumpStock(prod);
     prod.updatedAt = new Date().toISOString();
-    recordAuditLog(db, { actor: `shop:${shop.phone || shop.id}`, action: 'PRODUCT_STOCK_TOGGLED', shopId: shop.id, shopName: shop.shopName, detail: `${prod.name}: ${turnOn ? 'Còn hàng' : 'Hết hàng'} (tồn ${prod.stockQty})` });
+    recordAuditLog(db, { actor: `shop:${shop.id}`, action: 'PRODUCT_STOCK_TOGGLED', shopId: shop.id, shopName: shop.shopName, detail: `${prod.name}: ${turnOn ? 'Còn hàng' : 'Hết hàng'} (tồn ${prod.stockQty})` });
     saveDb(db);
   }
   return res.json({ product: prod });
@@ -1395,8 +1401,8 @@ app.post('/api/shops/me/products', requireMemberShop, (req, res) => {
     return res.status(400).json({ error: 'Vui lòng nhập giá bán hợp lệ (>= 0).' });
   }
 
-  if (body.stockQty === undefined || body.stockQty === '' || !(Number(body.stockQty) >= 0)) {
-    return res.status(400).json({ error: 'Vui lòng nhập số tồn kho hiện có (nhập 0 nếu đang hết hàng).', code: 'STOCK_REQUIRED' });
+  if (!isStockInput(body.stockQty) || (body.inStock !== undefined && typeof body.inStock !== 'boolean')) {
+    return res.status(400).json({ error: 'Vui lòng nhập số tồn kho hiện có bằng chữ số (nhập 0 nếu đang hết hàng).', code: 'STOCK_REQUIRED' });
   }
 
   const product = normalizeProductInput(body, shop.id, shop.category, null);
@@ -1442,6 +1448,9 @@ app.put('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
   const before = db.products[idx];
   const body = req.body || {};
   const beforeVersion = Number(before.stockVersion) || 0;
+  if ((body.stockQty !== undefined && !isStockInput(body.stockQty)) || (body.inStock !== undefined && typeof body.inStock !== 'boolean')) {
+    return res.status(400).json({ error: 'Số tồn kho phải là chữ số (nhập 0 nếu đang hết hàng) và trạng thái còn hàng phải là bật hoặc tắt.', code: 'STOCK_INVALID' });
+  }
   const stockChanged = updated.stockQty !== before.stockQty || (updated.inStock !== false) !== (before.inStock !== false);
   if ((body.stockQty !== undefined || body.inStock !== undefined) && (body.expectedStockVersion !== undefined ? Number(body.expectedStockVersion) !== beforeVersion : stockChanged)) {
     return res.status(409).json({
@@ -1458,7 +1467,7 @@ app.put('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
       product: { id: before.id, price: before.price, updatedAt: before.updatedAt || null }
     });
   }
-  const infoChanged = updated.price !== before.price || updated.name !== before.name || updated.unit !== before.unit || JSON.stringify(updated.unitOptions || []) !== JSON.stringify(before.unitOptions || []) || (updated.wholesalePrice || null) !== (before.wholesalePrice || null);
+  const infoChanged = updated.price !== before.price || updated.name !== before.name || updated.unit !== before.unit || JSON.stringify(updated.unitOptions || []) !== JSON.stringify(before.unitOptions || []) || (updated.wholesalePrice || null) !== (before.wholesalePrice || null) || (updated.wholesaleMinQty || null) !== (before.wholesaleMinQty || null);
   if (infoChanged && body.expectedUpdatedAt === undefined) {
     return res.status(400).json({ error: 'Thiếu thời điểm sửa gần nhất của mặt hàng. Tải lại trang, mở lại form rồi sửa tiếp.', code: 'EXPECTED_UPDATED_AT_REQUIRED' });
   }
@@ -1471,10 +1480,17 @@ app.put('/api/shops/me/products/:productId', requireMemberShop, (req, res) => {
     updated.updatedAt = before.updatedAt;
   } else {
     const diff = [];
+    const cut = (v) => String(v == null ? '' : v).slice(0, 40);
+    if (updated.name !== before.name) diff.push(`tên "${cut(before.name)}"→"${cut(updated.name)}"`);
     if (updated.price !== before.price) diff.push(`giá ${before.price}→${updated.price}`);
+    if (updated.unit !== before.unit) diff.push(`đơn vị ${cut(before.unit)}→${cut(updated.unit)}`);
+    const optText = (o) => (o || []).map((u) => `${cut(u.unit)}=${u.price}x${u.conversionFactor}`).join('|');
+    if (optText(updated.unitOptions) !== optText(before.unitOptions)) diff.push(`đơn vị bán [${optText(before.unitOptions)}]→[${optText(updated.unitOptions)}]`);
+    if ((updated.wholesalePrice || null) !== (before.wholesalePrice || null)) diff.push(`giá sỉ ${before.wholesalePrice || 'không'}→${updated.wholesalePrice || 'không'}`);
+    if ((updated.wholesaleMinQty || null) !== (before.wholesaleMinQty || null)) diff.push(`SL sỉ ${before.wholesaleMinQty || 'không'}→${updated.wholesaleMinQty || 'không'}`);
     if (updated.stockQty !== before.stockQty) diff.push(`tồn ${before.stockQty}→${updated.stockQty}`);
     if ((updated.inStock !== false) !== (before.inStock !== false)) diff.push(updated.inStock !== false ? 'bật còn hàng' : 'tắt còn hàng');
-    recordAuditLog(db, { actor: `shop:${shop.phone || shop.id}`, action: 'PRODUCT_UPDATED', shopId: shop.id, shopName: shop.shopName, detail: `${updated.name}: ${diff.join(', ') || 'sửa thông tin'}` });
+    recordAuditLog(db, { actor: `shop:${shop.id}`, action: 'PRODUCT_UPDATED', shopId: shop.id, shopName: shop.shopName, detail: `${cut(updated.name)}: ${diff.join(', ') || 'sửa thông tin khác'}`.slice(0, 600) });
   }
   db.products[idx] = updated;
   shop.updatedAt = new Date().toISOString();
@@ -1587,6 +1603,46 @@ app.get('/api/shops', (req, res) => {
     total: shops.length,
     shops
   });
+});
+
+// Favourites live on the customer's device; this returns today's public price / stock for the saved ids (read-only)
+const favoritesLimiter = createRateLimiter(120, 15 * 60 * 1000);
+app.post('/api/favorites/lookup', favoritesLimiter, (req, res) => {
+  const body = req.body || {};
+  const ids = (v, max) => (Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && x.length <= 80))].slice(0, max) : []);
+  const productIds = ids(body.productIds, 60);
+  const shopIds = ids(body.shopIds, 30);
+  const db = loadDb();
+  const visibleShop = (id) => {
+    const shop = (db.shops || []).find((x) => x.id === id);
+    return shop && isShopPubliclyVisible(shop) ? shop : null;
+  };
+  const products = productIds.map((id) => {
+    const p = (db.products || []).find((x) => x.id === id);
+    const shop = p && visibleShop(p.shopId);
+    if (!p || !shop) return { id, status: 'REMOVED' };
+    const inStock = p.inStock !== false && Number(p.stockQty) > 0;
+    return {
+      id,
+      status: inStock ? 'OK' : 'OUT_OF_STOCK',
+      shopId: shop.id,
+      shopName: shop.shopName,
+      name: p.name,
+      unit: p.unit,
+      price: p.price,
+      wholesalePrice: p.wholesalePrice || null,
+      wholesaleMinQty: p.wholesaleMinQty || null,
+      inStock,
+      priceUpdatedAt: p.priceUpdatedAt || null
+    };
+  });
+  const shops = shopIds.map((id) => {
+    const shop = visibleShop(id);
+    if (!shop) return { id, status: 'REMOVED' };
+    const pub = formatShopPublic(shop, db.products);
+    return { id, status: 'OK', shopName: pub.shopName, categoryName: pub.categoryName, categoryIcon: pub.categoryIcon, address: pub.address, openHours: pub.openHours, inStockCount: pub.inStockCount };
+  });
+  return res.json({ products, shops });
 });
 
 app.get('/api/shops/:id', (req, res) => {
@@ -1925,6 +1981,14 @@ app.post('/api/orders', orderCreateLimiter, (req, res) => {
         conversionFactor = Number.isFinite(parsedFactor) && parsedFactor > 0 ? roundStock(parsedFactor) : 1;
       }
     }
+    // a unit the shop no longer sells is never swapped for another one behind the customer's back
+    if (rawItem.selectedUnit && resolvedUnit.toLowerCase() !== requestedUnit.toLowerCase()) {
+      return res.status(409).json({
+        error: `Shop không còn bán "${product.name}" theo đơn vị "${requestedUnit}". Xóa món này khỏi giỏ rồi chọn lại đơn vị.`,
+        code: 'UNIT_REMOVED',
+        productId: product.id
+      });
+    }
 
     // Apply wholesale price when ordering primary unit at or above wholesaleMinQty
     if (
@@ -2016,6 +2080,17 @@ app.post('/api/orders', orderCreateLimiter, (req, res) => {
         pointsToEarn: promoResult.pointsToEarn,
         totalAmount: promoResult.totalAmount
       }
+    });
+  }
+  // the order is created only for the exact amount the customer saw: goods, delivery fee, voucher and points included
+  if (!Number.isInteger(body.expectedTotalAmount) || body.expectedTotalAmount !== promoResult.totalAmount) {
+    const missing = body.expectedTotalAmount === undefined;
+    return res.status(missing ? 400 : 409).json({
+      error: missing
+        ? 'Thiếu tổng tiền khách đã xem. Tải lại trang rồi đặt lại.'
+        : `Tổng tiền vừa thay đổi: hiện là ${promoResult.totalAmount.toLocaleString('vi-VN')}đ (tiền hàng ${subtotal.toLocaleString('vi-VN')}đ, phí giao ${promoResult.shippingFee.toLocaleString('vi-VN')}đ). Xem lại rồi bấm đặt lần nữa.`,
+      code: missing ? 'EXPECTED_TOTAL_REQUIRED' : 'TOTAL_CHANGED',
+      quote: { subtotal, shippingFee: promoResult.shippingFee, voucherDiscount: promoResult.voucherDiscount, pointsDiscount: promoResult.pointsDiscount, totalAmount: promoResult.totalAmount }
     });
   }
   const shippingFee = promoResult.shippingFee;

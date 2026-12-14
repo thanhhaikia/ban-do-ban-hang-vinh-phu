@@ -2,6 +2,31 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.5
+
+Sửa các lỗi nhỏ C và D nêu ở V4.7.4, thêm Yêu thích và cảnh báo đổi giá.
+
+**Yêu thích (lưu trên thiết bị của khách)**
+- Nút ♡ ở shop và từng mặt hàng trong trang shop; nút "♥ Yêu thích" trên thanh điều hướng.
+- Màn hình Yêu thích lấy giá và tồn kho mới mỗi lần mở (`POST /api/favorites/lookup`, chỉ đọc, tối đa 60 mặt hàng / 30 shop, không trả số tồn): hiện giá lúc lưu → giá hiện tại, nhãn Giảm / Tăng / Có hàng trở lại / Đang hết hàng / Shop không còn bán. Số trên nút là số mặt hàng có thay đổi.
+- "Thêm vào giỏ" luôn lấy giá hiện tại; "Đã xem" ghi nhận giá mới làm mốc. Có 3 ngôn ngữ.
+
+**Đặt hàng**
+- Đơn chỉ được tạo đúng với tổng tiền khách đã xem (`expectedTotalAmount`, gồm phí giao, voucher, điểm). Thiếu → 400 `EXPECTED_TOTAL_REQUIRED`; lệch → 409 `TOTAL_CHANGED` kèm tiền hàng, phí giao, tổng mới, khách bấm đồng ý mới đặt.
+- Đơn vị bán shop đã xóa: 409 `UNIT_REMOVED`, không tự đổi sang đơn vị gốc.
+- Giỏ nạp lại giá: liệt kê từng món đổi giá và từng món bị bỏ khỏi giỏ (shop ngừng bán, hết hàng, bỏ đơn vị).
+
+**Chủ shop**
+- Đổi riêng số lượng sỉ tối thiểu cũng phải kèm `expectedUpdatedAt`; đổi giá sỉ / số lượng sỉ làm mới ngày cập nhật giá.
+- Tồn kho phải là số không âm, trạng thái còn hàng phải là true/false ở tạo mới, tạo từ mẫu, sửa (`null`, `true`, mảng, "abc", "FALSE" bị từ chối).
+- Nhật ký thao tác ghi cũ → mới cho tên, đơn vị, đơn vị bán, giá sỉ, số lượng sỉ; ghi shop theo mã shop, không ghi số điện thoại.
+
+**Thông tin shop công khai**: chỉ trả các trường trong danh sách cho phép; trường mới thêm vào hồ sơ shop mặc định không công khai. Email shop vẫn công khai (thông tin liên hệ).
+
+QA 184/184 (177–184 mỗi test một hành vi).
+
+Chưa làm: 404 thống nhất cho các route đơn khác, thời hạn mã theo dõi đơn, gộp dòng trùng khi đặt lại, bản nháp theo người dùng, chặn thư mục sao lưu trùng nhau, kiểm tra dữ liệu tồn kho cũ, liên kết hộp thư Admin mở đúng đơn, QR cho đơn đã hoàn tất chuyển thiếu, đo KPI trên điện thoại thật.
+
 ## V4.7.4
 
 Sửa các lỗi nhỏ C và D nêu ở V4.7.3.
