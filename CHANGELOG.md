@@ -2,6 +2,19 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.10
+
+Sửa các lỗi nhỏ B và D nêu ở V4.7.9, thêm test chạy trên trình duyệt thật.
+
+- **Giỏ khôi phục sau khi tải lại trang (D, B)**: khách chọn voucher / dùng điểm ở shop A rồi thêm món của shop B thì cả hai lựa chọn bị xóa, kể cả khi giỏ được khôi phục từ máy và shop B có voucher trùng mã.
+- **Số dư điểm (B)**: phiên xác minh số điện thoại hết hạn, hoặc shop tắt tích điểm, thì số dư cũ bị xóa. Chỉ lỗi mạng mới giữ số dư đang hiện.
+- **Giỏ nạp lại (B)**: khách đổi shop trong lúc đang đọc lại khuyến mãi thì kết quả bị bỏ.
+- **Test trình duyệt thật (D yêu cầu)**: `npm run test:browser` chạy Chromium không giao diện bằng Playwright, 8 kiểm tra: giỏ lưu trên máy và khôi phục, bấm chọn voucher + điểm, sang shop khác thì xóa, đổi số điện thoại thì bỏ số dư cũ, sửa giỏ trong lúc nạp lại không bị ghi đè, nạp lại giữ voucher đã chọn. Voucher và điểm trong test do test tự trả lời, không tạo dữ liệu shop. CI chạy cả hai bộ test.
+
+QA 186/186 và 8/8 test trình duyệt, 3 lần liên tiếp. Bỏ bản sửa thì test B5 báo lỗi.
+
+Chưa làm: thời hạn mã theo dõi đơn, 404 thống nhất, chặn thư mục sao lưu trùng nhau, sao chép link theo dõi đơn, thông báo đơn mới cho chủ shop (Telegram rồi Web Push), đo trên điện thoại thật, và các mục tồn đọng khác ở V4.7.8.
+
 ## V4.7.9
 
 Sửa các lỗi nhỏ B, C, D nêu ở V4.7.8.

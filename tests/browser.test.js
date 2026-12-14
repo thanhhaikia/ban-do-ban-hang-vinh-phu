@@ -1,0 +1,156 @@
+'use strict';
+
+/**
+ * Real-browser checks (Playwright, headless Chromium) for the cart / promotions wiring that lives in the page:
+ * localStorage, DOM clicks and requests that overlap. Usage: npm run test:browser (own server + temp DB).
+ * Vouchers and points are answered by the test itself, so no shop data is changed.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const tempDbPath = path.join(os.tmpdir(), `vinhphu-browser-${process.pid}-${Date.now()}.json`);
+const tempSqlitePath = tempDbPath.replace(/\.json$/, '.sqlite');
+process.env.DB_PATH = tempDbPath;
+process.env.AUTH_SECRET = 'browser-ephemeral-secret-' + Date.now();
+process.env.ADMIN_USER = 'admin';
+process.env.ADMIN_PASS = 'admin123';
+
+const { startServer } = require('../server/index');
+const { chromium } = require('playwright');
+
+let passed = 0;
+function assert(cond, msg) {
+  if (!cond) throw new Error('ASSERT FAIL: ' + msg);
+  passed++;
+  console.log('PASS:', msg);
+}
+
+const VOUCHER = { code: 'SAME10', state: 'RUNNING', minOrder: 0, type: 'FIXED_AMOUNT', value: 10000, maxDiscount: 0, summary: 'Giảm 10.000đ', startAt: Date.now() - 1e6, endAt: Date.now() + 1e9, remaining: null };
+const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRedeemPoints: 1, maxRedeemPercent: 50 };
+
+(async () => {
+  const srv = await startServer(0);
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const browser = await chromium.launch();
+  try {
+    const ctx = await browser.newContext({ locale: 'vi-VN' });
+    const page = await ctx.newPage();
+    let shopDelay = 0;
+    const balances = { '0901234567': 40, '0907654321': 7 };
+    await page.route('**/api/shops/*/vouchers', (r) => r.fulfill({ json: { vouchers: [VOUCHER], loyalty: LOYALTY } }));
+    await page.route('**/api/loyalty/balance', (r) => {
+      const phone = JSON.parse(r.request().postData() || '{}').customerPhone;
+      return r.fulfill({ json: { verified: true, balance: balances[phone] || 0, pendingPoints: 0 } });
+    });
+    await page.route(/\/api\/shops\/[^/]+$/, async (r) => {
+      if (shopDelay) await new Promise((res) => setTimeout(res, shopDelay));
+      return r.continue();
+    });
+    const boot = async () => {
+      await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => window.SiriApp && window.SiriCartLogic && window.SiriOtp);
+      await page.evaluate(() => (window.SiriOtp.token = () => 'test-token'));
+    };
+    await boot();
+
+    // two shops that each sell something in stock
+    const shops = await page.evaluate(async () => {
+      const out = [];
+      for (let i = 1; i <= 9 && out.length < 2; i++) {
+        try {
+          const d = await window.SiriApp.apiRequest('/api/shops/shop-0' + i);
+          const p = (d.products || d.shop.products || []).find((x) => x.inStock !== false && Number(x.stockQty) >= 5);
+          if (p) out.push({ id: d.shop.id, productId: p.id });
+        } catch (_) {}
+      }
+      return out;
+    });
+    assert(shops.length === 2, 'B1. two seeded shops with stock are available to the browser test');
+    const [A, B] = shops;
+
+    const add = (shop, qty) =>
+      page.evaluate(
+        async ({ shop, qty }) => {
+          const d = await window.SiriApp.apiRequest('/api/shops/' + shop.id);
+          const p = (d.products || d.shop.products).find((x) => x.id === shop.productId);
+          return window.SiriApp.addProductToCart(d.shop, p, qty, null, { silent: true, forceSwitchShop: true });
+        },
+        { shop, qty }
+      );
+    const promo = () => page.evaluate(() => JSON.parse(JSON.stringify(window.SiriApp.state.checkoutPromo)));
+
+    // 1) cart of shop A saved on the device, page loaded again, voucher + points picked, then an item of shop B
+    await add(A, 2);
+    assert(await page.evaluate(() => JSON.parse(localStorage.getItem('vp_cart_v1')).items.length === 1), 'B2. the cart is saved on the device');
+    await boot();
+    assert(await page.evaluate((id) => window.SiriApp.state.cart.shopId === id, A.id), 'B3. after a page load the cart of shop A is back from the device');
+    await page.evaluate(() => window.SiriApp.openCheckoutModal());
+    await page.fill('#custPhone', '0901234567');
+    await page.dispatchEvent('#custPhone', 'change');
+    await page.click('[data-voucher-code="SAME10"]');
+    await page.waitForSelector('#chkUsePoints');
+    await page.check('#chkUsePoints');
+    const picked = await promo();
+    assert(picked.voucherCode === 'SAME10' && picked.usePoints === true && picked.balance === 40, 'B4. voucher and points are picked by clicking in the checkout of the restored cart');
+    await add(B, 1);
+    const moved = await promo();
+    assert(
+      moved.voucherCode === '' && moved.usePoints === false && moved.balance === null && (await page.evaluate((id) => window.SiriApp.state.cart.shopId === id, B.id)),
+      'B5. adding an item of shop B clears the voucher and the points choice (same voucher code exists at B)'
+    );
+
+    // 2) another phone number never shows the balance of the first one
+    await page.evaluate(() => window.SiriApp.openCheckoutModal());
+    await page.fill('#custPhone', '0901234567');
+    await page.dispatchEvent('#custPhone', 'change');
+    await page.waitForFunction(() => window.SiriApp.state.checkoutPromo.balance === 40);
+    let release;
+    const hold = new Promise((res) => (release = res));
+    await page.unroute('**/api/loyalty/balance');
+    await page.route('**/api/loyalty/balance', async (r) => {
+      await hold;
+      const phone = JSON.parse(r.request().postData() || '{}').customerPhone;
+      return r.fulfill({ json: { verified: true, balance: balances[phone] || 0, pendingPoints: 0 } });
+    });
+    await page.fill('#custPhone', '0907654321');
+    await page.dispatchEvent('#custPhone', 'change');
+    const whileWaiting = await promo();
+    release();
+    await page.waitForFunction(() => window.SiriApp.state.checkoutPromo.balance === 7);
+    assert(whileWaiting.balance === null, 'B6. changing the phone number drops the old balance at once; the new number gets its own balance');
+
+    // 3) the customer edits the cart while a reload is waiting for the server
+    shopDelay = 600;
+    const edited = await page.evaluate(async () => {
+      const A = window.SiriApp;
+      const pending = A.reloadCartPrices();
+      A.state.cart.items[0].quantity = 4;
+      const changes = await pending;
+      return { changes, qty: A.state.cart.items[0].quantity, lines: A.state.cart.items.length };
+    });
+    shopDelay = 0;
+    assert(Array.isArray(edited.changes) && edited.changes.length === 0 && edited.qty === 4 && edited.lines === 1, 'B7. a cart edited during a reload is not overwritten by that reload');
+
+    // 4) a reload of an untouched cart keeps the voucher the customer picked
+    await page.click('[data-voucher-code="SAME10"]');
+    const kept = await page.evaluate(async () => {
+      const A = window.SiriApp;
+      const changes = await A.reloadCartPrices();
+      return { changes, code: A.state.checkoutPromo.voucherCode, shown: document.getElementById('checkoutVoucherDiscount').textContent };
+    });
+    assert(kept.code === 'SAME10' && kept.changes.length === 0 && /10\.000/.test(kept.shown), 'B8. reloading the cart keeps the picked voucher and still shows its discount');
+
+    console.log(`=== ALL ${passed}/8 BROWSER TESTS PASSED ===`);
+    if (passed !== 8) throw new Error('ASSERT COUNT MISMATCH');
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => srv.close(resolve));
+    try {
+      for (const f of [tempDbPath, tempSqlitePath, tempSqlitePath + '-wal', tempSqlitePath + '-shm']) if (fs.existsSync(f)) fs.unlinkSync(f);
+    } catch (_) {}
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

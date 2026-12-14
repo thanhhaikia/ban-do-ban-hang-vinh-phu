@@ -1971,7 +1971,9 @@
     }
 
     // a voucher code or a points choice made at one shop never follows the customer to another shop
-    if (state.checkoutPromo.shopId && state.checkoutPromo.shopId !== shop.id) state.checkoutPromo = { voucherCode: '', usePoints: false, balance: null };
+    // (a cart restored from this device has no promo owner yet, so the cart's own shop counts as the owner)
+    const promoOwner = state.checkoutPromo.shopId || state.cart.shopId;
+    if (promoOwner && promoOwner !== shop.id) state.checkoutPromo = { voucherCode: '', usePoints: false, balance: null };
     state.checkoutPromo.shopId = shop.id;
     state.cart.shopId = shop.id;
     state.cart.shopSnapshot = {
@@ -2103,7 +2105,8 @@
   async function reloadCartPrices() {
     const old = state.cart.items.slice();
     const shopId = state.cart.shopId;
-    if (!shopId || !old.length) return;
+    if (!shopId || !old.length) return [];
+    state.checkoutPromo.shopId = shopId; // the rebuild below empties the cart for a moment; the promotions stay with this shop
     const mine = ++reloadCartSeq;
     const sig = () => JSON.stringify([state.cart.shopId, state.cart.items.map((x) => [x.key, x.quantity, x.note || ''])]);
     const sigBefore = sig();
@@ -2132,6 +2135,7 @@
         if (state.cart.shopSnapshot.vouchers === undefined && keep.vouchers) state.cart.shopSnapshot.vouchers = keep.vouchers;
         if (state.cart.shopSnapshot.loyalty === undefined && keep.loyalty) state.cart.shopSnapshot.loyalty = keep.loyalty;
         await refreshCheckoutPromoData({ keepBalance: true });
+        if (mine !== reloadCartSeq || state.cart.shopId !== shopId) return [];
         const after = currentCheckoutQuote().promoCalc;
         changes.push(
           ...window.SiriCartLogic.promoLoss(
@@ -2407,12 +2411,11 @@
     const phoneNow = () => document.getElementById('custPhone').value.trim();
     const phone = phoneNow();
     const ctx = window.SiriCartLogic.promoContext(shopId, phone);
+    if (state.checkoutPromo.shopId && state.checkoutPromo.shopId !== shopId) state.checkoutPromo = { voucherCode: '', usePoints: false, balance: null };
+    state.checkoutPromo.shopId = shopId;
+    const dropBalance = () => Object.assign(state.checkoutPromo, { balance: null, pending: 0, balanceFor: '' });
     // a points balance belongs to one shop and one phone number; it is only kept across a reload for that same pair
-    if (!(opts.keepBalance && state.checkoutPromo.balanceFor === ctx)) {
-      state.checkoutPromo.balance = null;
-      state.checkoutPromo.pending = 0;
-      state.checkoutPromo.balanceFor = '';
-    }
+    if (!(opts.keepBalance && state.checkoutPromo.balanceFor === ctx)) dropBalance();
     const current = () => mine === promoSeq && state.cart.shopId === shopId && state.cart.shopSnapshot && phoneNow() === phone;
     try {
       const data = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}/vouchers`);
@@ -2431,8 +2434,8 @@
           state.checkoutPromo.balance = bal.balance;
           state.checkoutPromo.pending = bal.pendingPoints || 0;
           state.checkoutPromo.balanceFor = ctx;
-        }
-      }
+        } else dropBalance();
+      } else dropBalance(); // points switched off, or the phone is no longer verified: only a network error keeps the old balance
     } catch (_) {
       /* promotions are optional: checkout still works without them */
     }
