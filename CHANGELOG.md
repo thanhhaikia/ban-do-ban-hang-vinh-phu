@@ -2,6 +2,21 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.7.9
+
+Sửa các lỗi nhỏ B, C, D nêu ở V4.7.8.
+
+- **Điểm thưởng theo đúng shop và số điện thoại (D, C)**: số dư điểm chỉ dùng cho đúng shop và đúng số điện thoại đã đọc. Khách đổi shop, đổi số điện thoại, hoặc hai lần đọc chồng nhau thì kết quả cũ bị bỏ.
+- **Đổi shop (D)**: mã voucher và lựa chọn dùng điểm không đi theo sang shop khác. Giỏ nạp lại mà rỗng thì khuyến mãi được xóa.
+- **Giỏ nạp lại (D)**: khách sửa giỏ trong lúc đang chờ máy chủ thì kết quả nạp lại không ghi đè giỏ khách vừa sửa. Lỗi giữa chừng thì giữ nguyên giỏ cũ.
+- **Báo khuyến mãi giảm (D)**: báo cả khi mã voucher còn nhưng giảm ít hơn, và khi số điểm giữ nguyên nhưng giá trị giảm.
+- **Món không đưa lại vào giỏ được (C)**: có dòng báo riêng.
+- **Yêu thích (D, B)**: xóa hết mục đã lưu thì trạng thái "dữ liệu cũ" cũng được xóa.
+
+QA 186/186 (test 185, 186 mở rộng). Đã bấm thử tay trên Chrome máy tính: nạp lại giỏ, sửa giỏ trong lúc đang nạp lại, đổi shop khi đang chọn voucher và điểm.
+
+Chưa làm: test tự động trên trình duyệt thật (hiện quy tắc giỏ được test bằng Node qua `public/cartlogic.js`), thời hạn mã theo dõi đơn, 404 thống nhất, chặn thư mục sao lưu trùng nhau, sao chép link theo dõi đơn, thông báo đơn mới cho chủ shop (Telegram rồi Web Push), và các mục tồn đọng khác ở V4.7.8.
+
 ## V4.7.8
 
 Sửa các lỗi nhỏ C và D nêu ở V4.7.7.

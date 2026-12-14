@@ -1970,6 +1970,9 @@
       state.cart.items = [];
     }
 
+    // a voucher code or a points choice made at one shop never follows the customer to another shop
+    if (state.checkoutPromo.shopId && state.checkoutPromo.shopId !== shop.id) state.checkoutPromo = { voucherCode: '', usePoints: false, balance: null };
+    state.checkoutPromo.shopId = shop.id;
     state.cart.shopId = shop.id;
     state.cart.shopSnapshot = {
       id: shop.id,
@@ -2089,12 +2092,27 @@
   }
 
   // the shop changed prices while the goods sat in the cart: rebuild the cart from today's prices so the customer sees the new total
+  let reloadCartSeq = 0;
+  let promoSeq = 0;
+  const promoView = (c) => ({
+    voucherCode: c.voucher ? c.voucher.code : '',
+    voucherDiscount: (c.voucherDiscount || 0) + (c.shippingDiscount || 0),
+    points: c.points || 0,
+    pointsDiscount: c.pointsDiscount || 0
+  });
   async function reloadCartPrices() {
     const old = state.cart.items.slice();
     const shopId = state.cart.shopId;
     if (!shopId || !old.length) return;
+    const mine = ++reloadCartSeq;
+    const sig = () => JSON.stringify([state.cart.shopId, state.cart.items.map((x) => [x.key, x.quantity, x.note || ''])]);
+    const sigBefore = sig();
+    const prev = state.cart;
+    let rebuilt = false;
     try {
       const detail = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}`);
+      // the customer edited the cart or another reload started while this one waited: this answer is not applied
+      if (mine !== reloadCartSeq || state.cart !== prev || sig() !== sigBefore) return [];
       const prods = Array.isArray(detail.products) ? detail.products : (detail.shop && detail.shop.products) || [];
       // promotions the customer already picked survive the reload; what no longer applies is reported
       const before = currentCheckoutQuote().promoCalc;
@@ -2108,19 +2126,17 @@
         const is = now ? resolveCartItemUnitPrice(now) : was;
         return is !== was ? `${it.name} (${it.selectedUnit}): ${formatVnd(was)} → ${formatVnd(is)}` : true;
       });
-      if (state.cart.shopSnapshot) {
+      rebuilt = true;
+      if (!state.cart.items.length) state.checkoutPromo = { voucherCode: '', usePoints: false, balance: null };
+      else if (state.cart.shopSnapshot) {
         if (state.cart.shopSnapshot.vouchers === undefined && keep.vouchers) state.cart.shopSnapshot.vouchers = keep.vouchers;
         if (state.cart.shopSnapshot.loyalty === undefined && keep.loyalty) state.cart.shopSnapshot.loyalty = keep.loyalty;
-        const bal = state.checkoutPromo.balance;
-        const pend = state.checkoutPromo.pending;
-        await refreshCheckoutPromoData();
-        // the balance is only re-read with a verified phone; a failed re-read keeps the one already shown
-        if (!Number.isFinite(state.checkoutPromo.balance) && Number.isFinite(bal)) Object.assign(state.checkoutPromo, { balance: bal, pending: pend });
+        await refreshCheckoutPromoData({ keepBalance: true });
         const after = currentCheckoutQuote().promoCalc;
         changes.push(
           ...window.SiriCartLogic.promoLoss(
-            { voucherCode: before.voucher ? before.voucher.code : '', points: before.points || 0 },
-            { voucherCode: after.voucher ? after.voucher.code : '', points: after.points || 0 }
+            promoView(before),
+            promoView(after)
           )
         );
       }
@@ -2128,6 +2144,8 @@
       renderCheckoutCart();
       return changes;
     } catch (_) {
+      // a failure half-way never leaves a half-built cart behind
+      if (!rebuilt && mine === reloadCartSeq) state.cart = prev;
       return [];
     }
   }
@@ -2382,17 +2400,25 @@
     setRow('checkoutPointsRow', 'checkoutPointsDiscount', sv ? sv.pointsDiscount : calc.pointsDiscount);
   }
 
-  async function refreshCheckoutPromoData() {
+  async function refreshCheckoutPromoData(opts = {}) {
     const shopId = state.cart.shopId;
     if (!shopId) return;
-    state.checkoutPromo.balance = null;
-    state.checkoutPromo.pending = 0;
+    const mine = ++promoSeq;
+    const phoneNow = () => document.getElementById('custPhone').value.trim();
+    const phone = phoneNow();
+    const ctx = window.SiriCartLogic.promoContext(shopId, phone);
+    // a points balance belongs to one shop and one phone number; it is only kept across a reload for that same pair
+    if (!(opts.keepBalance && state.checkoutPromo.balanceFor === ctx)) {
+      state.checkoutPromo.balance = null;
+      state.checkoutPromo.pending = 0;
+      state.checkoutPromo.balanceFor = '';
+    }
+    const current = () => mine === promoSeq && state.cart.shopId === shopId && state.cart.shopSnapshot && phoneNow() === phone;
     try {
       const data = await apiRequest(`/api/shops/${encodeURIComponent(shopId)}/vouchers`);
-      if (state.cart.shopId !== shopId || !state.cart.shopSnapshot) return;
+      if (!current()) return;
       state.cart.shopSnapshot.vouchers = data.vouchers || [];
       state.cart.shopSnapshot.loyalty = data.loyalty || { enabled: false };
-      const phone = document.getElementById('custPhone').value.trim();
       const ptok = window.SiriOtp && window.SiriOtp.token(phone);
       if (data.loyalty && data.loyalty.enabled && ptok && phone) {
         const bal = await apiRequest('/api/loyalty/balance', {
@@ -2400,15 +2426,17 @@
           headers: { 'x-phone-token': ptok },
           body: { shopId, customerPhone: phone }
         });
+        if (!current()) return;
         if (bal.verified) {
           state.checkoutPromo.balance = bal.balance;
           state.checkoutPromo.pending = bal.pendingPoints || 0;
+          state.checkoutPromo.balanceFor = ctx;
         }
       }
     } catch (_) {
       /* promotions are optional: checkout still works without them */
     }
-    if (state.cart.shopId === shopId) renderCheckoutCart();
+    if (current()) renderCheckoutCart();
   }
 
   function promoSummaryHtml(order) {

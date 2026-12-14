@@ -2497,7 +2497,8 @@ function assert(cond, msg) {
       assert(
         JSON.stringify(a.added) === '[["Thùng",1],["Lon",6]]' && a.changes.length === 1 && /giảm từ 10 xuống 6/.test(a.changes[0]) &&
           JSON.stringify(b.added) === '[["Thùng",1],["Lon",3]]' && /giảm từ 2 xuống 1/.test(b.changes[0]) &&
-          JSON.stringify(c.added) === '[["Lon",10]]' && c.changes.length === 0 &&
+          JSON.stringify(c.added) === '[["Lon",10]]' && c.changes.length === 1 && /không đưa lại vào giỏ được/.test(c.changes[0]) &&
+          run([line('Lon', 3)], [prod({ stockQty: null })]).added.length === 1 &&
           JSON.stringify(d.added) === '[["Lon",999]]' && d.changes.length === 3 && /đơn vị này/.test(d.changes[0]) && /không còn bán/.test(d.changes[1]) && /hết hàng/.test(d.changes[2]) &&
           JSON.stringify(e.added) === '[["Lon",2.5]]' && e.changes.length === 0,
         '185. V4.7.8: reloading the cart shares one stock across every unit of a product, in cart order, and only counts lines that went back in'
@@ -2509,7 +2510,11 @@ function assert(cond, msg) {
       const loss2 = L.promoLoss({ voucherCode: 'A', points: 5 }, { voucherCode: 'A', points: 2 });
       assert(
         L.quoteKey(Object.assign({}, q)) === k && differs({ shippingFee: 12000 }) && differs({ voucherDiscount: 4000 }) && differs({ shippingDiscount: 10000 }) && differs({ pointsDiscount: 1500 }) && differs({ points: 2 }) && differs({ voucherCode: 'B' }) && differs({ lat: 3 }) && differs({ items: [line('Lon', 2)] }) && differs({ localTotal: 1 }) &&
-          loss.length === 2 && /Voucher A/.test(loss[0]) && loss2.length === 1 && /từ 5 xuống 2/.test(loss2[0]) && L.promoLoss({ voucherCode: '', points: 0 }, { voucherCode: '', points: 0 }).length === 0,
+          loss.length === 2 && /Voucher A/.test(loss[0]) && loss2.length === 1 && /từ 5 xuống 2/.test(loss2[0]) && L.promoLoss({ voucherCode: '', points: 0 }, { voucherCode: '', points: 0 }).length === 0 &&
+          /giảm ít hơn: 20.000đ → 5.000đ/.test(L.promoLoss({ voucherCode: 'A', voucherDiscount: 20000, points: 0 }, { voucherCode: 'A', voucherDiscount: 5000, points: 0 })[0]) &&
+          /Điểm thưởng giảm ít hơn/.test(L.promoLoss({ voucherCode: '', points: 4, pointsDiscount: 4000 }, { voucherCode: '', points: 4, pointsDiscount: 2000 })[0]) &&
+          L.promoLoss({ voucherCode: 'A', voucherDiscount: 5000, points: 4, pointsDiscount: 4000 }, { voucherCode: 'A', voucherDiscount: 5000, points: 4, pointsDiscount: 4000 }).length === 0 &&
+          L.promoContext('s1', '0901 234 567') === L.promoContext('s1', '0901234567') && L.promoContext('s1', '0901234567') !== L.promoContext('s2', '0901234567') && L.promoContext('s1', '0901234567') !== L.promoContext('s1', '0901234568'),
         '186. V4.7.8: an agreed total is void once shipping fee, voucher or points terms change; lost promotions are named'
       );
     }

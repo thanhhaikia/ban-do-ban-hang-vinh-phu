@@ -83,6 +83,7 @@
     const mine = ++refreshSeq; // also when nothing is saved, so a lookup still on its way is dropped
     if (!productIds.length && !shopIds.length) {
       live = { products: {}, shops: {} };
+      stale = false; // nothing saved, so nothing shown can be out of date
       return true;
     }
     try {

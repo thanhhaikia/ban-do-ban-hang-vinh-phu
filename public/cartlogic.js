@@ -25,7 +25,7 @@
         changes.push(`Đã bỏ khỏi giỏ: ${label} — shop không còn bán theo đơn vị này.`);
         continue;
       }
-      const stock = product.stockQty === undefined ? null : Number(product.stockQty) || 0;
+      const stock = product.stockQty == null ? null : Number(product.stockQty) || 0;
       if (product.inStock === false || (stock !== null && stock <= 0)) {
         changes.push(`Đã bỏ khỏi giỏ: ${label} — shop đang hết hàng.`);
         continue;
@@ -44,7 +44,10 @@
         cut = `${label}: shop chỉ còn đủ ${qty}, số lượng giảm từ ${it.quantity} xuống ${qty}.`;
       }
       const note = tryAdd(it, product, qty);
-      if (note === false) continue;
+      if (note === false) {
+        changes.push(`Đã bỏ khỏi giỏ: ${label} — không đưa lại vào giỏ được, hãy chọn lại món này.`);
+        continue;
+      }
       if (free !== null) left[product.id] = free - qty * factor;
       if (cut) changes.push(cut);
       if (typeof note === 'string' && note) changes.push(note);
@@ -73,11 +76,19 @@
   // What the customer loses when the promotions they picked no longer apply after the cart was reloaded.
   function promoLoss(before, after) {
     const out = [];
+    const vnd = (n) => `${Number(n || 0).toLocaleString('vi-VN')}đ`;
     if (before.voucherCode && before.voucherCode !== after.voucherCode) out.push(`Voucher ${before.voucherCode} không còn áp dụng cho giỏ hàng này.`);
+    else if (before.voucherCode && (before.voucherDiscount || 0) > (after.voucherDiscount || 0)) out.push(`Voucher ${before.voucherCode} giảm ít hơn: ${vnd(before.voucherDiscount)} → ${vnd(after.voucherDiscount)}.`);
     if (before.points > 0 && !(after.points > 0)) out.push('Điểm thưởng không còn dùng được cho giỏ hàng này.');
     else if (before.points > after.points) out.push(`Số điểm dùng được giảm từ ${before.points} xuống ${after.points}.`);
+    else if (before.points > 0 && (before.pointsDiscount || 0) > (after.pointsDiscount || 0)) out.push(`Điểm thưởng giảm ít hơn: ${vnd(before.pointsDiscount)} → ${vnd(after.pointsDiscount)}.`);
     return out;
   }
 
-  return { fitCartToStock, quoteKey, promoLoss };
+  // A points balance is only valid for the shop and phone number it was read for.
+  function promoContext(shopId, phone) {
+    return `${shopId || ''}|${String(phone || '').replace(/\D/g, '')}`;
+  }
+
+  return { fitCartToStock, quoteKey, promoLoss, promoContext };
 });
