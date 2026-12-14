@@ -3014,3 +3014,10 @@ body.view-home .workspace { display: none; }
   .workspace { height: auto; min-height: 0; }
   .home-view { flex: 1; min-height: 0; }
 }
+
+/* V4.9.2: the order opened from a phone notification */
+.merchant-order-card.merchant-order-highlight {
+  outline: 3px solid #0f766e;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px rgba(15, 118, 110, 0.15);
+}

@@ -495,6 +495,7 @@ module.exports = function registerV462Routes(app, deps) {
     }
     {
       const wp = require('./webpush').adminSummary(db);
+      if (wp.keyProblem) system.push({ type: 'WEBPUSH_FAILED', severity: 'high', detail: 'Khóa VAPID của thông báo trên trình duyệt không dùng được (hai khóa không cùng một cặp, sai định dạng hoặc thiếu WEBPUSH_SUBJECT): không gửi và shop không bật được', at: null });
       if (wp.sending && wp.dead) system.push({ type: 'WEBPUSH_FAILED', severity: 'medium', detail: `${wp.dead} thông báo trên trình duyệt cho shop không gửi được trong 24 giờ qua (xem mục Web Push)`, at: null });
       if (wp.sending && wp.oldestPendingAt && Date.now() - Date.parse(wp.oldestPendingAt) > 10 * 60 * 1000) system.push({ type: 'WEBPUSH_BACKLOG', severity: 'medium', detail: `${wp.pending} thông báo trên trình duyệt đang chờ, lâu nhất từ ${wp.oldestPendingAt}`, at: wp.oldestPendingAt });
     }

@@ -15,6 +15,13 @@ process.env.DB_PATH = tempDbPath;
 process.env.AUTH_SECRET = 'browser-ephemeral-secret-' + Date.now();
 process.env.TELEGRAM_PILOT_SHOPS = '*';
 process.env.ZALO_PILOT_SHOPS = '*';
+process.env.WEBPUSH_PILOT_SHOPS = '*';
+{
+  const vk = require('web-push').generateVAPIDKeys();
+  process.env.WEBPUSH_VAPID_PUBLIC = vk.publicKey;
+  process.env.WEBPUSH_VAPID_PRIVATE = vk.privateKey;
+  process.env.WEBPUSH_SUBJECT = 'mailto:qa@sirinono.vn';
+}
 process.env.ADMIN_USER = 'admin';
 process.env.ADMIN_PASS = 'admin123';
 
@@ -398,8 +405,118 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
       );
     }
 
-    console.log(`=== ALL ${passed}/14 BROWSER TESTS PASSED ===`);
-    if (passed !== 14) throw new Error('ASSERT COUNT MISMATCH');
+    // 11) Web Push on a phone screen: guidance for Zalo and iPhone, turn on and test, an alert link checks the shop,
+    // signing out ends the registration on the server and in the browser, another tab follows
+    {
+      const wp = require('../server/webpush');
+      const store = require('../server/store');
+      const cr = require('crypto');
+      const sent = [];
+      wp.setTransport(async (target, payload) => {
+        sent.push({ ep: target.endpoint, payload: JSON.parse(payload) });
+        return { statusCode: 201 };
+      });
+      const ec = cr.createECDH('prime256v1');
+      ec.generateKeys();
+      const fakeSub = { endpoint: 'https://fcm.googleapis.com/fcm/send/b15-' + Date.now(), keys: { p256dh: ec.getPublicKey().toString('base64url'), auth: cr.randomBytes(16).toString('base64url') } };
+      const mobile = (extra = {}) => browser.newContext({ locale: 'vi-VN', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, ...extra });
+      const signIn = async (pg) => {
+        await pg.waitForSelector('#merchantLoginForm', { state: 'visible' });
+        await pg.fill('#loginIdentifier', '0905444555');
+        await pg.fill('#loginPassword', '123456');
+        await pg.click('#merchantLoginForm button[type="submit"]');
+        await pg.waitForSelector('#merchantDashboardView', { state: 'visible' });
+      };
+      const guideFor = async (userAgent) => {
+        const c = await mobile({ userAgent });
+        const pg = await c.newPage();
+        await pg.goto(base + '/');
+        await pg.click('#btnOpenMerchant');
+        await signIn(pg);
+        await pg.click('[data-dash-tab="profile"]');
+        await pg.waitForFunction(() => !document.getElementById('webpushGuide').classList.contains('hidden'));
+        const r = { guide: await pg.textContent('#webpushGuide'), on: await pg.isVisible('#btnWebpushOn') };
+        await c.close();
+        return r;
+      };
+      const zalo = await guideFor('Mozilla/5.0 (Linux; Android 13; SM-A145F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 Zalo android/12345 ZaloTheme/light');
+      const iph = await guideFor('Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1');
+      const guidesOk = /Mở bằng trình duyệt/.test(zalo.guide) && !zalo.on && /Thêm vào MH chính/.test(iph.guide) && !iph.on;
+
+      const phone = await mobile();
+      // headless Chromium has no push service: the browser's push address is played by the test, the server is real
+      await phone.addInitScript((fs) => {
+        // headless Chromium answers "denied" for notifications whatever is granted: the shop's "Allow" is played too
+        Object.defineProperty(Notification, 'permission', { get: () => 'granted' });
+        Notification.requestPermission = async () => 'granted';
+        let current = null;
+        const make = (key) => ({
+          endpoint: fs.endpoint,
+          options: { applicationServerKey: key },
+          toJSON: () => ({ endpoint: fs.endpoint, expirationTime: null, keys: fs.keys }),
+          unsubscribe: async () => {
+            current = null;
+            window.__unsubs = (window.__unsubs || 0) + 1;
+            return true;
+          }
+        });
+        PushManager.prototype.getSubscription = async function () {
+          return current;
+        };
+        PushManager.prototype.subscribe = async function (o) {
+          const k = o.applicationServerKey;
+          current = make(k instanceof ArrayBuffer ? k : k.buffer.slice(k.byteOffset, k.byteOffset + k.byteLength));
+          return current;
+        };
+      }, fakeSub);
+      const p5 = await phone.newPage();
+      const errors = [];
+      p5.on('pageerror', (e) => errors.push(String(e)));
+      // opened from an alert while signed out: sign-in first, the link leaves the address bar, nothing from it is shown
+      await p5.goto(base + '/?merchantOrder=NOPE123');
+      await p5.waitForSelector('#merchantLoginForm', { state: 'visible' });
+      const cleaned = new URL(p5.url()).search === '';
+      await signIn(p5);
+      await p5.waitForFunction(() => !document.getElementById('dashTabOrders').classList.contains('hidden') && /không thuộc cửa hàng/.test(document.getElementById('toastContainer').textContent));
+
+      await p5.click('[data-dash-tab="profile"]');
+      await p5.waitForSelector('#btnWebpushOn', { state: 'visible' });
+      const reg = p5.waitForResponse((r) => /\/api\/shops\/me\/webpush$/.test(r.url()) && r.request().method() === 'POST');
+      await p5.click('#btnWebpushOn');
+      const regOk = (await reg).status() === 200;
+      await p5.waitForFunction(() => /máy này/.test(document.getElementById('webpushDevices').textContent));
+      const owner = await p5.evaluate(() => JSON.parse(localStorage.getItem('vp_push_owner_v1') || 'null'));
+      const subsNow = () => (store.loadDb().pushSubscriptions || []).filter((s) => s.endpoint === fakeSub.endpoint);
+      const onServer = subsNow().length === 1 && !!owner && subsNow()[0].shopId === owner.shopId && subsNow()[0].id === owner.deviceId;
+      const swOk = await p5.evaluate(async () => !!(await navigator.serviceWorker.getRegistration('/')));
+      const offShown = await p5.isVisible('#btnWebpushOff');
+
+      await p5.click(`[data-webpush-test="${owner.deviceId}"]`);
+      await p5.waitForFunction(() => /Đã gửi thông báo thử/.test(document.getElementById('toastContainer').textContent));
+      await wp.processOutbox();
+      const testOk = sent.some((x) => x.ep === fakeSub.endpoint && x.payload.url === '/?merchant=1');
+
+      // a second tab of the same shop, then sign-out in the first one
+      const p6 = await phone.newPage();
+      await p6.goto(base + '/');
+      await p6.waitForFunction(() => /^Shop:/.test(document.getElementById('merchantBtnLabel').textContent));
+      await p5.click('#btnMerchantLogout');
+      await p5.waitForFunction(() => window.__unsubs >= 1 && !localStorage.getItem('vp_push_owner_v1'));
+      const goneOnServer = subsNow().length === 0;
+      await p6.waitForFunction(() => document.getElementById('merchantBtnLabel').textContent === 'Kênh Chủ Shop');
+      const fits = await p5.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
+      await phone.close();
+      wp.setTransport(null);
+      const all = { guidesOk, cleaned, regOk, onServer, swOk, offShown, testOk, goneOnServer, fits, noErr: errors.length === 0 };
+      if (!Object.values(all).every(Boolean)) console.log('DBG B15', JSON.stringify({ all, zalo, iph, errors }));
+      assert(
+        Object.values(all).every(Boolean),
+        'B15. Web Push on a phone screen against the real server: Zalo and iPhone (not on the home screen) get their own steps and no button; an alert link opened signed out asks to sign in and, once in, says the order is not this shop\'s; turning on registers this browser for this shop and "Gửi thử" reaches it; signing out removes it on the server and in the browser, and a second tab signs out too'
+      );
+    }
+
+    console.log(`=== ALL ${passed}/15 BROWSER TESTS PASSED ===`);
+    if (passed !== 15) throw new Error('ASSERT COUNT MISMATCH');
   } finally {
     await browser.close();
     await new Promise((resolve) => srv.close(resolve));

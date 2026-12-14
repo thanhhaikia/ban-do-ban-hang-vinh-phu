@@ -3204,7 +3204,10 @@
     document.getElementById('dashTabProducts').classList.toggle('hidden', tabName !== 'products');
     document.getElementById('dashTabOrders').classList.toggle('hidden', tabName !== 'orders');
     document.getElementById('dashTabProfile').classList.toggle('hidden', tabName !== 'profile');
-    if (tabName === 'profile') loadAlertStatus();
+    if (tabName === 'profile') {
+      loadAlertStatus();
+      loadWebpushStatus();
+    }
     document.getElementById('dashTabPromo').classList.toggle('hidden', tabName !== 'promo');
     document.getElementById('dashTabErrands').classList.toggle('hidden', tabName !== 'errands');
     if (tabName === 'errands' && window.SiriV45) window.SiriV45.loadShopErrands();
@@ -3270,13 +3273,19 @@
     return true;
   }
 
-  async function restoreMerchantSession() {
+  async function restoreMerchantSession(fromOtherTab) {
     if (!state.merchantToken) return;
+    const token = state.merchantToken;
     try {
       const data = await apiRequest('/api/auth/me', { auth: true });
+      if (state.merchantToken !== token) return;
       state.merchantShop = data.shop;
+      // another tab already handled this browser's registration for the shop it signed in to
+      if (!fromOtherTab) pushOwnerCheck(String(data.shop.id));
       updateMerchantHeaderButton();
     } catch (_) {
+      if (state.merchantToken !== token) return;
+      if (!fromOtherTab) pushOwnerCheck(null);
       clearAlertCodes();
       state.merchantToken = '';
       state.merchantShop = null;
@@ -3299,6 +3308,7 @@
         body: { login, password }
       });
       clearAlertCodes();
+      pushOwnerCheck(String(data.shop.id));
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
@@ -3312,6 +3322,7 @@
       renderMerchantDashboard();
       loadMerchantOrders();
       showToast(`Xin chào chủ shop "${data.shop.shopName}"!`);
+      applyPendingMerchantLink();
     } catch (err) {
       errBox.textContent = err.message;
       errBox.classList.remove('hidden');
@@ -3370,6 +3381,7 @@
       });
 
       clearAlertCodes();
+      pushOwnerCheck(String(data.shop.id));
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
@@ -3394,8 +3406,10 @@
   }
 
   function handleMerchantLogout() {
+    releasePushOnLogout(state.merchantToken);
     stopShopNotifPolling();
     clearAlertCodes();
+    webpushState = null;
     state.merchantToken = '';
     state.merchantShop = null;
     state.merchantOrders = [];
@@ -3735,7 +3749,7 @@
         );
 
         return `
-          <div class="merchant-order-card">
+          <div class="merchant-order-card" data-order-code="${esc(order.orderCode)}">
             <div class="merchant-order-header">
               <div>
                 <strong style="font-size:15px;">Mã đơn: ${esc(order.orderCode)}</strong>
@@ -3975,6 +3989,7 @@
 
   function bindAlertBoxes() {
     ALERT_APPS.forEach(bindAlertBox);
+    bindWebpushBox();
     const sel = document.getElementById('alertMode');
     if (!sel) return;
     sel.addEventListener('change', async () => {
@@ -3989,6 +4004,332 @@
         renderAlertMode();
       }
     });
+  }
+
+  // --- Order alerts on this phone or computer: Web Push (V4.9.2) ---
+  // one browser belongs to one shop: signing out or signing in as another shop ends this browser's registration
+  const PUSH_OWNER_KEY = 'vp_push_owner_v1';
+  const pushOwner = () => {
+    try {
+      return JSON.parse(localStorage.getItem(PUSH_OWNER_KEY) || 'null') || null;
+    } catch (_) {
+      return null;
+    }
+  };
+  const setPushOwner = (o) => (o ? localStorage.setItem(PUSH_OWNER_KEY, JSON.stringify(o)) : localStorage.removeItem(PUSH_OWNER_KEY));
+  function pushEnv() {
+    const ua = navigator.userAgent || '';
+    const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+    return {
+      ios,
+      standalone,
+      inApp: /Zalo/i.test(ua) ? 'Zalo' : /FBAN|FBAV|FB_IAB|FBIOS|Messenger/i.test(ua) ? 'Facebook' : /Instagram|TikTok|Line\//i.test(ua) ? 'ứng dụng này' : '',
+      secure: window.isSecureContext === true,
+      supported: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window,
+      permission: 'Notification' in window ? Notification.permission : 'default'
+    };
+  }
+  async function browserPushSub() {
+    if (!('serviceWorker' in navigator)) return null;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      return reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  async function dropBrowserPush() {
+    const sub = await browserPushSub();
+    setPushOwner(null);
+    if (sub) {
+      try {
+        await sub.unsubscribe();
+      } catch (_) {}
+    }
+  }
+  // signing out: the server forgets this browser (with the token being signed out) and the browser drops its address,
+  // so even an alert already accepted by the push service cannot reach the next person; offline, the address still dies
+  async function releasePushOnLogout(token) {
+    const sub = await browserPushSub();
+    const owner = pushOwner();
+    if (!sub && !owner) return;
+    if (sub && token) {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const t = ctrl && setTimeout(() => ctrl.abort(), 4000);
+      try {
+        await fetch('/api/shops/me/webpush/remove', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+          signal: ctrl ? ctrl.signal : undefined
+        });
+      } catch (_) {
+      } finally {
+        if (t) clearTimeout(t);
+      }
+    }
+    await dropBrowserPush();
+  }
+  // signed in as another shop on this browser (or the session ended): the old shop's alerts stop here
+  function pushOwnerCheck(shopId) {
+    const o = pushOwner();
+    if (o && o.shopId !== shopId) dropBrowserPush();
+  }
+  const b64uToBytes = (s) => {
+    const pad = '='.repeat((4 - (s.length % 4)) % 4);
+    const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  };
+  const sameKey = (a, b) => !!a && !!b && a.byteLength === b.byteLength && new Uint8Array(a).every((x, i) => x === b[i]);
+  function deviceLabel() {
+    const ua = navigator.userAgent || '';
+    const os = /iPhone/i.test(ua) ? 'iPhone' : /iPad/i.test(ua) ? 'iPad' : /Android/i.test(ua) ? 'Android' : /Windows/i.test(ua) ? 'Windows' : /Mac OS X/i.test(ua) ? 'Mac' : 'Máy tính';
+    const br = /Edg\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox\//.test(ua) ? 'Firefox' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'trình duyệt';
+    return `${os} · ${br}`;
+  }
+
+  let webpushState = null;
+  function renderWebpush(st) {
+    webpushState = st;
+    const env = pushEnv();
+    const box = document.getElementById('webpushStatus');
+    const guide = document.getElementById('webpushGuide');
+    const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
+    const shopId = String((state.merchantShop && state.merchantShop.id) || '');
+    const owner = pushOwner();
+    const thisId = owner && owner.shopId === shopId ? owner.deviceId : '';
+    const thisOn = !!thisId && st.devices.some((d) => d.id === thisId && d.active);
+    let tip = '';
+    let canEnable = false;
+    if (!st.available) box.textContent = 'Hệ thống chưa bật thông báo trên điện thoại. Bạn vẫn nhận thông báo đơn mới trong Kênh Chủ Shop.';
+    else if (!st.allowed) box.textContent = 'Cửa hàng chưa nằm trong danh sách chạy thử thông báo trên điện thoại. Liên hệ ban quản trị nếu muốn tham gia.';
+    else {
+      box.textContent = thisOn
+        ? '✅ Máy này đang nhận thông báo đơn mới, kể cả khi đã tắt trang web. Hãy bấm "Gửi thử" để chắc chắn điện thoại hiện thông báo.'
+        : 'Máy này chưa nhận thông báo. Bật để điện thoại báo ngay khi có đơn mới, không cần mở sẵn trang web.';
+      if (env.inApp) tip = `Bạn đang mở trang trong ${env.inApp}. Trình duyệt bên trong ${env.inApp} không nhận được thông báo. Bấm nút ⋯ (góc trên bên phải) rồi chọn "Mở bằng trình duyệt" (Chrome hoặc Safari), đăng nhập lại và bật ở đó.`;
+      else if (env.ios && !env.standalone) tip = 'Trên iPhone/iPad (iOS 16.4 trở lên): mở trang này bằng Safari → bấm nút Chia sẻ (ô vuông có mũi tên lên) → chọn "Thêm vào MH chính" → mở biểu tượng Siri Nono vừa thêm ngoài màn hình chính → đăng nhập Kênh Chủ Shop rồi bật thông báo tại đây.';
+      else if (!env.secure) tip = 'Thông báo chỉ hoạt động khi trang được mở bằng địa chỉ https://.';
+      else if (!env.supported) tip = 'Trình duyệt này không hỗ trợ thông báo. Hãy mở bằng Chrome (Android, máy tính), Safari (iPhone đã thêm vào màn hình chính), Edge hoặc Firefox.';
+      else if (env.permission === 'denied') tip = 'Bạn đã chặn thông báo cho trang này. Bấm biểu tượng ổ khóa cạnh địa chỉ trang (hoặc vào Cài đặt trình duyệt → Cài đặt trang web → Thông báo) → chọn Cho phép, rồi bấm "Bật thông báo trên máy này".';
+      else canEnable = true;
+    }
+    guide.textContent = tip;
+    guide.classList.toggle('hidden', !tip);
+    show('btnWebpushOn', canEnable && !thisOn);
+    show('btnWebpushOff', !!thisId || (canEnable && thisOn));
+    show('webpushDetailsRow', st.available && st.allowed);
+    document.getElementById('webpushDetails').checked = !!st.showDetails;
+    const list = document.getElementById('webpushDevices');
+    if (!st.devices.length) {
+      list.innerHTML = '';
+      return;
+    }
+    list.innerHTML =
+      `<div style="font-weight:600;margin-bottom:4px;">Máy đang nhận thông báo (${st.devices.length}/${st.max}):</div>` +
+      st.devices
+        .map((d) => {
+          const me = d.id === thisId ? ' <strong>(máy này)</strong>' : '';
+          const when = d.lastOkAt ? ` · lần nhận gần nhất ${new Date(d.lastOkAt).toLocaleString('vi-VN')}` : '';
+          const stt = d.active ? '' : ' · ⚠️ hết hiệu lực, cần bật lại trên máy đó';
+          return `<div class="webpush-device" data-device="${esc(d.id)}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px solid #e2e8f0;">
+            <span style="flex:1;min-width:160px;">${esc(d.label)}${me}<span class="text-muted">${esc(when + stt)}</span></span>
+            ${d.active && st.available && st.allowed ? `<button type="button" class="btn btn-outline btn-sm" data-webpush-test="${esc(d.id)}">Gửi thử</button>` : ''}
+            <button type="button" class="btn btn-outline btn-sm" data-webpush-remove="${esc(d.id)}">Gỡ</button>
+          </div>`;
+        })
+        .join('');
+  }
+  async function loadWebpushStatus() {
+    if (!document.getElementById('webpushStatus') || !state.merchantToken) return;
+    const token = state.merchantToken;
+    try {
+      const st = await apiRequest('/api/shops/me/webpush', { auth: true });
+      if (state.merchantToken === token) renderWebpush(st);
+    } catch (err) {
+      if (state.merchantToken === token) document.getElementById('webpushStatus').textContent = 'Không tải được trạng thái thông báo: ' + err.message;
+    }
+  }
+  async function enableWebpush() {
+    const token = state.merchantToken;
+    const shopId = String((state.merchantShop && state.merchantShop.id) || '');
+    const st = webpushState;
+    if (!token || !st || !st.publicKey) return;
+    const btn = document.getElementById('btnWebpushOn');
+    btn.disabled = true;
+    let created = null;
+    try {
+      // asked first, straight from the tap: Safari only asks inside the tap itself
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        showToast('Bạn chưa cho phép thông báo nên máy này chưa nhận được.', 'error');
+        return renderWebpush(st);
+      }
+      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      await navigator.serviceWorker.ready;
+      const key = b64uToBytes(st.publicKey);
+      let sub = await reg.pushManager.getSubscription();
+      const owner = pushOwner();
+      // a browser address made for another shop or another server key is never reused
+      if (sub && ((owner && owner.shopId !== shopId) || !sameKey(sub.options && sub.options.applicationServerKey, key))) {
+        await sub.unsubscribe();
+        sub = null;
+      }
+      if (!sub) sub = created = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      if (state.merchantToken !== token) {
+        if (created) await created.unsubscribe();
+        return;
+      }
+      const r = await apiRequest('/api/shops/me/webpush', { method: 'POST', auth: true, body: { subscription: sub.toJSON(), label: deviceLabel() } });
+      setPushOwner({ shopId, deviceId: r.deviceId });
+      created = null;
+      if (state.merchantToken === token) {
+        renderWebpush(r);
+        showToast('Đã bật thông báo đơn mới trên máy này. Bấm "Gửi thử" để kiểm tra.', 'success');
+      }
+    } catch (err) {
+      showToast(err.message || 'Không bật được thông báo trên máy này.', 'error');
+    } finally {
+      if (created) {
+        try {
+          await created.unsubscribe();
+        } catch (_) {}
+      }
+      btn.disabled = false;
+    }
+  }
+  async function disableWebpushHere() {
+    const token = state.merchantToken;
+    const sub = await browserPushSub();
+    const owner = pushOwner();
+    try {
+      if (sub) await apiRequest('/api/shops/me/webpush/remove', { method: 'POST', auth: true, body: { endpoint: sub.endpoint } });
+      else if (owner && owner.deviceId) await apiRequest('/api/shops/me/webpush/remove', { method: 'POST', auth: true, body: { id: owner.deviceId } });
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+    await dropBrowserPush();
+    if (state.merchantToken === token) {
+      showToast('Đã tắt thông báo trên máy này.');
+      loadWebpushStatus();
+    }
+  }
+  function bindWebpushBox() {
+    if (!document.getElementById('webpushBox')) return;
+    document.getElementById('btnWebpushOn').addEventListener('click', enableWebpush);
+    document.getElementById('btnWebpushOff').addEventListener('click', disableWebpushHere);
+    document.getElementById('btnWebpushReload').addEventListener('click', loadWebpushStatus);
+    document.getElementById('webpushDetails').addEventListener('change', async (ev) => {
+      const token = state.merchantToken;
+      try {
+        const r = await apiRequest('/api/shops/me/webpush/settings', { method: 'PUT', auth: true, body: { showDetails: ev.target.checked } });
+        if (state.merchantToken === token) renderWebpush(r);
+      } catch (err) {
+        showToast(err.message, 'error');
+        loadWebpushStatus();
+      }
+    });
+    document.getElementById('webpushDevices').addEventListener('click', async (ev) => {
+      const t = ev.target.closest('[data-webpush-test]');
+      const rm = ev.target.closest('[data-webpush-remove]');
+      const token = state.merchantToken;
+      if (t) {
+        try {
+          await apiRequest('/api/shops/me/webpush/test', { method: 'POST', auth: true, body: { id: t.getAttribute('data-webpush-test') } });
+          showToast('Đã gửi thông báo thử tới máy đó. Thường hiện sau vài giây; nếu không thấy, kiểm tra cài đặt thông báo của điện thoại.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (rm) {
+        const id = rm.getAttribute('data-webpush-remove');
+        if (!window.confirm('Gỡ máy này? Máy đó sẽ không còn nhận thông báo đơn mới.')) return;
+        try {
+          const r = await apiRequest('/api/shops/me/webpush/remove', { method: 'POST', auth: true, body: { id } });
+          const owner = pushOwner();
+          if (owner && owner.deviceId === id) await dropBrowserPush();
+          if (state.merchantToken === token) renderWebpush(r);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    });
+  }
+
+  // --- Opening an alert: /?merchant=1, /?merchantOrder=CODE, /?merchantErrand=CODE ---
+  // nothing is shown from the link itself: the order list comes from the signed-in shop's own orders
+  let pendingMerchantLink = null;
+  function readMerchantLink(search) {
+    const p = new URLSearchParams(search || '');
+    const code = (v) => (v && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : null);
+    if (p.has('merchantOrder')) return code(p.get('merchantOrder')) ? { kind: 'order', code: p.get('merchantOrder') } : { kind: 'portal' };
+    if (p.has('merchantErrand')) return code(p.get('merchantErrand')) ? { kind: 'errand', code: p.get('merchantErrand') } : { kind: 'portal' };
+    if (p.get('merchant') === '1') return { kind: 'portal' };
+    return null;
+  }
+  async function openMerchantLink(link) {
+    if (!link) return;
+    if (!state.merchantShop) {
+      pendingMerchantLink = link;
+      openMerchantPortal('login');
+      showToast('Đăng nhập Kênh Chủ Shop để xem đơn mới.');
+      return;
+    }
+    pendingMerchantLink = null;
+    openMerchantPortal();
+    if (link.kind === 'errand') {
+      switchDashTab('errands');
+      return;
+    }
+    switchDashTab('orders');
+    if (link.kind !== 'order') return;
+    const token = state.merchantToken;
+    await loadMerchantOrders();
+    if (state.merchantToken !== token) return;
+    const ord = (state.merchantOrders || []).find((o) => o.orderCode === link.code);
+    if (!ord) {
+      showToast(`Đơn #${link.code} không thuộc cửa hàng đang đăng nhập hoặc không còn trong danh sách.`, 'error');
+      return;
+    }
+    if (state.merchantOrderFilter !== 'ALL' && ord.status !== state.merchantOrderFilter) {
+      state.merchantOrderFilter = 'ALL';
+      document.querySelectorAll('[data-order-filter]').forEach((c) => c.classList.toggle('active', c.getAttribute('data-order-filter') === 'ALL'));
+      renderMerchantOrdersList();
+    }
+    const card = Array.from(document.querySelectorAll('#dashOrdersList [data-order-code]')).find((el) => el.getAttribute('data-order-code') === link.code);
+    if (card) {
+      card.classList.add('merchant-order-highlight');
+      card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      setTimeout(() => card.classList.remove('merchant-order-highlight'), 6000);
+    }
+  }
+  function applyPendingMerchantLink() {
+    if (pendingMerchantLink && state.merchantShop) openMerchantLink(pendingMerchantLink);
+  }
+  function bindMerchantLinks() {
+    const link = readMerchantLink(location.search);
+    if (link || /[?&]merchant/.test(location.search)) history.replaceState(null, '', location.pathname + location.hash);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', (ev) => {
+        const d = ev.data || {};
+        if (d.type === 'siri:open' && typeof d.url === 'string') openMerchantLink(readMerchantLink(d.url.replace(/^[^?]*/, '')));
+      });
+    }
+    // another tab signed out or signed in as another shop: this tab follows instead of acting for the old shop
+    window.addEventListener('storage', (ev) => {
+      if (ev.key !== STORAGE_KEYS.MERCHANT_TOKEN || (ev.newValue || '') === state.merchantToken) return;
+      stopShopNotifPolling();
+      clearAlertCodes();
+      state.merchantToken = ev.newValue || '';
+      state.merchantShop = null;
+      state.merchantOrders = [];
+      webpushState = null;
+      document.getElementById('merchantDashboardView').classList.add('hidden');
+      document.getElementById('merchantGuestView').classList.remove('hidden');
+      updateMerchantHeaderButton();
+      if (state.merchantToken) restoreMerchantSession(true);
+    });
+    return link;
   }
 
   function populateMerchantProfileForm(shop) {
@@ -5339,8 +5680,10 @@
     updateTrackedOrdersBadge();
     bindEvents();
 
+    const startLink = bindMerchantLinks();
     await Promise.all([executeSearch({ fitMap: false }), restoreMerchantSession()]);
     document.dispatchEvent(new CustomEvent('siri:ready'));
+    if (startLink) openMerchantLink(startLink);
   }
 
   if (document.readyState === 'loading') {

@@ -3003,6 +3003,16 @@ app.get('/admin', (req, res) => {
   return res.status(404).send('Admin page not found');
 });
 
+// the service worker and the app manifest are always read fresh: a stale worker would keep old notification code
+app.get('/sw.js', (req, res) => {
+  res.set({ 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });
+  res.sendFile(path.join(PUBLIC_DIR, 'sw.js'));
+});
+app.get('/manifest.webmanifest', (req, res) => {
+  res.set({ 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.sendFile(path.join(PUBLIC_DIR, 'manifest.webmanifest'));
+});
+
 // Static Frontend Hosting from d:\dich vu ban hang\public
 app.use(express.static(PUBLIC_DIR));
 

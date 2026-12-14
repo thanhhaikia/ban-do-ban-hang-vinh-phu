@@ -6,6 +6,11 @@
   <title>Bản Đồ Bán Hàng Xã Thăng Điền — TP. Đà Nẵng (Siri Nono · 50km)</title>
   <meta name="description" content="Bản Đồ Bán Hàng Xã Thăng Điền, TP. Đà Nẵng (tâm Vĩnh Phú, bán kính 50km) — Siri Nono. Tìm mặt hàng gần nhất, xem bảng giá công khai, đặt giao tận nơi và thanh toán VietQR." />
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Siri Nono" />
 
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1502,6 +1507,23 @@
               </div>
             </form>
 
+            <div class="section-box" id="webpushBox" style="margin-top:16px;">
+              <div class="section-box-header">
+                <h3>🔔 Thông báo đơn mới trên điện thoại (không cần Zalo/Telegram)</h3>
+              </div>
+              <div id="webpushStatus" style="font-size:14px;line-height:1.6;">Đang tải…</div>
+              <div id="webpushGuide" class="alert hidden" style="margin-top:8px;font-size:14px;line-height:1.6;"></div>
+              <label id="webpushDetailsRow" class="hidden" style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:14px;">
+                <input type="checkbox" id="webpushDetails" style="margin-top:3px;" />
+                <span>Hiện mã đơn và tổng tiền trên màn hình khóa (mặc định chỉ báo "Cửa hàng có đơn mới", không bao giờ có tên, số điện thoại, địa chỉ khách)</span>
+              </label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                <button type="button" class="btn btn-primary btn-sm hidden" id="btnWebpushOn">🔔 Bật thông báo trên máy này</button>
+                <button type="button" class="btn btn-outline btn-sm hidden" id="btnWebpushOff">Tắt trên máy này</button>
+                <button type="button" class="btn btn-outline btn-sm" id="btnWebpushReload">Kiểm tra lại</button>
+              </div>
+              <div id="webpushDevices" style="margin-top:10px;font-size:14px;"></div>
+            </div>
             <div class="section-box" id="zaloBox" style="margin-top:16px;">
               <div class="section-box-header">
                 <h3>💬 Thông báo đơn mới qua Zalo</h3>

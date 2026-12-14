@@ -134,7 +134,7 @@ const subjectOk = (s) => /^mailto:[^@\s<>]+@([a-z0-9-]+\.)+[a-z]{2,}$/i.test(s) 
 // the private key must be the one the public key came from (two keys pasted from different pairs never work)
 let pairSeen = { id: '', ok: false };
 function pairOk(pub, priv) {
-  const id = sha(`${pub}:${priv}`);
+  const id = sha(`${pub.toString('hex')}:${priv.toString('hex')}`);
   if (pairSeen.id !== id) {
     let ok = false;
     try {

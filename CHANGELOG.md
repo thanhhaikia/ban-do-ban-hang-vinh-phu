@@ -2,6 +2,25 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.9.2
+
+Chủ shop tự bật thông báo đơn mới trên điện thoại (Web Push) trong Kênh Chủ Shop > Hồ sơ. B và C đã duyệt V4.9.1 và cho làm bản này. Phía trình duyệt mới kiểm bằng Chromium tự động; chưa thử trên Chrome Android, Safari iPhone thật và chưa gửi qua dịch vụ thông báo thật.
+
+- **Service worker `/sw.js`**: chỉ hiện thông báo và mở trang khi bấm vào. Không lưu đệm trang, giá hay đơn hàng. Máy chủ trả kèm `Cache-Control: no-cache` để luôn dùng bản mới.
+- **Manifest** `/manifest.webmanifest` với biểu tượng 192/512 và biểu tượng cho iPhone, để thêm vào màn hình chính.
+- **Khung "Thông báo đơn mới trên điện thoại"** trong Kênh Chủ Shop > Hồ sơ:
+  - Bật / tắt trên máy này, danh sách máy (tối đa 5), gửi thử từng máy, gỡ từng máy.
+  - Chọn có hiện mã đơn và tổng tiền trên màn hình khóa (mặc định không).
+  - Hướng dẫn riêng khi mở trong Zalo / Facebook (mở bằng trình duyệt), iPhone chưa thêm vào màn hình chính, trình duyệt không hỗ trợ, trang không phải https, hoặc đã chặn thông báo.
+- **Một trình duyệt thuộc một shop (C)**:
+  - Đăng xuất: máy chủ gỡ máy này rồi trình duyệt hủy địa chỉ nhận thông báo. Mất mạng thì địa chỉ vẫn bị hủy, máy chủ tự gỡ khi dịch vụ thông báo báo không còn.
+  - Đăng nhập shop khác trên cùng trình duyệt: hủy địa chỉ cũ, lần bật sau tạo địa chỉ mới. Thông báo đã gửi cho shop cũ không tới được người dùng shop mới.
+  - Nhiều tab: tab khác đăng xuất hoặc đổi shop thì tab này theo, không giữ phiên cũ.
+- **Bấm vào thông báo**: chỉ mở các trang của Kênh Chủ Shop (`/?merchant=1`, `/?merchantOrder=…`, `/?merchantErrand=…`); link khác bị thay bằng `/?merchant=1`. Trang không tin link: chưa đăng nhập thì mời đăng nhập rồi mới mở; đơn chỉ được tìm trong danh sách đơn của shop đang đăng nhập, không có thì báo "không thuộc cửa hàng". Link được xóa khỏi thanh địa chỉ.
+- **Góp ý nhỏ của B**: kiểm cặp khóa VAPID so theo byte (trước đây đổi sang chuỗi có thể làm hai khóa khác nhau bị coi là một); khóa VAPID hỏng hiện ở mục "Việc cần xử lý" của `/admin`.
+- **Chưa làm (B, C đồng ý để sau chạy thử)**: ràng buộc UNIQUE trong SQLite cho `endpointHash` / `dedupeKey`.
+- **Test 200** (máy chủ) và **B15** (trình duyệt, màn hình điện thoại) kiểm các điểm trên. `package-lock.json` sửa lại số phiên bản (trước đây vẫn ghi 4.8.9).
+
 ## V4.9.1
 
 Sửa các điểm B và C nêu ở V4.9.0 (Web Push, phần máy chủ). Nút bật trên Kênh Chủ Shop, hướng dẫn iPhone và thử trên điện thoại thật chuyển sang V4.9.2. Vẫn chỉ kiểm bằng dịch vụ thông báo giả lập.

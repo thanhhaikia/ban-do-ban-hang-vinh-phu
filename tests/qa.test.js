@@ -4070,6 +4070,63 @@ function assert(cond, msg) {
           '199. V4.9.1 Web Push fixes: keys off the curve refused; a full shop cannot take another shop\'s browser; old-key devices free their place; re-registering cancels alerts written for the old keys and an old 410 does not remove the new registration; lock-screen details follow the shop\'s choice at sending time; refused encryption is final and not "may have arrived"; 24-hour limit and switch-off checked before each send; mismatched VAPID pair is off and shown to Admin; IPv4-compatible IPv6 refused'
         );
 
+        // ---- 200: V4.9.2 service worker, manifest, alert links, VAPID pair check, Admin inbox ----
+        {
+          const swRes = await fetch(base + '/sw.js');
+          const swSrc = await swRes.text();
+          const swOk = swRes.status === 200 && /javascript/.test(swRes.headers.get('content-type') || '') && /no-cache/.test(swRes.headers.get('cache-control') || '') && swRes.headers.get('service-worker-allowed') === '/' && !/addEventListener\(\s*['"]fetch/.test(swSrc) && !/caches\./.test(swSrc) && /addEventListener\('push'/.test(swSrc) && /notificationclick/.test(swSrc);
+          const sm = /const SAFE_URL = \/(.+)\/;/.exec(swSrc);
+          const SAFE = sm && new RegExp(sm[1]);
+          const mfRes = await fetch(base + '/manifest.webmanifest');
+          const mf = await mfRes.json().catch(() => null);
+          let iconsOk = !!mf && Array.isArray(mf.icons) && mf.icons.length >= 2;
+          for (const ic of (mf && mf.icons) || []) {
+            const r = await fetch(base + ic.src);
+            const b = Buffer.from(await r.arrayBuffer());
+            const [w, h] = ic.sizes.split('x').map(Number);
+            iconsOk = iconsOk && r.status === 200 && b.length > 24 && b.readUInt32BE(16) === w && b.readUInt32BE(20) === h;
+          }
+          const page = await (await fetch(base + '/')).text();
+          const mfOk = mfRes.status === 200 && /manifest\+json/.test(mfRes.headers.get('content-type') || '') && mf.display === 'standalone' && mf.start_url === '/' && iconsOk && /rel="manifest" href="\/manifest\.webmanifest"/.test(page) && /id="webpushBox"/.test(page);
+
+          // the link in an alert is always one of the shop's own pages, and the service worker opens nothing else
+          await W3('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: true }) });
+          const oL = await order();
+          await wp.processOutbox();
+          const pL = sent[sent.length - 1].payload;
+          await W3('/settings', { method: 'PUT', body: JSON.stringify({ showDetails: false }) });
+          const linkOk = !!SAFE && pL.url === '/?merchantOrder=' + oL.data.order.orderCode && SAFE.test(pL.url) && SAFE.test('/?merchant=1') && !SAFE.test('https://evil.example/') && !SAFE.test('//evil.example/?merchant=1') && !SAFE.test('/?merchantOrder=x&token=1') && !SAFE.test('/?merchant=1#x') && !SAFE.test('/?merchantOrder=a"b');
+
+          // two different public keys never share the cached answer of the pair check (bytes, not text)
+          let pa = null;
+          for (let i = 0; i < 300 && !pa; i++) {
+            const k = wpLib.generateVAPIDKeys();
+            const b = Buffer.from(k.publicKey, 'base64url');
+            const j = [...b].findIndex((x, idx) => idx > 0 && (x === 0xfe || x === 0xff));
+            if (j > 0) {
+              b[j] = b[j] === 0xfe ? 0xff : 0xfe;
+              pa = { good: k, bad: { publicKey: b.toString('base64url'), privateKey: k.privateKey } };
+            }
+          }
+          setKeys(pa.good);
+          const g1 = wp.adminSummary(store.loadDb()).configured;
+          setKeys(pa.bad);
+          const g2 = wp.adminSummary(store.loadDb()).configured;
+          const inboxBad = (await req('/api/admin/inbox', { headers: admH })).data;
+          setKeys(vk);
+          const inboxGood = (await req('/api/admin/inbox', { headers: admH })).data;
+          const vapidItem = (d) => (d.system || []).find((x) => x.type === 'WEBPUSH_FAILED' && /VAPID/.test(x.detail || ''));
+          const pairHexOk = g1 === true && g2 === false;
+          const inboxOk = !!vapidItem(inboxBad) && vapidItem(inboxBad).severity === 'high' && !vapidItem(inboxGood);
+
+          const all200 = { swOk, mfOk, linkOk, pairHexOk, inboxOk };
+          if (process.env.QA_DBG || !Object.values(all200).every(Boolean)) console.log('DBG200', JSON.stringify({ all200, pL, ct: swRes.headers.get('content-type') }));
+          assert(
+            Object.values(all200).every(Boolean),
+            '200. V4.9.2: /sw.js served fresh (no-cache, scope /) and caches nothing; manifest with real 192/512 icons linked from the page; alert links are the shop\'s own pages and the service worker refuses any other link; the VAPID pair check compares bytes so a changed public key is never taken as the checked one; a bad VAPID pair is a high item in the Admin inbox'
+          );
+        }
+
         wp.setTransport(null);
         for (const k of ['VAPID_PUBLIC', 'VAPID_PRIVATE', 'SUBJECT', 'PILOT_SHOPS']) delete process.env['WEBPUSH_' + k];
         const all = { offOk, pilotOk, validOk, hideOk, minimalOk, detailOk, goneOk, unsureOk, retryOk, termOk, restartOk, maxOk, moveOk, testOk, removeOk, keyOk, offOk2, adminOk, restoreOk, pwOk };
@@ -4081,7 +4138,7 @@ function assert(cond, msg) {
       }
     }
 
-    const EXPECTED_ASSERTS = 199;
+    const EXPECTED_ASSERTS = 200;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
