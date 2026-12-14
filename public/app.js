@@ -3277,6 +3277,7 @@
       state.merchantShop = data.shop;
       updateMerchantHeaderButton();
     } catch (_) {
+      clearTelegramCode();
       state.merchantToken = '';
       state.merchantShop = null;
       localStorage.removeItem(STORAGE_KEYS.MERCHANT_TOKEN);
@@ -3297,6 +3298,7 @@
         method: 'POST',
         body: { login, password }
       });
+      clearTelegramCode();
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
@@ -3367,6 +3369,7 @@
         body: payload
       });
 
+      clearTelegramCode();
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
@@ -3392,6 +3395,7 @@
 
   function handleMerchantLogout() {
     stopShopNotifPolling();
+    clearTelegramCode();
     state.merchantToken = '';
     state.merchantShop = null;
     state.merchantOrders = [];
@@ -3809,9 +3813,24 @@
 
   // --- Merchant Profile & Map Pin Update ---
   // --- Telegram order alerts (V4.8.2) ---
+  // the one-time code belongs to the shop that asked for it: it leaves the screen on sign-out, on sign-in
+  // as another shop, and once the link is made
+  let telegramCodeTimer = null;
+  function clearTelegramCode() {
+    const codeBox = document.getElementById('telegramCodeBox');
+    if (!codeBox) return;
+    codeBox.textContent = '';
+    codeBox.classList.add('hidden');
+    codeBox.dataset.shopId = '';
+    clearInterval(telegramCodeTimer);
+    telegramCodeTimer = null;
+  }
+
   function renderTelegramStatus(t) {
     const box = document.getElementById('telegramStatus');
     const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
+    const codeBox = document.getElementById('telegramCodeBox');
+    if (t.linked || !t.available || !t.codePending || codeBox.dataset.shopId !== String((state.merchantShop && state.merchantShop.id) || '')) clearTelegramCode();
     show('btnTelegramCode', t.available);
     show('btnTelegramTest', t.linked);
     show('btnTelegramUnlink', t.linked);
@@ -3826,10 +3845,15 @@
   }
 
   async function loadTelegramStatus() {
-    if (!state.merchantToken || !document.getElementById('telegramStatus')) return;
+    if (!document.getElementById('telegramStatus')) return;
+    if (!state.merchantToken) return clearTelegramCode();
+    const token = state.merchantToken;
     try {
-      renderTelegramStatus(await apiRequest('/api/shops/me/telegram', { auth: true }));
+      const t = await apiRequest('/api/shops/me/telegram', { auth: true });
+      if (state.merchantToken !== token) return; // signed out or switched shop while waiting
+      renderTelegramStatus(t);
     } catch (err) {
+      if (state.merchantToken !== token) return;
       document.getElementById('telegramStatus').textContent = 'Không tải được trạng thái Telegram: ' + err.message;
     }
   }
@@ -3839,8 +3863,18 @@
     if (!codeBox) return;
     document.getElementById('btnTelegramReload').addEventListener('click', loadTelegramStatus);
     document.getElementById('btnTelegramCode').addEventListener('click', async () => {
+      const token = state.merchantToken;
       try {
         const r = await apiRequest('/api/shops/me/telegram/link-code', { method: 'POST', auth: true });
+        if (!token || state.merchantToken !== token) return clearTelegramCode();
+        codeBox.dataset.shopId = String((state.merchantShop && state.merchantShop.id) || '');
+        // while the code is on screen, look every 5 seconds whether the link was made (the code lives 10 minutes)
+        clearInterval(telegramCodeTimer);
+        const started = Date.now();
+        telegramCodeTimer = setInterval(() => {
+          if (Date.now() - started > 10 * 60 * 1000 || state.merchantToken !== token) return clearTelegramCode();
+          loadTelegramStatus();
+        }, 5000);
         const bot = r.botUsername ? `@${r.botUsername}` : 'bot của hệ thống';
         codeBox.classList.remove('hidden');
         codeBox.textContent = '';
@@ -3871,16 +3905,18 @@
     document.getElementById('btnTelegramTest').addEventListener('click', async () => {
       try {
         await apiRequest('/api/shops/me/telegram/test', { method: 'POST', auth: true });
-        showToast('Đã gửi tin thử. Kiểm tra Telegram của bạn trong vài giây.', 'success');
+        showToast('Đã đưa tin thử vào hàng chờ gửi. Tin thường tới Telegram của bạn trong vài giây.', 'success');
       } catch (err) {
         showToast(err.message, 'error');
       }
     });
     document.getElementById('btnTelegramUnlink').addEventListener('click', async () => {
       if (!window.confirm('Hủy liên kết Telegram? Bạn sẽ không còn nhận tin nhắn khi có đơn mới.')) return;
+      const token = state.merchantToken;
       try {
-        renderTelegramStatus(await apiRequest('/api/shops/me/telegram', { method: 'DELETE', auth: true }));
-        codeBox.classList.add('hidden');
+        const t = await apiRequest('/api/shops/me/telegram', { method: 'DELETE', auth: true });
+        clearTelegramCode();
+        if (state.merchantToken === token) renderTelegramStatus(t);
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -3984,6 +4020,7 @@
       });
       state.merchantShop = res.shop;
       if (res.token) {
+        clearTelegramCode();
         state.merchantToken = res.token;
         localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, res.token);
         document.getElementById('profCurrentPassword').value = '';

@@ -183,7 +183,6 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
     await page.fill('#loginPassword', '123456');
     await page.evaluate(() => document.getElementById('merchantLoginForm').requestSubmit());
     await page.waitForSelector('#merchantDashboardView', { state: 'visible' });
-    await page.evaluate(() => document.getElementById('merchantModalBackdrop').classList.remove('hidden'));
     await page.click('[data-dash-tab="profile"]');
     await page.waitForFunction(() => /Chưa liên kết/.test(document.getElementById('telegramStatus').textContent));
     await page.click('#btnTelegramCode');
@@ -198,9 +197,67 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
     await page.waitForFunction(() => /Chưa liên kết/.test(document.getElementById('telegramStatus').textContent));
     assert(/AB12CD34EF/.test(codeText) && codeHref === 'https://t.me/sirinono_bot?start=AB12CD34EF' && linkedButtons && !/chatId/i.test(await page.textContent('#telegramBox')), 'B11. a signed-in shop sees its dashboard; the Telegram box shows the one-time code, the linked state and unlinks');
 
+    // 8) the shop channel through real clicks only, on a phone-sized screen: no internal function is called, nothing is un-hidden by the test
+    {
+      const phone = await browser.newContext({ locale: 'vi-VN', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      const p2 = await phone.newPage();
+      p2.on('dialog', (d) => d.accept());
+      const errors = [];
+      p2.on('pageerror', (e) => errors.push(String(e)));
+      await p2.goto(base + '/');
+      const login = async (id) => {
+        if (!(await p2.isVisible('#merchantLoginForm'))) await p2.click('#btnOpenMerchant');
+        await p2.waitForSelector('#merchantLoginForm', { state: 'visible' });
+        await p2.fill('#loginIdentifier', id);
+        await p2.fill('#loginPassword', '123456');
+        await p2.click('#merchantLoginForm button[type="submit"]');
+        await p2.waitForSelector('#merchantDashboardView', { state: 'visible' });
+      };
+      await login('0905111222');
+      const guestHidden = !(await p2.isVisible('#merchantLoginForm'));
+      const panes = {};
+      for (const [tab, pane] of [['orders', '#dashTabOrders'], ['promo', '#dashTabPromo'], ['errands', '#dashTabErrands'], ['profile', '#dashTabProfile'], ['products', '#dashTabProducts']]) {
+        await p2.click(`[data-dash-tab="${tab}"]`);
+        await p2.waitForSelector(pane, { state: 'visible' });
+        panes[tab] = await p2.isVisible(pane);
+      }
+      const shop1 = await p2.inputValue('#profShopName');
+      const tgBox = await p2.textContent('#telegramStatus');
+      // add a product through the form
+      const before = Number(await p2.textContent('#dashProductCount'));
+      await p2.click('#btnToggleAddProduct');
+      await p2.waitForSelector('#productCrudForm', { state: 'visible' });
+      await p2.fill('#prodName', 'Mặt hàng kiểm thử B12');
+      await p2.fill('#prodUnit', 'Cái');
+      await p2.fill('#prodPrice', '12000');
+      await p2.fill('#prodStockQty', '7');
+      await p2.click('#productCrudForm button[type="submit"]');
+      await p2.waitForFunction((n) => Number(document.getElementById('dashProductCount').textContent) === n + 1, before);
+      const listed = /Mặt hàng kiểm thử B12/.test(await p2.textContent('#dashProductsList'));
+      // close, reopen: still signed in and on the dashboard
+      await p2.click('#merchantModalBackdrop .btn-icon-close');
+      await p2.waitForSelector('#merchantDashboardView', { state: 'hidden' });
+      await p2.click('#btnOpenMerchant');
+      await p2.waitForSelector('#merchantDashboardView', { state: 'visible' });
+      // sign out, sign in as another shop: its own name, no leftover Telegram code
+      await p2.click('[data-dash-tab="profile"]');
+      await p2.click('#btnMerchantLogout');
+      await p2.waitForSelector('#merchantDashboardView', { state: 'hidden' });
+      await login('0905222333');
+      await p2.click('[data-dash-tab="profile"]');
+      await p2.waitForSelector('#dashTabProfile', { state: 'visible' });
+      const shop2 = await p2.inputValue('#profShopName');
+      const codeHidden = !(await p2.isVisible('#telegramCodeBox'));
+      const fits = await p2.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
+      await phone.close();
+      assert(
+        guestHidden && Object.values(panes).every(Boolean) && shop1 && shop2 && shop1 !== shop2 && /chưa bật|Chưa liên kết/.test(tgBox) && listed && codeHidden && fits && errors.length === 0,
+        'B12. on a phone screen, by real clicks only: shop signs in and sees the dashboard, every tab opens, a product is added through the form, the window closes and reopens, sign-out then another shop shows that shop with no leftover Telegram code, no page error, no sideways scroll'
+      );
+    }
 
-    console.log(`=== ALL ${passed}/11 BROWSER TESTS PASSED ===`);
-    if (passed !== 11) throw new Error('ASSERT COUNT MISMATCH');
+    console.log(`=== ALL ${passed}/12 BROWSER TESTS PASSED ===`);
+    if (passed !== 12) throw new Error('ASSERT COUNT MISMATCH');
   } finally {
     await browser.close();
     await new Promise((resolve) => srv.close(resolve));

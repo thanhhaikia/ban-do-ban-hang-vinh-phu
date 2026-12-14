@@ -2,6 +2,27 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.3
+
+Sửa các điểm B, C và D nêu ở V4.8.2 trước khi bật bot Telegram thật, và một lỗi giao diện trên điện thoại.
+
+- **Lỗi trên điện thoại (có từ trước)**: ở màn hình hẹp (390px), thanh trên cùng đẩy nút Giỏ hàng, Kênh Chủ Shop ra ngoài mép phải, trang rộng gấp đôi màn hình. Nay các nút xuống dòng, trang vừa màn hình.
+- **Xác nhận bot**: máy chủ hỏi Telegram (getMe) bot của mã bot là bot nào. `TELEGRAM_BOT_USERNAME` khác với bot đó, hoặc mã bot sai, thì shop không lấy được mã liên kết và `/admin` báo lý do. Tên bot hiện cho shop luôn lấy từ Telegram.
+- **Cách nhận tin từ Telegram**: khi khởi động, máy chủ tự đăng ký webhook (có `TELEGRAM_WEBHOOK_SECRET` và `PUBLIC_BASE_URL` https) hoặc tự gỡ webhook cũ rồi tự hỏi Telegram. Lỗi 401 / 409 / mất mạng khi hỏi Telegram hiện ở `/admin` và trong "Việc cần xử lý".
+- **Quá tải (429)**: cả bot nghỉ đúng thời gian Telegram báo, không chỉ riêng tin vừa lỗi.
+- **Gửi lại**: các lần thử giãn ra 10 giây, 30 giây, 2 phút, 10 phút, 30 phút, 1 giờ, 3 giờ (khoảng 5 giờ, trước đây khoảng 11 phút). `/admin` có nút "Gửi lại các tin lỗi trong 24 giờ qua" dùng sau khi đã sửa nguyên nhân.
+- **Không dồn tin cũ**: khi chưa có mã bot, đang tắt, hoặc máy chủ chạy thử thì không ghi tin vào hàng chờ; nút "Gửi tin thử" báo rõ là chưa gửi được.
+- **Trước mỗi lần gửi**: kiểm lại shop còn hoạt động và còn liên kết. Shop vừa liên kết sang chat khác thì lỗi "bị chặn" của chat cũ không hủy liên kết mới.
+- **Tin Telegram đến lệch thứ tự hoặc lặp lại**: máy chủ nhớ các tin đã xử lý trong 8 ngày gần nhất (tối đa 1000 tin) thay vì chỉ nhớ số lớn nhất.
+- **Khôi phục dữ liệu**: xóa cả liên kết Telegram, mã đang chờ và tin chờ gửi; shop liên kết lại sau khi khôi phục.
+- **Tin nhắn** có thêm tên cửa hàng (chủ nhiều shop biết đơn của shop nào). Vẫn không có thông tin khách.
+- **Tắt nhanh và chạy thử theo danh sách**: `TELEGRAM_ENABLED=0` tắt toàn bộ mà không cần gỡ mã bot; `TELEGRAM_PILOT_SHOPS` giới hạn các shop được liên kết.
+- **Kênh Chủ Shop**: mã liên kết biến mất khi đã liên kết xong, khi đăng xuất và khi đổi shop; trong lúc mã đang hiện, trang tự kiểm 5 giây một lần xem đã liên kết chưa.
+- **Nhật ký thao tác**: ghi liên kết thành công, `/stop`, bot bị chặn, gửi tin thử, Admin gửi lại. Không ghi mã chat.
+- **Test**: 192 test máy chủ (thêm 191, 192) và 12 test trình duyệt. B12 chạy trên màn hình điện thoại, chỉ bằng thao tác bấm thật: shop đăng nhập, mở từng tab, thêm mặt hàng, đóng / mở lại, đăng xuất rồi đăng nhập shop khác. B11 không còn tự gỡ trạng thái ẩn của cửa sổ.
+
+Chưa làm: chạy nhiều máy chủ cùng lúc (vẫn chỉ 1 máy chủ), Admin hủy liên kết từng shop, hủy liên kết khi shop đổi mật khẩu hoặc bị đình chỉ rồi mở lại, tin đang chờ ghi sẵn chat đích. Telegram vẫn chỉ kiểm bằng bot giả lập, chưa gửi tin thật.
+
 ## V4.8.2
 
 Thông báo đơn mới cho chủ shop qua Telegram (bước 2 trong thứ tự B, C, D đã thống nhất), kèm hai lỗi nhỏ của V4.8.1.

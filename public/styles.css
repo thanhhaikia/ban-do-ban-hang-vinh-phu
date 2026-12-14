@@ -3005,3 +3005,12 @@ body.view-home .workspace { display: none; }
 .otp-row input { flex: 1; font-size: 22px; letter-spacing: 6px; text-align: center; padding: 8px; border: 1px solid #cbd5e1; border-radius: 8px; }
 .otp-box small { min-height: 18px; color: #0f766e; }
 .btn-link, .otp-link { background: none; border: 0; color: #0f766e; cursor: pointer; padding: 4px 0; font-size: 13px; text-decoration: underline; text-align: left; }
+
+/* phone: the top bar wraps instead of pushing its buttons off the right edge */
+@media (max-width: 860px) {
+  .topbar { flex-wrap: wrap; height: auto; min-height: 0; flex-shrink: 0; row-gap: 6px; padding-top: 8px; padding-bottom: 8px; }
+  .topbar-actions { flex-wrap: wrap; width: 100%; min-width: 0; justify-content: flex-start; row-gap: 6px; }
+  .topbar-location { max-width: 100%; min-width: 0; flex-wrap: wrap; }
+  .workspace { height: auto; min-height: 0; }
+  .home-view { flex: 1; min-height: 0; }
+}

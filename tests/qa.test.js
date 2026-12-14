@@ -2638,6 +2638,7 @@ function assert(cond, msg) {
       const calls = [];
       let script = [];
       tg.setTransport(async (method, payload) => {
+        if (method === 'getMe') return { status: 200, data: { ok: true, result: { username: 'qa_siri_bot' } } };
         calls.push({ method, payload });
         const next = script.shift();
         if (next === 'throw') throw new Error('network down');
@@ -2671,6 +2672,10 @@ function assert(cond, msg) {
       const wait429 = Date.parse(row1.nextAt) - Date.now();
       const after429 = row1.attempts;
       due(row1);
+      const beforeCool = calls.length;
+      const cool = await tg.processOutbox();
+      const coolOk = cool.sent === 0 && calls.length === beforeCool && !!(await req('/api/admin/telegram', { headers: admH })).data.cooldownUntil;
+      store.loadDb().meta.telegramCooldownUntil = null;
       const r3 = await tg.processOutbox();
       const sentCall = calls[calls.length - 1];
       const text = sentCall.payload.text;
@@ -2752,6 +2757,7 @@ function assert(cond, msg) {
       const rd = new Database(rdb, { readonly: true });
       const restoredOutbox = rd.prepare('SELECT COUNT(*) AS n FROM telegram_outbox').get().n;
       const restoredLinks = rd.prepare('SELECT COUNT(*) AS n FROM telegram_links').get().n;
+      const liveLinks = store.loadDb().telegramLinks.length;
       rd.close();
       tg.setTransport(null);
 
@@ -2762,9 +2768,9 @@ function assert(cond, msg) {
           !JSON.stringify(linkRow).includes(code1.data.code) &&
           o1.status === 201 && row1 && callsNoSend && again === row1 && box().filter((m) => m.orderCode === o1.data.order.orderCode).length === 1 &&
           r1.retried === 1 && afterThrow.status === 'PENDING' && afterThrow.attempts === 1 && afterThrow.waits && idle.sent + idle.retried === 0 &&
-          wait429 > 5000 && wait429 <= 7000 && after429 === 1 && r3.sent === 1 && row1.status === 'SENT' && clean &&
-          suspOk && gaveUp && admOk && oldDropped && test1.status === 202 && test2.status === 429 && blockedOk && hookOk && restoredOutbox === 0 && restoredLinks >= 1,
-        '189. V4.8.2: Telegram alerts: one-time private-chat link code stored as a hash, alert queued once with the order and sent later (order never waits), 429/5xx retried, 403 unlinks, suspended shop and stale alerts dropped, message has no customer data, webhook needs its secret, restore drops waiting alerts'
+          wait429 > 5000 && wait429 <= 7000 && after429 === 1 && coolOk && r3.sent === 1 && row1.status === 'SENT' && clean &&
+          suspOk && gaveUp && admOk && oldDropped && test1.status === 202 && test2.status === 429 && blockedOk && hookOk && restoredOutbox === 0 && restoredLinks === 0 && liveLinks >= 1,
+        '189. V4.8.2: Telegram alerts: one-time private-chat link code stored as a hash, alert queued once with the order and sent later (order never waits), 429/5xx retried, 403 unlinks, suspended shop and stale alerts dropped, message has no customer data, webhook needs its secret, a 429 pauses the whole bot, restore drops waiting alerts and all links'
       );
     }
 
@@ -2802,7 +2808,161 @@ function assert(cond, msg) {
       );
     }
 
-    const EXPECTED_ASSERTS = 190;
+    // 191. V4.8.3: Telegram hardening from the V4.8.2 review
+    {
+      const tg = require('../server/telegram');
+      const store = require('../server/store');
+      const calls = [];
+      let script = [];
+      tg.setTransport(async (method, payload) => {
+        if (method === 'getMe') return { status: 200, data: { ok: true, result: { username: 'qa_siri_bot' } } };
+        calls.push({ method, payload });
+        const next = script.shift();
+        if (typeof next === 'function') return next();
+        return next || { status: 200, data: { ok: true, result: method === 'getUpdates' ? [] : { message_id: calls.length } } };
+      });
+      const upd = (id, chat, text) => ({ update_id: id, message: { chat: { id: chat, type: 'private' }, text } });
+      const code = async () => (await req('/api/shops/me/telegram/link-code', { method: 'POST', headers: v44H })).data.code;
+      const status = async () => (await req('/api/shops/me/telegram', { headers: v44H })).data;
+      const box = () => store.loadDb().telegramOutbox || [];
+
+      // an update with a lower id than one already handled is still accepted; the same id twice is not
+      tg.applyUpdates([upd(900500, 4242, 'hello')]);
+      const lowId = tg.applyUpdates([upd(900100, 111, '/start ' + (await code()))]);
+      const lowLinked = (await status()).linked;
+      const sameId = tg.applyUpdates([upd(900100, 111, '/stop')]);
+
+      // the shop re-links to another chat while a send to the old chat is in flight: the old chat's 403 must not unlink the new one
+      const oA = await mkOrder({}, '0911000191');
+      const rowA = box().find((m) => m.orderCode === oA.data.order.orderCode);
+      const c2 = await code();
+      script = [() => {
+        tg.applyUpdates([upd(900101, 222, '/start ' + c2)]);
+        return { status: 403, data: { ok: false, description: 'Forbidden: bot was blocked by the user' } };
+      }];
+      await tg.processOutbox();
+      const stRelink = await status();
+      const relinkOk = rowA.status === 'DEAD' && stRelink.linked === true && store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop).chatId === 222;
+
+      // the shop is suspended between two sends of the same round: the second alert is cancelled, not sent
+      const oB = await mkOrder({}, '0911000191');
+      const oC = await mkOrder({}, '0911000191');
+      const rowB = box().find((m) => m.orderCode === oB.data.order.orderCode);
+      const rowC = box().find((m) => m.orderCode === oC.data.order.orderCode);
+      const shopRec = () => store.loadDb().shops.find((x) => x.id === v44Shop);
+      const prev = shopRec().verificationStatus;
+      script = [() => {
+        shopRec().verificationStatus = 'suspended';
+        return { status: 200, data: { ok: true, result: { message_id: 1 } } };
+      }];
+      const n0 = calls.length;
+      await tg.processOutbox();
+      shopRec().verificationStatus = prev;
+      const midOk = rowB.status === 'SENT' && rowC.status === 'CANCELLED' && calls.length === n0 + 1;
+
+      // polling refused by Telegram (webhook still registered): Admin sees it; it clears when polling works again
+      script = [{ status: 409, data: { ok: false, description: 'Conflict: terminated by other getUpdates request' } }];
+      await tg.pollOnce();
+      const adm1 = (await req('/api/admin/telegram', { headers: admH })).data;
+      const inbox1 = (await req('/api/admin/inbox', { headers: admH })).data;
+      await tg.pollOnce();
+      const adm2 = (await req('/api/admin/telegram', { headers: admH })).data;
+      const pollOk = /^409/.test(adm1.pollError.error) && inbox1.system.some((x) => x.type === 'TELEGRAM_FAILED' && /409/.test(x.detail)) && adm2.pollError === null;
+
+      // pilot list and the off switch
+      process.env.TELEGRAM_PILOT_SHOPS = 'some-other-shop';
+      const pilotSt = await status();
+      const pilotCode = await req('/api/shops/me/telegram/link-code', { method: 'POST', headers: v44H });
+      delete process.env.TELEGRAM_PILOT_SHOPS;
+      process.env.TELEGRAM_ENABLED = '0';
+      const offSt = await status();
+      const offTest = await req('/api/shops/me/telegram/test', { method: 'POST', headers: v44H });
+      const oD = await mkOrder({}, '0911000191');
+      const n1 = calls.length;
+      const offRound = await tg.processOutbox();
+      delete process.env.TELEGRAM_ENABLED;
+      const switchOk = pilotSt.available === false && pilotCode.status === 503 && offSt.available === false && offTest.status === 503 && oD.status === 201 && offRound.sent === 0 && calls.length === n1;
+
+      await req('/api/shops/me/telegram', { method: 'DELETE', headers: v44H });
+      tg.setTransport(null);
+      assert(
+        /Đã liên kết/.test(lowId[0].text) && lowLinked === true && sameId.length === 0 && relinkOk && midOk && pollOk && switchOk,
+        '191. V4.8.3: Telegram: out-of-order updates are handled and repeats ignored; a 403 from a chat that is no longer linked does not unlink the new chat; shop state is rechecked before every send; a polling error reaches the Admin; pilot list and TELEGRAM_ENABLED=0 switch linking and sending off'
+      );
+    }
+
+
+    // 192. V4.8.3: bot identity check, nothing queued while sending is off, admin requeue, longer retry waits, audit trail
+    {
+      const tg = require('../server/telegram');
+      const store = require('../server/store');
+      let me = { status: 200, data: { ok: true, result: { username: 'qa_siri_bot' } } };
+      let script = [];
+      const sent = [];
+      tg.setTransport(async (method, payload) => {
+        if (method === 'getMe') return me;
+        const next = script.shift();
+        if (method === 'sendMessage' && !next) sent.push(payload);
+        return next || { status: 200, data: { ok: true, result: { message_id: 1 } } };
+      });
+      const codeReq = () => req('/api/shops/me/telegram/link-code', { method: 'POST', headers: v44H });
+      const box = () => store.loadDb().telegramOutbox || [];
+
+      // the configured username is not the token's bot: no code is handed out and the Admin is told
+      process.env.TELEGRAM_BOT_USERNAME = 'someone_elses_bot';
+      const wrongBot = await codeReq();
+      await tg.ensureBot(true);
+      const admWrong = (await req('/api/admin/telegram', { headers: admH })).data;
+      process.env.TELEGRAM_BOT_USERNAME = '@QA_Siri_Bot';
+      await tg.ensureBot(true);
+      const okBot = await codeReq();
+      delete process.env.TELEGRAM_BOT_USERNAME;
+      me = { status: 401, data: { ok: false, description: 'Unauthorized' } };
+      await tg.ensureBot(true);
+      const deadToken = await codeReq();
+      me = { status: 200, data: { ok: true, result: { username: 'qa_siri_bot' } } };
+      await tg.ensureBot(true);
+      const botOk = wrongBot.status === 503 && wrongBot.data.code === 'TELEGRAM_BOT_UNVERIFIED' && /TELEGRAM_BOT_USERNAME/.test(admWrong.botError) && okBot.status === 201 && okBot.data.botUsername === 'qa_siri_bot' && deadToken.status === 503;
+
+      tg.applyUpdates([{ update_id: 910001, message: { chat: { id: 333, type: 'private' }, text: okBot.data.code } }]);
+
+      // sending switched off: the order goes through and nothing is queued for later
+      process.env.TELEGRAM_ENABLED = '0';
+      const n0 = box().length;
+      const oOff = await mkOrder({}, '0911000192');
+      const noQueue = oOff.status === 201 && box().length === n0;
+      delete process.env.TELEGRAM_ENABLED;
+
+      // the alert names the shop and is keyed by shop + order code
+      const o1 = await mkOrder({}, '0911000192');
+      const row1 = box().find((m) => m.orderCode === o1.data.order.orderCode);
+      const shopName = store.loadDb().shops.find((x) => x.id === v44Shop).shopName;
+      const named = row1.text.includes(shopName) && row1.dedupeKey === `ORDER_NEW:${v44Shop}:${o1.data.order.orderCode}` && !/0911000192/.test(row1.text);
+
+      // a wrong token kills the alert at once; after the fix the Admin puts it back in the queue and it is sent
+      script = [{ status: 401, data: { ok: false, description: 'Unauthorized' } }];
+      await tg.processOutbox();
+      const dead = row1.status === 'DEAD';
+      const noAuth = await req('/api/admin/telegram/requeue', { method: 'POST' });
+      const rq = await req('/api/admin/telegram/requeue', { method: 'POST', headers: admH });
+      const r2 = await tg.processOutbox();
+      const requeueOk = dead && noAuth.status === 401 && rq.status === 200 && rq.data.requeued >= 1 && r2.sent >= 1 && row1.status === 'SENT' && sent.some((x) => x.chat_id === 333 && x.text === row1.text);
+
+      const waits = [1, 2, 3, 4, 5, 6, 7].map((k) => tg.backoffMs(k));
+      const total = waits.reduce((a, b) => a + b, 0);
+      const backoffOk = waits[0] >= 10000 && waits[6] >= 3 * 3600 * 1000 && total > 4 * 3600 * 1000 && total < 24 * 3600 * 1000;
+
+      tg.applyUpdates([{ update_id: 910002, message: { chat: { id: 333, type: 'private' }, text: '/stop' } }]);
+      const acts = store.loadDb().auditLogs.filter((a) => a.shopId === v44Shop || a.action === 'TELEGRAM_REQUEUE').map((a) => a.action);
+      const auditOk = ['TELEGRAM_LINKED', 'TELEGRAM_UNLINKED', 'TELEGRAM_LINK_CODE', 'TELEGRAM_REQUEUE'].every((a) => acts.includes(a)) && !/333/.test(JSON.stringify(store.loadDb().auditLogs.filter((a) => /^TELEGRAM/.test(a.action))));
+      tg.setTransport(null);
+      assert(
+        botOk && noQueue && named && requeueOk && backoffOk && auditOk,
+        '192. V4.8.3: Telegram: link codes are issued only after getMe confirms the bot and its username; nothing is queued while sending is off; the alert names the shop; the Admin can requeue failed alerts; retries stretch over hours; link, unlink and requeue are audited without the chat id'
+      );
+    }
+
+    const EXPECTED_ASSERTS = 192;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

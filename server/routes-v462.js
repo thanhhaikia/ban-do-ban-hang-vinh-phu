@@ -481,7 +481,13 @@ module.exports = function registerV462Routes(app, deps) {
     }
     const tg = require('./telegram').adminSummary(db);
     if (tg.dead) system.push({ type: 'TELEGRAM_FAILED', severity: 'medium', detail: `${tg.dead} thông báo Telegram cho shop không gửi được (xem mục Telegram)`, at: null });
-    if (tg.oldestPendingAt && Date.now() - Date.parse(tg.oldestPendingAt) > 10 * 60 * 1000) system.push({ type: 'TELEGRAM_BACKLOG', severity: 'medium', detail: `${tg.pending} thông báo Telegram đang chờ, lâu nhất từ ${tg.oldestPendingAt}`, at: tg.oldestPendingAt });
+    if (tg.pollError) system.push({
+    type: 'TELEGRAM_FAILED',
+    severity: 'high',
+    detail: `Máy chủ không nhận được tin từ Telegram (${tg.pollError.error}): shop chưa liên kết được`,
+    at: tg.pollError.since
+  });
+  if (tg.oldestPendingAt && Date.now() - Date.parse(tg.oldestPendingAt) > 10 * 60 * 1000) system.push({ type: 'TELEGRAM_BACKLOG', severity: 'medium', detail: `${tg.pending} thông báo Telegram đang chờ, lâu nhất từ ${tg.oldestPendingAt}`, at: tg.oldestPendingAt });
     items.sort((a, b) => sev[a.severity] - sev[b.severity] || String(a.at).localeCompare(String(b.at)));
     const counts = {};
     for (const i of items) for (const x of i.issues) counts[x.type] = (counts[x.type] || 0) + 1;
