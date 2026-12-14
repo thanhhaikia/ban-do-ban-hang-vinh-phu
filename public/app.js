@@ -3204,7 +3204,7 @@
     document.getElementById('dashTabProducts').classList.toggle('hidden', tabName !== 'products');
     document.getElementById('dashTabOrders').classList.toggle('hidden', tabName !== 'orders');
     document.getElementById('dashTabProfile').classList.toggle('hidden', tabName !== 'profile');
-    if (tabName === 'profile') loadTelegramStatus();
+    if (tabName === 'profile') loadAlertStatus();
     document.getElementById('dashTabPromo').classList.toggle('hidden', tabName !== 'promo');
     document.getElementById('dashTabErrands').classList.toggle('hidden', tabName !== 'errands');
     if (tabName === 'errands' && window.SiriV45) window.SiriV45.loadShopErrands();
@@ -3277,7 +3277,7 @@
       state.merchantShop = data.shop;
       updateMerchantHeaderButton();
     } catch (_) {
-      clearTelegramCode();
+      clearAlertCodes();
       state.merchantToken = '';
       state.merchantShop = null;
       localStorage.removeItem(STORAGE_KEYS.MERCHANT_TOKEN);
@@ -3298,7 +3298,7 @@
         method: 'POST',
         body: { login, password }
       });
-      clearTelegramCode();
+      clearAlertCodes();
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
@@ -3369,7 +3369,7 @@
         body: payload
       });
 
-      clearTelegramCode();
+      clearAlertCodes();
       state.merchantToken = data.token;
       state.merchantShop = data.shop;
       localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, data.token);
@@ -3395,7 +3395,7 @@
 
   function handleMerchantLogout() {
     stopShopNotifPolling();
-    clearTelegramCode();
+    clearAlertCodes();
     state.merchantToken = '';
     state.merchantShop = null;
     state.merchantOrders = [];
@@ -3812,77 +3812,116 @@
   }
 
   // --- Merchant Profile & Map Pin Update ---
-  // --- Telegram order alerts (V4.8.2) ---
+  // --- Order alerts over a chat app: Telegram (V4.8.2), Zalo (V4.8.5) ---
   // the one-time code belongs to the shop that asked for it: it leaves the screen on sign-out, on sign-in
   // as another shop, and once the link is made
-  let telegramCodeTimer = null;
-  function clearTelegramCode() {
-    const codeBox = document.getElementById('telegramCodeBox');
+  const ALERT_APPS = [
+    { name: 'telegram', id: 'Telegram', label: 'Telegram' },
+    { name: 'zalo', id: 'Zalo', label: 'Zalo' }
+  ];
+  const alertCodeTimers = {};
+  const alertLinked = {};
+  function clearAlertCode(app) {
+    const codeBox = document.getElementById(app.name + 'CodeBox');
     if (!codeBox) return;
     codeBox.textContent = '';
     codeBox.classList.add('hidden');
     codeBox.dataset.shopId = '';
-    clearInterval(telegramCodeTimer);
-    telegramCodeTimer = null;
+    clearInterval(alertCodeTimers[app.name]);
+    alertCodeTimers[app.name] = null;
   }
+  const clearAlertCodes = () => ALERT_APPS.forEach(clearAlertCode);
 
-  function renderTelegramStatus(t) {
-    const box = document.getElementById('telegramStatus');
+  function renderAlertStatus(app, t) {
+    const L = app.label;
+    const box = document.getElementById(app.name + 'Status');
     const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
-    const codeBox = document.getElementById('telegramCodeBox');
+    const codeBox = document.getElementById(app.name + 'CodeBox');
     // a linked shop may ask for a code to move to another chat: the code stays until it is used or expires
-    if (!t.available || !t.codePending || codeBox.dataset.shopId !== String((state.merchantShop && state.merchantShop.id) || '')) clearTelegramCode();
-    show('btnTelegramCode', t.available);
-    show('btnTelegramTest', t.linked);
-    show('btnTelegramUnlink', t.linked);
-    document.getElementById('btnTelegramCode').textContent = t.linked ? '🔗 Liên kết sang Telegram khác' : '🔗 Lấy mã liên kết';
+    if (!t.available || !t.codePending || codeBox.dataset.shopId !== String((state.merchantShop && state.merchantShop.id) || '')) clearAlertCode(app);
+    show(`btn${app.id}Code`, t.available);
+    show(`btn${app.id}Test`, t.linked);
+    show(`btn${app.id}Unlink`, t.linked);
+    document.getElementById(`btn${app.id}Code`).textContent = t.linked ? `🔗 Liên kết sang ${L} khác` : '🔗 Lấy mã liên kết';
     if (!t.available) {
-      box.textContent = 'Hệ thống chưa bật thông báo Telegram. Bạn vẫn nhận thông báo đơn mới trong Kênh Chủ Shop.';
+      box.textContent = `Hệ thống chưa bật thông báo ${L} cho cửa hàng này. Bạn vẫn nhận thông báo đơn mới trong Kênh Chủ Shop.`;
     } else if (t.linked) {
-      box.textContent = `✅ Đã liên kết${t.linkedAt ? ' từ ' + new Date(t.linkedAt).toLocaleString('vi-VN') : ''}. Có đơn mới, bạn sẽ nhận tin nhắn Telegram gồm mã đơn, tổng tiền và hình thức thanh toán.${t.failed ? ` Có ${t.failed} tin không gửi được.` : ''}`;
+      box.textContent = `✅ Đã liên kết${t.linkedAt ? ' từ ' + new Date(t.linkedAt).toLocaleString('vi-VN') : ''}. Có đơn mới, bạn sẽ nhận tin nhắn ${L} gồm mã đơn, tổng tiền và hình thức thanh toán.${t.failed ? ` Có ${t.failed} tin không gửi được.` : ''}`;
     } else {
-      const why = { BLOCKED: '⚠️ Liên kết đã tắt vì bot bị chặn trên Telegram. ', PASSWORD: '⚠️ Liên kết đã tắt vì mật khẩu cửa hàng vừa được đổi. ', RELINK: '⚠️ Liên kết đã tắt vì mật khẩu cửa hàng đã đổi. ', ADMIN: '⚠️ Ban quản trị đã tắt liên kết Telegram của cửa hàng. ', SUSPENDED: '⚠️ Liên kết đã tắt khi cửa hàng bị tạm ngưng. ' };
-      box.textContent = (why[t.unlinkedReason] || '') + 'Chưa liên kết. Liên kết để nhận tin nhắn Telegram ngay khi có đơn mới, không cần mở sẵn trang web.';
+      const why = {
+        BLOCKED: `⚠️ Liên kết đã tắt vì bot bị chặn trên ${L}. `,
+        PASSWORD: '⚠️ Liên kết đã tắt vì mật khẩu cửa hàng vừa được đổi. ',
+        RELINK: '⚠️ Liên kết cũ đã hết hiệu lực, vui lòng liên kết lại. ',
+        ADMIN: `⚠️ Ban quản trị đã tắt liên kết ${L} của cửa hàng. `,
+        SUSPENDED: '⚠️ Liên kết đã tắt khi cửa hàng bị tạm ngưng. '
+      };
+      box.textContent = (why[t.unlinkedReason] || '') + `Chưa liên kết. Liên kết để nhận tin nhắn ${L} ngay khi có đơn mới, không cần mở sẵn trang web.`;
     }
+    alertLinked[app.name] = !!t.linked;
+    renderAlertMode();
   }
 
-  async function loadTelegramStatus() {
-    if (!document.getElementById('telegramStatus')) return;
-    if (!state.merchantToken) return clearTelegramCode();
+  // which app comes first: only asked when the shop is linked on both
+  let alertModeShown = '';
+  function renderAlertMode() {
+    const box = document.getElementById('alertModeBox');
+    if (!box) return;
+    const both = ALERT_APPS.every((x) => alertLinked[x.name]);
+    box.classList.toggle('hidden', !both);
     const token = state.merchantToken;
-    try {
-      const t = await apiRequest('/api/shops/me/telegram', { auth: true });
-      if (state.merchantToken !== token) return; // signed out or switched shop while waiting
-      renderTelegramStatus(t);
-    } catch (err) {
-      if (state.merchantToken !== token) return;
-      document.getElementById('telegramStatus').textContent = 'Không tải được trạng thái Telegram: ' + err.message;
-    }
+    if (!both || !token || alertModeShown === token) return;
+    alertModeShown = token;
+    apiRequest('/api/shops/me/alerts', { auth: true })
+      .then((r) => {
+        if (state.merchantToken === token) document.getElementById('alertMode').value = r.mode;
+      })
+      .catch(() => {
+        alertModeShown = '';
+      });
   }
 
-  function bindTelegramBox() {
-    const codeBox = document.getElementById('telegramCodeBox');
+  async function loadAlertStatus() {
+    if (!document.getElementById('telegramStatus')) return;
+    if (!state.merchantToken) return clearAlertCodes();
+    const token = state.merchantToken;
+    await Promise.all(
+      ALERT_APPS.map(async (app) => {
+        try {
+          const t = await apiRequest('/api/shops/me/' + app.name, { auth: true });
+          if (state.merchantToken !== token) return; // signed out or switched shop while waiting
+          renderAlertStatus(app, t);
+        } catch (err) {
+          if (state.merchantToken !== token) return;
+          document.getElementById(app.name + 'Status').textContent = `Không tải được trạng thái ${app.label}: ` + err.message;
+        }
+      })
+    );
+  }
+
+  function bindAlertBox(app) {
+    const L = app.label;
+    const api = '/api/shops/me/' + app.name;
+    const codeBox = document.getElementById(app.name + 'CodeBox');
     if (!codeBox) return;
-    document.getElementById('btnTelegramReload').addEventListener('click', loadTelegramStatus);
-    document.getElementById('btnTelegramCode').addEventListener('click', async () => {
+    document.getElementById(`btn${app.id}Reload`).addEventListener('click', loadAlertStatus);
+    document.getElementById(`btn${app.id}Code`).addEventListener('click', async () => {
       const token = state.merchantToken;
-      const btn = document.getElementById('btnTelegramCode');
+      const btn = document.getElementById(`btn${app.id}Code`);
       if (btn.disabled) return;
       // one request at a time: a second code would cancel the first while it is still on screen
       btn.disabled = true;
       try {
-        const r = await apiRequest('/api/shops/me/telegram/link-code', { method: 'POST', auth: true });
+        const r = await apiRequest(api + '/link-code', { method: 'POST', auth: true });
         // answered after sign-out or for the previous shop: not shown, and whatever the current shop has on screen stays
         if (!token || state.merchantToken !== token) return;
         codeBox.dataset.shopId = String((state.merchantShop && state.merchantShop.id) || '');
         // while the code is on screen, look every 5 seconds whether the link was made (the code lives 10 minutes)
-        clearInterval(telegramCodeTimer);
+        clearInterval(alertCodeTimers[app.name]);
         const started = Date.now();
-        telegramCodeTimer = setInterval(() => {
-          if (Date.now() - started > 10 * 60 * 1000 || state.merchantToken !== token) return clearTelegramCode();
-          loadTelegramStatus();
+        alertCodeTimers[app.name] = setInterval(() => {
+          if (Date.now() - started > 10 * 60 * 1000 || state.merchantToken !== token) return clearAlertCode(app);
+          loadAlertStatus();
         }, 5000);
-        const bot = r.botUsername ? `@${r.botUsername}` : 'bot của hệ thống';
         codeBox.classList.remove('hidden');
         codeBox.textContent = '';
         const line = (text) => {
@@ -3891,18 +3930,20 @@
           codeBox.appendChild(d);
           return d;
         };
-        line(`1. Mở Telegram, tìm ${bot} và bấm Start.`);
+        if (app.name === 'telegram') line(`1. Mở Telegram, tìm ${r.botUsername ? '@' + r.botUsername : 'bot của hệ thống'} và bấm Start.`);
+        else line(`1. Mở Zalo và mở cuộc trò chuyện với bot của hệ thống${r.botUsername ? ' (tên bot: ' + r.botUsername + ')' : ''}. Kiểm tra đúng tên bot trước khi gửi mã.`);
         const strong = document.createElement('strong');
         strong.textContent = ' ' + r.code;
         strong.style.cssText = 'font-size:18px;letter-spacing:2px;';
         line('2. Gửi mã này vào cuộc trò chuyện với bot:').appendChild(strong);
         line('Mã dùng được một lần, hết hạn sau 10 phút. Gửi xong bấm "Kiểm tra lại".');
-        if (r.botUsername) {
+        const link = String(r.botLink || (app.name === 'telegram' && /^\w{3,64}$/.test(String(r.botUsername || '')) ? 'https://t.me/' + r.botUsername : ''));
+        if (/^https:\/\/(t\.me|zalo\.me)\//.test(link)) {
           const a = document.createElement('a');
-          a.href = `https://t.me/${encodeURIComponent(r.botUsername)}?start=${encodeURIComponent(r.code)}`;
+          a.href = app.name === 'telegram' ? `${link}?start=${encodeURIComponent(r.code)}` : link;
           a.target = '_blank';
           a.rel = 'noopener';
-          a.textContent = 'Hoặc bấm vào đây để mở Telegram và liên kết luôn';
+          a.textContent = app.name === 'telegram' ? 'Hoặc bấm vào đây để mở Telegram và liên kết luôn' : 'Bấm vào đây để mở bot trên Zalo';
           codeBox.appendChild(a);
         }
       } catch (err) {
@@ -3911,23 +3952,41 @@
         btn.disabled = false;
       }
     });
-    document.getElementById('btnTelegramTest').addEventListener('click', async () => {
+    document.getElementById(`btn${app.id}Test`).addEventListener('click', async () => {
       try {
-        await apiRequest('/api/shops/me/telegram/test', { method: 'POST', auth: true });
-        showToast('Đã đưa tin thử vào hàng chờ gửi. Tin thường tới Telegram của bạn trong vài giây.', 'success');
+        await apiRequest(api + '/test', { method: 'POST', auth: true });
+        showToast(`Đã đưa tin thử vào hàng chờ gửi. Tin thường tới ${L} của bạn trong vài giây.`, 'success');
       } catch (err) {
         showToast(err.message, 'error');
       }
     });
-    document.getElementById('btnTelegramUnlink').addEventListener('click', async () => {
-      if (!window.confirm('Hủy liên kết Telegram? Bạn sẽ không còn nhận tin nhắn khi có đơn mới.')) return;
+    document.getElementById(`btn${app.id}Unlink`).addEventListener('click', async () => {
+      if (!window.confirm(`Hủy liên kết ${L}? Bạn sẽ không còn nhận tin nhắn ${L} khi có đơn mới.`)) return;
       const token = state.merchantToken;
       try {
-        const t = await apiRequest('/api/shops/me/telegram', { method: 'DELETE', auth: true });
-        clearTelegramCode();
-        if (state.merchantToken === token) renderTelegramStatus(t);
+        const t = await apiRequest(api, { method: 'DELETE', auth: true });
+        clearAlertCode(app);
+        if (state.merchantToken === token) renderAlertStatus(app, t);
       } catch (err) {
         showToast(err.message, 'error');
+      }
+    });
+  }
+
+  function bindAlertBoxes() {
+    ALERT_APPS.forEach(bindAlertBox);
+    const sel = document.getElementById('alertMode');
+    if (!sel) return;
+    sel.addEventListener('change', async () => {
+      const token = state.merchantToken;
+      try {
+        const r = await apiRequest('/api/shops/me/alerts', { method: 'PUT', auth: true, body: { mode: sel.value } });
+        if (state.merchantToken === token) showToast('Đã lưu cách nhận thông báo đơn mới.', 'success');
+        if (state.merchantToken === token) sel.value = r.mode;
+      } catch (err) {
+        alertModeShown = '';
+        showToast(err.message, 'error');
+        renderAlertMode();
       }
     });
   }
@@ -4029,7 +4088,7 @@
       });
       state.merchantShop = res.shop;
       if (res.token) {
-        clearTelegramCode();
+        clearAlertCodes();
         state.merchantToken = res.token;
         localStorage.setItem(STORAGE_KEYS.MERCHANT_TOKEN, res.token);
         document.getElementById('profCurrentPassword').value = '';
@@ -4964,7 +5023,7 @@
       btn.addEventListener('click', () => switchAuthTab(btn.getAttribute('data-auth-tab')));
     });
 
-    bindTelegramBox();
+    bindAlertBoxes();
     document.querySelectorAll('[data-dash-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchDashTab(btn.getAttribute('data-dash-tab')));
     });

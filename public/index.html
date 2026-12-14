@@ -1502,6 +1502,19 @@
               </div>
             </form>
 
+            <div class="section-box" id="zaloBox" style="margin-top:16px;">
+              <div class="section-box-header">
+                <h3>💬 Thông báo đơn mới qua Zalo</h3>
+              </div>
+              <div id="zaloStatus" style="font-size:14px;line-height:1.6;">Đang tải…</div>
+              <div id="zaloCodeBox" class="alert hidden" style="margin-top:8px;"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                <button type="button" class="btn btn-primary btn-sm" id="btnZaloCode">🔗 Lấy mã liên kết</button>
+                <button type="button" class="btn btn-outline btn-sm hidden" id="btnZaloTest">Gửi tin thử</button>
+                <button type="button" class="btn btn-outline btn-sm hidden" id="btnZaloUnlink">Hủy liên kết</button>
+                <button type="button" class="btn btn-outline btn-sm" id="btnZaloReload">Kiểm tra lại</button>
+              </div>
+            </div>
             <div class="section-box" id="telegramBox" style="margin-top:16px;">
               <div class="section-box-header">
                 <h3>✈️ Thông báo đơn mới qua Telegram</h3>
@@ -1514,6 +1527,15 @@
                 <button type="button" class="btn btn-outline btn-sm hidden" id="btnTelegramUnlink">Hủy liên kết</button>
                 <button type="button" class="btn btn-outline btn-sm" id="btnTelegramReload">Kiểm tra lại</button>
               </div>
+            </div>
+            <div class="section-box hidden" id="alertModeBox" style="margin-top:16px;">
+              <label for="alertMode" style="font-size:14px;font-weight:600;display:block;margin-bottom:6px;">Cửa hàng đã liên kết cả Zalo và Telegram. Tin đơn mới gửi qua:</label>
+              <select id="alertMode" class="form-control" style="max-width:100%;">
+                <option value="auto">Ứng dụng liên kết sau cùng (ứng dụng kia dự phòng)</option>
+                <option value="zalo">Zalo trước (Telegram dự phòng khi Zalo không gửi được)</option>
+                <option value="telegram">Telegram trước (Zalo dự phòng khi Telegram không gửi được)</option>
+                <option value="both">Cả hai ứng dụng</option>
+              </select>
             </div>
           </div>
         </div>

@@ -14,7 +14,11 @@ const channel = notify.createChannel({
   idPrefix: 'tg',
   tokenOk: (t) => /^\d+:[\w-]{20,}$/.test(t),
   url: (token, method) => `https://api.telegram.org/bot${token}/${method}`,
-  botName: (res) => (ok(res) && res.data.result && String(res.data.result.username || '')) || null,
+  // the numeric bot id is what a link is tied to; the username is what the shop is shown
+  botInfo: (res) => (ok(res) && res.data.result && res.data.result.username ? { id: String(res.data.result.id || res.data.result.username), name: String(res.data.result.username) } : null),
+  botLink: (username) => `https://t.me/${encodeURIComponent(username)}`,
+  replyEveryMs: 3000,
+  repliesPerHour: 600,
   hookPath: '/api/telegram/webhook',
   hookHeader: 'x-telegram-bot-api-secret-token',
   hookPayload: (url, secret) => ({ url, secret_token: secret, allowed_updates: ['message'] }),

@@ -13,6 +13,8 @@ const tempDbPath = path.join(os.tmpdir(), `vinhphu-browser-${process.pid}-${Date
 const tempSqlitePath = tempDbPath.replace(/\.json$/, '.sqlite');
 process.env.DB_PATH = tempDbPath;
 process.env.AUTH_SECRET = 'browser-ephemeral-secret-' + Date.now();
+process.env.TELEGRAM_PILOT_SHOPS = '*';
+process.env.ZALO_PILOT_SHOPS = '*';
 process.env.ADMIN_USER = 'admin';
 process.env.ADMIN_PASS = 'admin123';
 
@@ -332,8 +334,72 @@ const LOYALTY = { enabled: true, earnPerVnd: 10000, pointValueVnd: 1000, minRede
       );
     }
 
-    console.log(`=== ALL ${passed}/13 BROWSER TESTS PASSED ===`);
-    if (passed !== 13) throw new Error('ASSERT COUNT MISMATCH');
+    // 10) the Zalo box and the "which app first" choice, against the real server with both chat apps faked
+    {
+      const tg = require('../server/telegram');
+      const zl = require('../server/zalo');
+      tg.setTransport(async (method) => {
+        if (method === 'getMe') return { status: 200, data: { ok: true, result: { id: 14, username: 'b14_bot' } } };
+        return { status: 200, data: { ok: true, result: method === 'getUpdates' ? [] : { message_id: 1 } } };
+      });
+      zl.setTransport(async (method) => {
+        if (method === 'getMe') return { status: 200, data: { ok: true, result: { id: 'zb14', account_name: 'Siri Nono B14' } } };
+        if (method === 'getUpdates') return { status: 200, data: { ok: false, error_code: 408 } };
+        return { status: 200, data: { ok: true, result: { message_id: 'z1' } } };
+      });
+      const phone = await browser.newContext({ locale: 'vi-VN', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      const p4 = await phone.newPage();
+      const errors = [];
+      p4.on('pageerror', (e) => errors.push(String(e)));
+      await p4.goto(base + '/');
+      await p4.click('#btnOpenMerchant');
+      await p4.waitForSelector('#merchantLoginForm', { state: 'visible' });
+      await p4.fill('#loginIdentifier', '0905444555');
+      await p4.fill('#loginPassword', '123456');
+      await p4.click('#merchantLoginForm button[type="submit"]');
+      await p4.waitForSelector('#merchantDashboardView', { state: 'visible' });
+      await p4.click('[data-dash-tab="profile"]');
+      await p4.waitForFunction(() => /Chưa liên kết/.test(document.getElementById('zaloStatus').textContent) && /Chưa liên kết/.test(document.getElementById('telegramStatus').textContent));
+      const modeHiddenFirst = !(await p4.isVisible('#alertModeBox'));
+      const codeFor = async (app, Btn) => {
+        const done = p4.waitForResponse((r) => new RegExp(app + '/link-code$').test(r.url()));
+        await p4.click(`#btn${Btn}Code`);
+        await done;
+        await p4.waitForSelector(`#${app}CodeBox strong`, { state: 'visible' });
+        return (await p4.textContent(`#${app}CodeBox strong`)).trim();
+      };
+      const zCode = await codeFor('zalo', 'Zalo');
+      const zText = await p4.textContent('#zaloCodeBox');
+      const tgUntouched = !(await p4.isVisible('#telegramCodeBox'));
+      zl.applyUpdates([{ event_name: 'message.text.received', message: { message_id: 'b14-1', from: { id: 'zu1', is_bot: false }, chat: { id: 'zu1', chat_type: 'PRIVATE' }, text: zCode } }]);
+      await p4.click('#btnZaloReload');
+      await p4.waitForFunction(() => /Đã liên kết/.test(document.getElementById('zaloStatus').textContent));
+      const zLinked = !(await p4.isVisible('#zaloCodeBox')) && (await p4.isVisible('#btnZaloTest')) && !(await p4.isVisible('#alertModeBox'));
+      const tCode = await codeFor('telegram', 'Telegram');
+      tg.applyUpdates([{ update_id: 7101, message: { chat: { id: 4201, type: 'private' }, text: tCode } }]);
+      await p4.click('#btnTelegramReload');
+      await p4.waitForSelector('#alertModeBox', { state: 'visible' });
+      const saved = p4.waitForResponse((r) => /\/api\/shops\/me\/alerts$/.test(r.url()) && r.request().method() === 'PUT');
+      await p4.selectOption('#alertMode', 'zalo');
+      const savedOk = (await saved).status() === 200;
+      await p4.reload();
+      await p4.click('#btnOpenMerchant');
+      await p4.waitForSelector('#merchantDashboardView', { state: 'visible' });
+      await p4.click('[data-dash-tab="profile"]');
+      await p4.waitForSelector('#alertModeBox', { state: 'visible' });
+      await p4.waitForFunction(() => document.getElementById('alertMode').value === 'zalo');
+      const fits = await p4.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
+      await phone.close();
+      tg.setTransport(null);
+      zl.setTransport(null);
+      assert(
+        modeHiddenFirst && /^[0-9A-F]{10}$/.test(zCode) && /Siri Nono B14/.test(zText) && tgUntouched && zLinked && tCode !== zCode && savedOk && fits && errors.length === 0,
+        'B14. on a phone screen against the real server: the Zalo box shows its own code and the bot name, links, and leaves the Telegram box alone; once both apps are linked the shop chooses which comes first and the choice is kept after a reload; no page error, no sideways scroll'
+      );
+    }
+
+    console.log(`=== ALL ${passed}/14 BROWSER TESTS PASSED ===`);
+    if (passed !== 14) throw new Error('ASSERT COUNT MISMATCH');
   } finally {
     await browser.close();
     await new Promise((resolve) => srv.close(resolve));

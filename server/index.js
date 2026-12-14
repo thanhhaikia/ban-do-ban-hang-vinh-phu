@@ -2986,7 +2986,7 @@ require('./routes-v45')(app, {
 
 require('./routes-v46')(app, { requireAdmin, createRateLimiter, recordAuditLog });
 require('./routes-v462')(app, { requireAdmin, createRateLimiter, recordAuditLog, createNotification, broadcastNotification, findOrderByCodeOrId });
-require('./telegram').registerRoutes(app, { requireMemberShop, requireAdmin, createRateLimiter, recordAuditLog });
+require('./notify').registerRoutes(app, { requireMemberShop, requireAdmin, createRateLimiter, recordAuditLog });
 
 app.use('/api', (req, res) => {
   res.status(404).json({
@@ -3063,7 +3063,7 @@ function startServer(port = PORT) {
     const srv = app.listen(port, () => {
       serverInstance = srv;
       scheduleBackups();
-      require('./telegram').startWorker();
+      require('./notify').startWorkers();
       console.log(
         `[ThangDien-SalesMap] Server running at http://localhost:${srv.address().port}`
       );

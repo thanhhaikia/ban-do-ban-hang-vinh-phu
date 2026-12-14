@@ -479,16 +479,18 @@ module.exports = function registerV462Routes(app, deps) {
       }
       if (!ok) system.push({ type: 'BACKUP_OFFSITE_MISSING', severity: 'high', detail: 'thư mục BACKUP_OFFSITE_DIR không truy cập được (ổ ngoài chưa gắn?)', at: null });
     }
-    const tg = require('./telegram').adminSummary(db);
-    if (tg.dead) system.push({ type: 'TELEGRAM_FAILED', severity: 'medium', detail: `${tg.dead} thông báo Telegram cho shop không gửi được (xem mục Telegram)`, at: null });
-    if (tg.botError) system.push({ type: 'TELEGRAM_FAILED', severity: 'high', detail: `Bot Telegram chưa sẵn sàng (${tg.botError}): không gửi và không liên kết được`, at: null });
-    if (tg.pollError) system.push({
-    type: 'TELEGRAM_FAILED',
-    severity: 'high',
-    detail: `Máy chủ không nhận được tin từ Telegram (${tg.pollError.error}): shop chưa liên kết được`,
-    at: tg.pollError.since
-  });
-  if (tg.oldestPendingAt && Date.now() - Date.parse(tg.oldestPendingAt) > 10 * 60 * 1000) system.push({ type: 'TELEGRAM_BACKLOG', severity: 'medium', detail: `${tg.pending} thông báo Telegram đang chờ, lâu nhất từ ${tg.oldestPendingAt}`, at: tg.oldestPendingAt });
+    for (const ch of require('./notify').channels) {
+      const tg = ch.adminSummary(db);
+      const L = ch.label;
+      const T = ch.name.toUpperCase();
+      if (tg.dead) system.push({ type: `${T}_FAILED`, severity: 'medium', detail: `${tg.dead} thông báo ${L} cho shop không gửi được (xem mục ${L})`, at: null });
+      if (tg.botError) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `Bot ${L} chưa sẵn sàng (${tg.botError}): không gửi và không liên kết được`, at: null });
+      if (tg.paused) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `Kênh ${L} đang tạm dừng vì hết hạn mức tin nhắn (${tg.paused.detail || ''}). Kiểm tra với ${L} rồi bấm "Mở lại kênh" ở mục ${L}`, at: tg.paused.since });
+      if (tg.quota && tg.quota.gone) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `${L}: đã gửi ${tg.quota.used}/${tg.quota.limit} tin trong tháng, ngừng gửi tới tháng sau hoặc tới khi tăng ${T}_MONTHLY_LIMIT`, at: null });
+      else if (tg.quota && tg.quota.tight) system.push({ type: `${T}_BACKLOG`, severity: 'medium', detail: `${L}: đã gửi ${tg.quota.used}/${tg.quota.limit} tin trong tháng; tin thử và câu trả lời của bot đã tắt để dành cho tin đơn mới`, at: null });
+      if (tg.pollError) system.push({ type: `${T}_FAILED`, severity: 'high', detail: `Máy chủ không nhận được tin từ ${L} (${tg.pollError.error}): shop chưa liên kết được`, at: tg.pollError.since });
+      if (tg.oldestPendingAt && Date.now() - Date.parse(tg.oldestPendingAt) > 10 * 60 * 1000) system.push({ type: `${T}_BACKLOG`, severity: 'medium', detail: `${tg.pending} thông báo ${L} đang chờ, lâu nhất từ ${tg.oldestPendingAt}`, at: tg.oldestPendingAt });
+    }
     items.sort((a, b) => sev[a.severity] - sev[b.severity] || String(a.at).localeCompare(String(b.at)));
     const counts = {};
     for (const i of items) for (const x of i.issues) counts[x.type] = (counts[x.type] || 0) + 1;

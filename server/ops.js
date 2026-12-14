@@ -287,6 +287,9 @@ async function backupDb(dbPath, dir, keepRaw = 14) {
 
 // Restore holds the exclusive lock (server cannot start meanwhile), verifies the copy, snapshots the current
 // database, swaps atomically and rolls back to the snapshot if the result does not verify
+// must list every key server/notify.js keeps per channel (a test compares the two)
+const RESTORE_META_KEYS = ['telegram', 'zalo'].flatMap((c) => ['SeenUpdates', 'LastUpdateId', 'LastUpdateAt', 'PollError', 'CooldownUntil', '429', 'Paused', 'Quota'].map((k) => c + k));
+
 async function restoreDb(file, dbPath) {
   verifyBackup(file);
   const release = acquireLock(dbPath, 'restore');
@@ -319,8 +322,9 @@ async function restoreDb(file, dbPath) {
       for (const table of ['phone_sessions', 'otp_challenges', 'telegram_outbox', 'telegram_links']) {
         if (t.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) t.prepare(`DELETE FROM ${table}`).run();
       }
-      // what the server remembered about the bot's updates, pauses and errors belongs to the time of the backup
-      t.prepare("DELETE FROM meta WHERE key LIKE 'telegram%' AND key NOT LIKE '%Quota%'").run();
+      // what the server remembered about each bot (updates seen, pauses, errors, messages counted) belongs to the
+      // time of the backup; the keys are named one by one so nothing else in meta is touched
+      for (const key of RESTORE_META_KEYS) t.prepare('DELETE FROM meta WHERE key = ?').run(key);
       t.pragma('wal_checkpoint(TRUNCATE)');
     } finally {
       t.close();
@@ -355,4 +359,4 @@ async function restoreDb(file, dbPath) {
 
 const backupDir = (dbPath) => process.env.BACKUP_DIR || path.join(path.dirname(dbPath), 'backups');
 
-module.exports = { backupKey, encryptFile, decryptFile, readTokenEpoch, acquireLock, lockDbPath, parseTrustProxy, verifyBackup, listBackups, backupDb, restoreDb, backupDir, writeServerLock, serverRunning, lockPath, REQUIRED_TABLES };
+module.exports = { backupKey, encryptFile, decryptFile, readTokenEpoch, acquireLock, lockDbPath, parseTrustProxy, verifyBackup, listBackups, backupDb, restoreDb, RESTORE_META_KEYS, backupDir, writeServerLock, serverRunning, lockPath, REQUIRED_TABLES };

@@ -2,6 +2,41 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.5
+
+Thêm kênh **Zalo** (Zalo Bot Platform, chưa phải Zalo OA/ZNS) để báo đơn mới cho chủ shop, và sửa các điểm B, C, D nêu ở V4.8.4. Zalo và Telegram đều mới kiểm bằng bot giả lập; chưa gửi tin thật.
+
+**Zalo**
+- Kênh Chủ Shop > Hồ sơ có khung "Thông báo đơn mới qua Zalo": lấy mã (dùng một lần, 10 phút), gửi mã cho bot Zalo của hệ thống. Khung hiện tên bot do Zalo xác nhận để shop đối chiếu. Mã của Telegram không dùng được cho Zalo và ngược lại.
+- Chỉ nhận tin nhắn chữ từ người thật trong chat riêng; bỏ qua nhóm, bot, sticker/ảnh. Tin lặp lại (cùng `message_id`) bị bỏ qua. Mọi mã chat/bot/tin nhắn lưu dạng chuỗi.
+- Bot Zalo không trả lời người lạ (mỗi tin trả lời đều trừ vào hạn mức tháng); chỉ trả lời khi liên kết thành công, `/stop`, hoặc báo mã sai (tối đa 1 lần/phút mỗi chat, 30 lần/giờ cả bot).
+- Hạn mức tháng: máy chủ tự đếm mọi tin đã gửi. Khai `ZALO_MONTHLY_LIMIT` thì tới 80% sẽ tắt tin thử và câu trả lời của bot, tới 100% thì ngừng gửi qua Zalo. Zalo báo hết hạn mức (429) thì kênh tạm dừng tới khi Admin bấm "Mở lại kênh". Máy chủ không tự đoán ngày Zalo mở lại hạn mức.
+- Lỗi Zalo: 401/404 dừng kênh và báo Admin; 410/422 tắt liên kết của shop; 423 (nội dung bị chặn) gửi lại một lần bản rút gọn không có tên shop; 503 và lỗi mạng thử lại; 408 khi hỏi tin mới là bình thường.
+- Webhook `/api/zalo/webhook`: cần https, khóa bí mật, và kết quả kiểm tra của Zalo khi đăng ký phải đạt. Chạy thật (production) bắt buộc dùng webhook, trừ khi đặt `ZALO_ALLOW_POLLING=1`.
+- Tin thử qua Zalo: 5 phút một lần, tối đa 3 lần/ngày mỗi shop.
+- `/admin`: mục Zalo có số tin đã gửi trong tháng, trạng thái tạm dừng, tắt liên kết từng shop, gửi lại tin lỗi. Hộp thư Admin cảnh báo khi Zalo dừng hoặc sắp hết hạn mức.
+
+**Shop liên kết cả hai ứng dụng**
+- Mỗi đơn chỉ báo qua một ứng dụng: ứng dụng shop chọn, hoặc ứng dụng liên kết sau cùng. Ứng dụng kia chỉ nhận khi ứng dụng chính chắc chắn không gửi được (bot bị dừng, hết hạn mức, bị chặn, nội dung bị từ chối). Mỗi tin chỉ chuyển một lần, giữ nguyên hạn 24 giờ tính từ lúc có đơn.
+- Shop có thể chọn "Cả hai ứng dụng".
+- Thông báo trong Kênh Chủ Shop vẫn luôn có, không phụ thuộc Zalo/Telegram.
+
+**Sửa cho cả hai kênh (từ góp ý V4.8.4)**
+- Danh sách shop chạy thử để trống thì **không shop nào** được liên kết hay nhận tin (trước đây: mọi shop). Mở cho mọi shop đã duyệt phải ghi rõ `*`. **Lưu ý khi nâng cấp**: máy chủ đang bật Telegram mà để trống `TELEGRAM_PILOT_SHOPS` sẽ ngừng gửi cho tới khi khai danh sách.
+- Liên kết và mã liên kết gắn với đúng bot đã được xác nhận. Đổi sang bot khác thì liên kết cũ hết hiệu lực, tin đang chờ bị hủy. Liên kết Telegram tạo từ V4.8.4 trở về trước phải liên kết lại.
+- Chỉ shop đã được duyệt mới nhận tin (shop đang chờ duyệt thì không).
+- Người lạ nhắn liên tục vào bot: hướng dẫn và báo mã sai bị giới hạn theo từng chat và theo giờ; sai mã quá 5 lần thì báo một lần rồi im lặng 10 phút.
+- Kiểm tra bot và đăng ký webhook chỉ chạy một lần khi nhiều yêu cầu tới cùng lúc; bot được xác nhận lại mỗi 10 phút.
+- Bot bị từ chối (401/404) khi đang trả lời cũng dừng kênh. Webhook không xử lý gì khi bot chưa được xác nhận.
+- Tin quá 24 giờ vẫn được dọn khi bot đang dừng; "gửi lại tin lỗi" không còn cho tin thêm 24 giờ mới.
+- Admin tắt liên kết lần hai cho cùng shop trả về "chưa liên kết". Số "shop đã liên kết" chỉ đếm liên kết còn hiệu lực.
+- Khôi phục dữ liệu xóa đúng danh sách khóa của từng kênh (Telegram và Zalo), không còn xóa theo mẫu tên.
+- Kênh Chủ Shop: lời báo "liên kết cũ đã hết hiệu lực" không còn ghi nhầm là do đổi mật khẩu.
+
+**Kiểm thử**: 195 test máy chủ, 14 test trình duyệt (B14: khung Zalo và lựa chọn ứng dụng trên màn hình điện thoại).
+
+**Chưa làm**: gửi tin Zalo/Telegram thật; chạy nhiều máy chủ; Zalo OA/ZNS; ràng buộc duy nhất ở mức database cho (kênh, shop); đổi tên bảng `telegram_links`/`telegram_outbox` (đang chứa cả hai kênh, phân biệt bằng trường `channel`); giới hạn khi Telegram trả 429 cho lệnh hỏi tin mới; test 192 từng lỗi một lần trên GitHub ở V4.8.4 rồi đạt khi chạy lại, chưa tìm ra nguyên nhân.
+
 ## V4.8.4
 
 Sửa các điểm B, C và D nêu ở V4.8.3, và tách phần dùng chung để bản sau thêm kênh Zalo. Bản này chưa có Zalo.

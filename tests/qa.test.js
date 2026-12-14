@@ -12,12 +12,15 @@ const tempDbPath = path.join(os.tmpdir(), `vinhphu-qa-${process.pid}-${Date.now(
 const tempSqlitePath = tempDbPath.replace(/\.json$/, '.sqlite');
 process.env.DB_PATH = tempDbPath;
 process.env.AUTH_SECRET = 'qa-ephemeral-secret-' + Date.now();
+// chat-app alerts are closed to every shop until a pilot list is written; the tests open them to all
+process.env.TELEGRAM_PILOT_SHOPS = '*';
+process.env.ZALO_PILOT_SHOPS = '*';
 process.env.ADMIN_USER = 'admin';
 process.env.ADMIN_PASS = 'admin123';
 process.env.OTP_IP_HOURLY = '500';
 process.env.ERRAND_IP_HOURLY = '200';
 process.env.CHAT_IP_HOURLY = '200';
-process.env.ORDER_IP_LIMIT = '200';
+process.env.ORDER_IP_LIMIT = '400';
 process.env.SSE_HEARTBEAT_MS = '150';
 process.env.TELEGRAM_LINK_LIMIT = '100';
 
@@ -2875,7 +2878,7 @@ function assert(cond, msg) {
       process.env.TELEGRAM_PILOT_SHOPS = 'some-other-shop';
       const pilotSt = await status();
       const pilotCode = await req('/api/shops/me/telegram/link-code', { method: 'POST', headers: v44H });
-      delete process.env.TELEGRAM_PILOT_SHOPS;
+      process.env.TELEGRAM_PILOT_SHOPS = '*';
       process.env.TELEGRAM_ENABLED = '0';
       const offSt = await status();
       const offTest = await req('/api/shops/me/telegram/test', { method: 'POST', headers: v44H });
@@ -3007,7 +3010,7 @@ function assert(cond, msg) {
       const rPilot = await tg.processOutbox();
       const pilotTest = await req('/api/shops/me/telegram/test', { method: 'POST', headers: H });
       const pilotSt = await status();
-      delete process.env.TELEGRAM_PILOT_SHOPS;
+      process.env.TELEGRAM_PILOT_SHOPS = '*';
       const pilotOk = oP2.status === 201 && box().length === n0 && rowOf(oP).status === 'CANCELLED' && rPilot.sent === 0 && sends() === s0 && pilotTest.status === 503 && pilotSt.linked === false && pilotSt.available === false;
 
       // an alert belongs to the link it was written for: after a move to another chat it is cancelled, not sent there
@@ -3123,7 +3126,336 @@ function assert(cond, msg) {
       );
     }
 
-    const EXPECTED_ASSERTS = 193;
+    // 194 + 195. V4.8.5: review fixes for the shared core, and the Zalo channel
+    {
+      const tg = require('../server/telegram');
+      const zl = require('../server/zalo');
+      const notify = require('../server/notify');
+      const store = require('../server/store');
+      const ops = require('../server/ops');
+      const login = await req('/api/auth/login', { method: 'POST', body: JSON.stringify({ login: '0905777044', password: 'Matkhau-v44-moi' }) });
+      const H = { Authorization: 'Bearer ' + login.data.token };
+      let seq = 0;
+      const order = async () => {
+        const o = await mkOrder({}, '09110' + String(19500 + (seq += 1)), 1);
+        if (!o.data || !o.data.order) throw new Error('order failed: ' + o.status + ' ' + JSON.stringify(o.data).slice(0, 200));
+        return o;
+      };
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      // one fake service per app
+      const fake = (ch, meOk, sentOk, empty) => {
+        const f = { me: meOk, hook: { status: 200, data: { ok: true, result: true } }, script: [], calls: [], slow: 0 };
+        ch.setTransport(async (method, payload) => {
+          f.calls.push({ method, payload });
+          if (f.slow) await sleep(f.slow);
+          if (method === 'getMe') return f.me;
+          if (method === 'deleteWebhook' || method === 'setWebhook') return f.hook;
+          if (method === 'getUpdates') return empty;
+          return f.script.shift() || sentOk;
+        });
+        f.n = (m) => f.calls.filter((c) => c.method === m).length;
+        f.texts = () => f.calls.filter((c) => c.method === 'sendMessage').map((c) => c.payload.text);
+        return f;
+      };
+      const tgMe = (id, name) => ({ status: 200, data: { ok: true, result: { id, username: name } } });
+      const zlMe = (id, name) => ({ status: 200, data: { ok: true, result: { id, account_name: name, account_type: 'BASIC', can_join_groups: false } } });
+      const T = fake(tg, tgMe(7001, 'qa_siri_bot'), { status: 200, data: { ok: true, result: { message_id: 9 } } }, { status: 200, data: { ok: true, result: [] } });
+      const Z = fake(zl, zlMe('zbot-1', 'Siri Nono QA'), { status: 200, data: { ok: true, result: { message_id: 'zm-1', date: 1 } } }, { status: 200, data: { ok: false, error_code: 408, description: 'timeout' } });
+      const box = (c) => (store.loadDb().telegramOutbox || []).filter((m) => (m.channel || 'telegram') === c);
+      const rowOf = (c, o) => box(c).find((m) => m.orderCode === o.data.order.orderCode);
+      const st = async (c) => (await req('/api/shops/me/' + c, { headers: H })).data;
+      const codeReq = (c) => req('/api/shops/me/' + c + '/link-code', { method: 'POST', headers: H });
+      const tgUpd = (id, chat, text) => ({ update_id: id, message: { chat: { id: chat, type: 'private' }, text } });
+      const zlUpd = (mid, chat, text, extra = {}) => ({ event_name: 'message.text.received', message: { message_id: mid, date: 1, from: { id: chat, display_name: 'Chủ shop', is_bot: false }, chat: { id: chat, chat_type: 'PRIVATE' }, text, ...extra } });
+      const setMeta = (fn) => { const d = store.loadDb(); d.meta = d.meta || {}; fn(d.meta, d); store.saveDb(d); };
+      const adm = async (c) => (await req('/api/admin/' + c, { headers: admH })).data;
+      await tg.ensureBot(true);
+      await tg.setupUpdates(true);
+
+      // ---- 194: Telegram / shared core ----
+      // an empty pilot list lets nobody in; a listed shop or "*" does
+      process.env.TELEGRAM_PILOT_SHOPS = '';
+      const closed = await st('telegram');
+      const closedCode = await codeReq('telegram');
+      const closedAdm = await adm('telegram');
+      process.env.TELEGRAM_PILOT_SHOPS = v44Shop;
+      const listed = await st('telegram');
+      process.env.TELEGRAM_PILOT_SHOPS = '*';
+      const pilotOk = closed.available === false && closedCode.status !== 201 && closedAdm.pilotShops === 0 && listed.available === true && (await adm('telegram')).pilotShops === '*';
+
+      // a code issued for one bot opens nothing on another; a link made with one bot ends when the bot changes
+      const c1 = await codeReq('telegram');
+      T.me = tgMe(7002, 'qa_other_bot');
+      await tg.ensureBot(true);
+      const otherBot = tg.applyUpdates([tgUpd(940001, 601, c1.data.code)]);
+      const notLinked = (await st('telegram')).linked === false;
+      T.me = tgMe(7001, 'qa_siri_bot');
+      await tg.ensureBot(true);
+      tg.applyUpdates([tgUpd(940002, 602, (await codeReq('telegram')).data.code)]);
+      const linkRow = store.loadDb().telegramLinks.find((l) => l.shopId === v44Shop && (l.channel || 'telegram') === 'telegram');
+      const linkedA = (await st('telegram')).linked === true && linkRow.botId === '7001';
+      const oBot = await order();
+      T.me = tgMe(7002, 'qa_other_bot');
+      await tg.ensureBot(true);
+      const s0 = T.n('sendMessage');
+      const rBot = await tg.processOutbox();
+      const botOk = /không đúng/.test(otherBot[0].text) && notLinked && linkedA && rBot.sent === 0 && T.n('sendMessage') === s0 && rowOf('telegram', oBot).status === 'CANCELLED' && (await st('telegram')).linked === false && (await adm('telegram')).linkedShops === 0;
+      T.me = tgMe(7001, 'qa_siri_bot');
+      await tg.ensureBot(true);
+
+      // strangers writing to the bot: one help answer per chat in a while; after five wrong codes one notice, then silence
+      const help1 = tg.applyUpdates([tgUpd(940010, 700, 'xin chào')]);
+      const help2 = tg.applyUpdates([tgUpd(940011, 700, 'xin chào lần nữa'), tgUpd(940012, 700, '/stop')]);
+      let answers = 0;
+      let notices = 0;
+      for (let i = 0; i < 12; i += 1) {
+        const r = tg.applyUpdates([tgUpd(940020 + i, 701, 'ABCDE' + String(10000 + i))]);
+        answers += r.length;
+        notices += r.filter((x) => /quá nhiều lần/.test(x.text)).length;
+      }
+      const floodOk = help1.length === 1 && help2.length === 0 && answers <= 2 && notices <= 1;
+
+      // getMe and the update channel are asked once however many callers arrive together
+      T.slow = 30;
+      const g0 = T.n('getMe');
+      const h0 = T.n('deleteWebhook');
+      await Promise.all([tg.ensureBot(true), tg.ensureBot(true), tg.ensureBot(true)]);
+      const oneGetMe = T.n('getMe') - g0 === 1;
+      await Promise.all([tg.setupUpdates(true), tg.processOutbox(), tg.pollOnce()]);
+      T.slow = 0;
+      const flightOk = oneGetMe && T.n('deleteWebhook') - h0 <= 2;
+
+      // a reply refused with 401 stops the channel; the webhook takes nothing while the bot is not confirmed
+      tg.applyUpdates([tgUpd(940040, 603, (await codeReq('telegram')).data.code)]);
+      const prevBase = process.env.PUBLIC_BASE_URL;
+      process.env.PUBLIC_BASE_URL = 'https://qa.example.vn';
+      process.env.TELEGRAM_WEBHOOK_SECRET = 'qa-webhook-secret-0123456789';
+      await tg.setupUpdates(true);
+      const hookH = { 'x-telegram-bot-api-secret-token': 'qa-webhook-secret-0123456789' };
+      T.script = [{ status: 401, data: { ok: false, description: 'Unauthorized' } }];
+      T.me = { status: 401, data: { ok: false, description: 'Unauthorized' } };
+      const hk1 = await req('/api/telegram/webhook', { method: 'POST', headers: hookH, body: JSON.stringify(tgUpd(940041, 603, '/stop')) });
+      await sleep(150);
+      const haltedAdm = await adm('telegram');
+      const hk2 = await req('/api/telegram/webhook', { method: 'POST', headers: hookH, body: JSON.stringify(tgUpd(940042, 604, 'ABCDE12345')) });
+      const testWhenDown = await req('/api/shops/me/telegram/test', { method: 'POST', headers: H });
+      const haltOk = hk1.status === 200 && /401/.test(String(haltedAdm.botError)) && hk2.status === 503 && testWhenDown.status === 503 && !(store.loadDb().meta.telegramSeenUpdates || []).some((x) => x.id === 940042);
+      delete process.env.TELEGRAM_WEBHOOK_SECRET;
+      if (prevBase === undefined) delete process.env.PUBLIC_BASE_URL; else process.env.PUBLIC_BASE_URL = prevBase;
+      T.me = tgMe(7001, 'qa_siri_bot');
+      await tg.ensureBot(true);
+      await tg.setupUpdates(true);
+
+      // the queue is swept while the bot is down; requeue does not give an alert a second 24 hours; unlinking twice is a 404
+      tg.applyUpdates([tgUpd(940050, 605, (await codeReq('telegram')).data.code)]);
+      const oOld = await order();
+      T.script = [{ status: 400, data: { ok: false, description: 'Bad Request: x' } }];
+      await tg.processOutbox();
+      setMeta((m, d) => { d.telegramOutbox.find((x) => x.orderCode === oOld.data.order.orderCode).createdAt = new Date(Date.now() - 23.9 * 3600 * 1000).toISOString(); });
+      const rq = await req('/api/admin/telegram/requeue', { method: 'POST', headers: admH });
+      setMeta((m, d) => { d.telegramOutbox.find((x) => x.orderCode === oOld.data.order.orderCode).createdAt = new Date(Date.now() - 24.1 * 3600 * 1000).toISOString(); });
+      T.me = { status: 500, data: { ok: false } };
+      await tg.ensureBot(true);
+      const s1 = T.n('sendMessage');
+      const sweep = await tg.processOutbox();
+      T.me = tgMe(7001, 'qa_siri_bot');
+      await tg.ensureBot(true);
+      const sweepOk = rq.data.requeued >= 1 && sweep.dead >= 1 && T.n('sendMessage') === s1 && rowOf('telegram', oOld).status === 'DEAD' && rowOf('telegram', oOld).lastError === 'EXPIRED';
+      const cutA = await req('/api/admin/telegram/links/' + v44Shop, { method: 'DELETE', headers: admH });
+      const cutB = await req('/api/admin/telegram/links/' + v44Shop, { method: 'DELETE', headers: admH });
+      const cutOk = cutA.status === 200 && cutB.status === 404;
+
+      // a shop waiting for approval is not sent to; restore names its keys
+      const keysOk = JSON.stringify(notify.metaKeys().slice().sort()) === JSON.stringify(ops.RESTORE_META_KEYS.slice().sort());
+
+      assert(
+        pilotOk && botOk && floodOk && flightOk && haltOk && sweepOk && cutOk && keysOk,
+        '194. V4.8.5: chat-app alerts: an empty pilot list admits no shop; codes and links belong to the confirmed bot and end when the bot changes; strangers get one answer, then silence; getMe and webhook setup run once for callers arriving together; a refused reply stops the channel and the webhook takes nothing from an unconfirmed bot; expired alerts are swept while the bot is down and requeue keeps the original 24 hours; a second admin unlink is a 404; restore removes exactly the keys the channels keep'
+      );
+
+      // ---- 195: Zalo ----
+      await zl.ensureBot(true);
+      await zl.setupUpdates(true);
+      const zAdm0 = await adm('zalo');
+      // linking: private text from a person only; ids are strings; the Telegram code does not work here
+      const tCode = (await codeReq('telegram')).data.code;
+      const zc = await codeReq('zalo');
+      const wrongApp = zl.applyUpdates([zlUpd('m-1', 'u-900', tCode)]);
+      const group = zl.applyUpdates([zlUpd('m-2', 'g-1', zc.data.code, { chat: { id: 'g-1', chat_type: 'GROUP' } })]);
+      const fromBot = zl.applyUpdates([zlUpd('m-3', 'u-901', zc.data.code, { from: { id: 'u-901', is_bot: true } })]);
+      const sticker = zl.applyUpdates([{ event_name: 'message.sticker.received', message: { message_id: 'm-4', from: { id: 'u-901', is_bot: false }, chat: { id: 'u-901', chat_type: 'PRIVATE' }, sticker: 'x' } }]);
+      const hello = zl.applyUpdates([zlUpd('m-5', 'u-902', 'alo shop ơi')]);
+      const stillNot = (await st('zalo')).linked === false;
+      const good = zl.applyUpdates([zlUpd('m-6', 'u-777', zc.data.code)]);
+      const again = zl.applyUpdates([zlUpd('m-6', 'u-777', zc.data.code)]);
+      const zLink = store.loadDb().telegramLinks.find((l) => l.channel === 'zalo' && l.shopId === v44Shop);
+      const zSt = await st('zalo');
+      const linkOk = zAdm0.botUsername === 'Siri Nono QA' && zc.status === 201 && zc.data.botUsername === 'Siri Nono QA' && wrongApp.length <= 1 && !group.length && !fromBot.length && !sticker.length && hello.length === 0 && stillNot && good.length === 1 && again.length === 0 && zLink.chatId === 'u-777' && zLink.botId === 'zbot-1' && zLink.id === 'zalo:' + v44Shop && zSt.linked === true && !/u-777/.test(JSON.stringify(zSt));
+
+      // linked on Zalo only: the alert goes to Zalo, as a string chat id, plain text, no customer data
+      tg.unlink(store.loadDb(), v44Shop, 'SHOP');
+      setMeta((m, d) => { tg.unlink(d, v44Shop, 'SHOP'); });
+      const o1 = await order();
+      await zl.processOutbox();
+      const z1 = rowOf('zalo', o1);
+      const lastSend = Z.calls.filter((c) => c.method === 'sendMessage').pop();
+      const sendOk = z1.status === 'SENT' && z1.messageId === 'zm-1' && lastSend.payload.chat_id === 'u-777' && Object.keys(lastSend.payload).sort().join() === 'chat_id,text' && lastSend.payload.text.length <= 2000 && !/09110195/.test(z1.text) && !/Khách V44/.test(z1.text) && z1.dedupeKey === `ORDER_NEW:zalo:${v44Shop}:${o1.data.order.orderCode}` && !rowOf('telegram', o1);
+
+      // both apps linked: one alert, on the app the shop chose; "both" sends two
+      tg.applyUpdates([tgUpd(950001, 606, (await codeReq('telegram')).data.code)]);
+      const setMode = (mode) => req('/api/shops/me/alerts', { method: 'PUT', headers: H, body: JSON.stringify({ mode }) });
+      const badMode = await setMode('sms');
+      const viewMode = (await req('/api/shops/me/alerts', { headers: H })).data;
+      const oAuto = await order();
+      await setMode('zalo');
+      const oZ = await order();
+      await setMode('both');
+      const oBoth = await order();
+      await setMode('zalo');
+      await zl.processOutbox();
+      await tg.processOutbox();
+      const modeOk = badMode.status === 400 && viewMode.mode === 'auto' && viewMode.channels.every((c) => c.linked) && !!rowOf('telegram', oAuto) && !rowOf('zalo', oAuto) && !!rowOf('zalo', oZ) && !rowOf('telegram', oZ) && !!rowOf('zalo', oBoth) && !!rowOf('telegram', oBoth);
+
+      // every message counts; the last fifth of the month is kept for orders; test messages are rationed
+      const used0 = (await adm('zalo')).quota.used;
+      const t1 = await req('/api/shops/me/zalo/test', { method: 'POST', headers: H });
+      const t2 = await req('/api/shops/me/zalo/test', { method: 'POST', headers: H });
+      await zl.processOutbox();
+      const used1 = (await adm('zalo')).quota.used;
+      process.env.ZALO_MONTHLY_LIMIT = String(Math.ceil(used1 / 0.8));
+      const tight = await adm('zalo');
+      const sT = Z.n('sendMessage');
+      const wrongWhenTight = zl.applyUpdates([zlUpd('m-20', 'u-950', 'ABCDE99999')]);
+      for (const r of wrongWhenTight) await zl.sendReply(r);
+      const oTight = await order();
+      await zl.processOutbox();
+      const tightOk = t1.status === 202 && t2.status === 429 && used1 > used0 && tight.quota.tight === true && Z.n('sendMessage') === sT + 1 && rowOf('zalo', oTight).status === 'SENT';
+      // the server's own limit reached: nothing more goes to Zalo, the alert goes to Telegram
+      process.env.ZALO_MONTHLY_LIMIT = String((await adm('zalo')).quota.used);
+      const sG = Z.n('sendMessage');
+      const oGone = await order();
+      await zl.processOutbox();
+      const inbox = (await req('/api/admin/inbox', { headers: admH })).data;
+      const goneOk = Z.n('sendMessage') === sG && !rowOf('zalo', oGone) && !!rowOf('telegram', oGone) && (inbox.system || []).some((x) => x.type === 'ZALO_FAILED');
+      delete process.env.ZALO_MONTHLY_LIMIT;
+
+      // Zalo says the quota is used up (429, here inside an HTTP 200 body): the channel pauses, the waiting
+      // alerts move to Telegram once, and only Admin reopens it
+      const oQ1 = await order();
+      const oQ2 = await order();
+      Z.script = [{ status: 200, data: { ok: false, error_code: 429, description: 'quota exceeded' } }];
+      const sQ = Z.n('sendMessage');
+      await zl.processOutbox();
+      await zl.processOutbox();
+      const paused = await adm('zalo');
+      const moved = rowOf('zalo', oQ1).status === 'CANCELLED' && rowOf('zalo', oQ2).status === 'CANCELLED' && rowOf('telegram', oQ1).failoverOf === 'zalo' && !!rowOf('telegram', oQ2) && box('telegram').filter((m) => m.orderCode === oQ1.data.order.orderCode).length === 1;
+      const oQ3 = await order();
+      const testPaused = await req('/api/shops/me/zalo/test', { method: 'POST', headers: H });
+      const noAuthResume = await req('/api/admin/zalo/resume', { method: 'POST' });
+      const resume = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH });
+      const resume2 = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH });
+      const oQ4 = await order();
+      await zl.processOutbox();
+      const quotaOk = Z.n('sendMessage') === sQ + 2 && paused.paused && paused.paused.reason === 'QUOTA' && moved && !rowOf('zalo', oQ3) && !!rowOf('telegram', oQ3) && [429, 503].includes(testPaused.status) && noAuthResume.status === 401 && resume.status === 200 && resume.data.paused === null && resume2.status === 409 && rowOf('zalo', oQ4).status === 'SENT' && store.loadDb().auditLogs.some((x) => x.action === 'ZALO_PAUSED') && store.loadDb().auditLogs.some((x) => x.action === 'ZALO_RESUMED');
+      await tg.processOutbox();
+
+      // 423: the text is refused; once more without the shop name, then given up and handed to Telegram
+      const o423 = await order();
+      const shopName = store.loadDb().shops.find((x) => x.id === v44Shop).shopName;
+      Z.script = [{ status: 423, data: { ok: false, error_code: 423, description: 'content blocked' } }];
+      await zl.processOutbox();
+      await zl.processOutbox();
+      const twoTexts = Z.texts().slice(-2);
+      const o423b = await order();
+      Z.script = [{ status: 423, data: { ok: false, error_code: 423 } }, { status: 423, data: { ok: false, error_code: 423 } }];
+      await zl.processOutbox();
+      await zl.processOutbox();
+      const contentOk = twoTexts[0].includes(shopName) && !twoTexts[1].includes(shopName) && twoTexts[1].includes(o423.data.order.orderCode) && rowOf('zalo', o423).status === 'SENT' && rowOf('zalo', o423b).status === 'DEAD' && rowOf('telegram', o423b).failoverOf === 'zalo';
+
+      // 503 is retried; 422 (the owner no longer lets the bot write) ends the link and Telegram takes over
+      const o503 = await order();
+      Z.script = [{ status: 503, data: { ok: false, error_code: 503 } }];
+      const r503 = await zl.processOutbox();
+      setMeta((m, d) => { d.telegramOutbox.find((x) => x.channel === 'zalo' && x.orderCode === o503.data.order.orderCode).nextAt = new Date().toISOString(); });
+      Z.script = [{ status: 200, data: { ok: false, error_code: 422, description: 'not allowed' } }];
+      await zl.processOutbox();
+      const z422 = await st('zalo');
+      const errOk = r503.retried === 1 && rowOf('zalo', o503).status === 'DEAD' && z422.linked === false && z422.unlinkedReason === 'BLOCKED' && rowOf('telegram', o503).failoverOf === 'zalo' && (await st('telegram')).linked === true;
+
+      // 401: the channel stops and says so; polling 408 is not an error
+      zl.applyUpdates([zlUpd('m-30', 'u-778', (await codeReq('zalo')).data.code)]);
+      await zl.pollOnce();
+      const quiet = (await adm('zalo')).pollError == null;
+      await setMode('zalo');
+      const o401 = await order();
+      Z.script = [{ status: 401, data: { ok: false, error_code: 401, description: 'Unauthorized' } }];
+      Z.me = { status: 401, data: { ok: false, error_code: 401 } };
+      await zl.processOutbox();
+      const down = await adm('zalo');
+      const haltZ = quiet && /401/.test(String(down.botError)) && rowOf('zalo', o401).status === 'CANCELLED' && rowOf('telegram', o401).failoverOf === 'zalo';
+      Z.me = zlMe('zbot-1', 'Siri Nono QA');
+      await zl.ensureBot(true);
+      await zl.setupUpdates(true);
+
+      // webhook: https and a secret; Zalo's own verification result is read; the secret is compared; a repeat is ignored
+      const prevB = process.env.PUBLIC_BASE_URL;
+      process.env.PUBLIC_BASE_URL = 'https://qa.example.vn';
+      process.env.ZALO_WEBHOOK_SECRET = 'qa-zalo-secret-0123456789';
+      Z.hook = { status: 200, data: { ok: true, result: { url: 'https://qa.example.vn/api/zalo/webhook', verification: { ok: false, status: 500 } } } };
+      const badVerify = await zl.setupUpdates(true);
+      Z.hook = { status: 200, data: { ok: true, result: { url: 'https://qa.example.vn/api/zalo/webhook', verification: { ok: true, status: 200 } } } };
+      const goodVerify = await zl.setupUpdates(true);
+      const hookCall = Z.calls.filter((c) => c.method === 'setWebhook').pop();
+      const zHook = (secret, body) => req('/api/zalo/webhook', { method: 'POST', headers: secret ? { 'x-bot-api-secret-token': secret } : {}, body: JSON.stringify(body) });
+      const w0 = await zHook('', zlUpd('m-40', 'u-778', '/stop'));
+      const w1 = await zHook('wrong-secret-0123456789', zlUpd('m-40', 'u-778', '/stop'));
+      const stillLinked = (await st('zalo')).linked === true;
+      const w2 = await zHook('qa-zalo-secret-0123456789', zlUpd('m-40', 'u-778', '/stop'));
+      await sleep(100);
+      const stopped = (await st('zalo')).linked === false;
+      const hookOk = badVerify === false && goodVerify === true && hookCall.payload.url === 'https://qa.example.vn/api/zalo/webhook' && hookCall.payload.secret_token === 'qa-zalo-secret-0123456789' && w0.status === 404 && w1.status === 404 && stillLinked && w2.status === 200 && stopped;
+      delete process.env.ZALO_WEBHOOK_SECRET;
+      // production: polling only when asked for by name
+      const savedEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      const prodNoHook = await zl.setupUpdates(true);
+      process.env.ZALO_ALLOW_POLLING = '1';
+      const prodPoll = await zl.setupUpdates(true);
+      delete process.env.ZALO_ALLOW_POLLING;
+      process.env.NODE_ENV = savedEnv;
+      if (prevB === undefined) delete process.env.PUBLIC_BASE_URL; else process.env.PUBLIC_BASE_URL = prevB;
+      await zl.setupUpdates(true);
+      const prodOk = prodNoHook === false && prodPoll === true;
+
+      // pilot list of its own, password change ends both links, restore forgets Zalo state too
+      zl.applyUpdates([zlUpd('m-50', 'u-779', (await codeReq('zalo')).data.code)]);
+      process.env.ZALO_PILOT_SHOPS = '';
+      const zClosed = (await st('zalo')).available === false && (await st('telegram')).available === true;
+      process.env.ZALO_PILOT_SHOPS = '*';
+      const admZ = await adm('zalo');
+      const admOk = admZ.links.some((l) => l.shopId === v44Shop) && !/u-779|chatId/.test(JSON.stringify(admZ)) && admZ.quota.used > 0 && !/u-77\d/.test(JSON.stringify(store.loadDb().auditLogs.filter((x) => /^ZALO/.test(x.action))));
+      store.saveDb(store.loadDb());
+      const bk = await ops.backupDb(store.DB_PATH, path.join(os.tmpdir(), `qa-zl-bk195-${process.pid}`), 3);
+      const rdb = path.join(os.tmpdir(), 'qa-zl-restore-' + Date.now() + '.sqlite');
+      await ops.restoreDb(bk.path, rdb);
+      const Database = require('better-sqlite3');
+      const rd = new Database(rdb, { readonly: true });
+      const left = rd.prepare("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'zalo%' OR key LIKE 'telegram%'").get().n + rd.prepare('SELECT COUNT(*) AS n FROM telegram_links').get().n + rd.prepare('SELECT COUNT(*) AS n FROM telegram_outbox').get().n;
+      rd.close();
+      const pw = await req('/api/shops/me', { method: 'PATCH', headers: H, body: JSON.stringify({ password: 'Matkhau-v44-moi2', currentPassword: 'Matkhau-v44-moi' }) });
+      const H2 = { Authorization: 'Bearer ' + pw.data.token };
+      const afterPw = [(await req('/api/shops/me/zalo', { headers: H2 })).data, (await req('/api/shops/me/telegram', { headers: H2 })).data];
+      const lifeOk = zClosed && admOk && left === 0 && afterPw.every((x) => x.linked === false && x.unlinkedReason === 'PASSWORD');
+      tg.setTransport(null);
+      zl.setTransport(null);
+
+      assert(
+        linkOk && sendOk && modeOk && tightOk && goneOk && quotaOk && contentOk && errOk && haltZ && hookOk && prodOk && lifeOk,
+        '195. V4.8.5: Zalo Bot alerts: private text from a person links with a Zalo-only code, ids kept as strings, repeats ignored, strangers get no answer; one alert per order on the chosen app, both only when asked; every message is counted, the last fifth of the monthly budget is kept for orders; 429 pauses the channel until Admin reopens it and waiting alerts move to Telegram once; 423 is retried once without the shop name; 503 retried, 422 ends the link, 401 stops the channel; webhook needs https, its secret and a passed verification, and production does not poll unless told to; pilot list, password change and restore cover Zalo'
+      );
+    }
+
+    const EXPECTED_ASSERTS = 195;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {
