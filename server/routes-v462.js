@@ -481,6 +481,8 @@ module.exports = function registerV462Routes(app, deps) {
     }
     for (const ch of require('./notify').channels) {
       const tg = ch.adminSummary(db);
+      // a channel this server does not use has nothing to report (a restore pauses Zalo even when it is off)
+      if (!tg.sending) continue;
       const L = ch.label;
       const T = ch.name.toUpperCase();
       if (tg.dead) system.push({ type: `${T}_FAILED`, severity: 'medium', detail: `${tg.dead} thông báo ${L} cho shop không gửi được (xem mục ${L})`, at: null });

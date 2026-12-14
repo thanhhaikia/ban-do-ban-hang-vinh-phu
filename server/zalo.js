@@ -20,7 +20,8 @@ const codeOf = (res) => {
   const d = (res && res.data) || {};
   const http = Number(res && res.status) || 0;
   if (http === 200 && d.ok === true) return 200;
-  return Number(d.error_code) || (http !== 200 ? http : 0);
+  const e = Number(d.error_code);
+  return e && e !== 200 ? e : http !== 200 ? http : 0;
 };
 const descOf = (res) => {
   const d = (res && res.data) || {};
@@ -55,7 +56,14 @@ const channel = notify.createChannel({
   hookPayload: (url, secret) => ({ url, secret_token: secret }),
   // the address is saved even when Zalo's own trial call to it failed, so that result is read too
   // result.verification.ok tells whether the address answered 2xx: required, not just "not false"
-  hookOk: (res, what) => ok(res) && (what !== 'setWebhook' || (!!res.data.result && !!res.data.result.verification && res.data.result.verification.ok === true)),
+  // (accepted with ok: true or outcome "webhook.ok"; refused when either says otherwise or both are missing)
+  hookOk: (res, what) => {
+    if (!ok(res)) return false;
+    if (what !== 'setWebhook') return true;
+    const v = (res.data.result && res.data.result.verification) || null;
+    if (!v || v.ok === false || (v.outcome != null && v.outcome !== 'webhook.ok')) return false;
+    return v.ok === true || v.outcome === 'webhook.ok';
+  },
   hookDetail: (res) => {
     const v = (res && res.data && res.data.result && res.data.result.verification) || null;
     return v ? `${String(v.outcome || '').slice(0, 40)} ${String(v.hint || '').slice(0, 160)}`.trim() : descOf(res) || 'thiếu kết quả verification';

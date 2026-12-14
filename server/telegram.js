@@ -17,7 +17,7 @@ const channel = notify.createChannel({
   // the numeric bot id is what a link is tied to; the username is what the shop is shown
   botInfo: (res) => (ok(res) && res.data.result && res.data.result.username ? { id: String(res.data.result.id || res.data.result.username), name: String(res.data.result.username) } : null),
   botLink: (username) => `https://t.me/${encodeURIComponent(username)}`,
-  authFail: (res) => res.status === 401 || res.status === 404,
+  authFail: (res) => [401, 404].includes(res.status) || [401, 404].includes(Number(res.data && res.data.error_code)),
   replyEveryMs: 3000,
   repliesPerHour: 600,
   hookPath: '/api/telegram/webhook',

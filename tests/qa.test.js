@@ -2645,7 +2645,7 @@ function assert(cond, msg) {
         if (method === 'deleteWebhook' || method === 'setWebhook') return { status: 200, data: { ok: true, result: true } };
         calls.push({ method, payload });
         const next = script.shift();
-        if (next === 'throw') throw new Error('network down');
+        if (next === 'throw') throw Object.assign(new Error('network down'), { cause: { code: 'ECONNREFUSED' } }); // refused before sending: retried
         return next || { status: 200, data: { ok: true, result: { message_id: calls.length } } };
       });
       const noAuthCode = await req('/api/shops/me/telegram/link-code', { method: 'POST' });
@@ -3151,9 +3151,13 @@ function assert(cond, msg) {
           f.calls.push({ method, payload });
           if (f.slow) await sleep(f.slow);
           if (method === 'getMe') return f.me;
+          if (method === 'setWebhook') f.hookUrl = payload.url;
           if (method === 'deleteWebhook' || method === 'setWebhook') return f.hook;
+          if (method === 'getWebhookInfo') return f.info || { status: 200, data: { ok: true, result: { url: f.hookUrl || '' } } };
           if (method === 'getUpdates') return empty;
-          return f.script.shift() || sentOk;
+          const nx = f.script.shift();
+          if (nx instanceof Error) throw nx;
+          return nx || sentOk;
         });
         f.n = (m) => f.calls.filter((c) => c.method === m).length;
         f.texts = () => f.calls.filter((c) => c.method === 'sendMessage').map((c) => c.payload.text);
@@ -3201,7 +3205,7 @@ function assert(cond, msg) {
       await tg.ensureBot(true);
       const s0 = T.n('sendMessage');
       const rBot = await tg.processOutbox();
-      const botOk = /không đúng/.test(otherBot[0].text) && notLinked && linkedA && rBot.sent === 0 && T.n('sendMessage') === s0 && rowOf('telegram', oBot).status === 'CANCELLED' && (await st('telegram')).linked === false && (await adm('telegram')).linkedShops === 0;
+      const botOk = /không đúng/.test(otherBot[0].text) && notLinked && linkedA && rBot.sent === 0 && T.n('sendMessage') === s0 && rowOf('telegram', oBot).status === 'DEAD' && rowOf('telegram', oBot).lastError === 'BOT_CHANGED' && (await st('telegram')).linked === false && (await adm('telegram')).linkedShops === 0;
       T.me = tgMe(7001, 'qa_siri_bot');
       await tg.ensureBot(true);
 
@@ -3572,7 +3576,7 @@ function assert(cond, msg) {
         Z6.me = zlMe('zbot-2', 'Siri Nono QA');
         await zl.ensureBot(true);
         await zl.processOutbox();
-        const botChOk = rowOf('zalo', oB).status === 'CANCELLED' && rowOf('zalo', oB).lastError === 'BOT_CHANGED' && !!rowOf('telegram', oB) && rowOf('telegram', oB).failoverOf === 'zalo';
+        const botChOk = rowOf('zalo', oB).status === 'CANCELLED' && rowOf('zalo', oB).lastError === 'BOT_CHANGED · FAILOVER' && !!rowOf('telegram', oB) && rowOf('telegram', oB).failoverOf === 'zalo';
 
         // a person's message without is_bot still links
         const noFlag = zl.applyUpdates([zlUpd('m-610', 'u-610', await code6('zalo'), { from: { id: 'u-610', display_name: 'Chủ shop' } })]);
@@ -3586,9 +3590,147 @@ function assert(cond, msg) {
           '196. V4.8.6: Zalo: an HTTP 200 without ok:true is never "sent", and one without a message id is neither resent, handed over nor requeued; a 503 on the bot recheck keeps the bot, a 401 stops it; a webhook Zalo could not reach (or did not confirm) keeps new and waiting alerts on Telegram; alerts handed to the other app are not requeued; nothing is handed to a chat linked after the order or onto an alert that already ended there; the last message of the month goes to one sender only; a changed bot hands its waiting alerts over; a person without is_bot links'
         );
       }
+      // ---- 197: V4.8.7 review fixes ----
+      {
+        const H7 = H2;
+        setMeta((m, d) => { const p = d.products.find((x) => x.id === pid); p.stockQty = 500; p.inStock = true; });
+        const st7 = async (c) => (await req('/api/shops/me/' + c, { headers: H7 })).data;
+        const code7 = async (c) => (await req('/api/shops/me/' + c + '/link-code', { method: 'POST', headers: H7 })).data.code;
+        const setMode7 = (mode) => req('/api/shops/me/alerts', { method: 'PUT', headers: H7, body: JSON.stringify({ mode }) });
+        const T7 = fake(tg, tgMe(7001, 'qa_siri_bot'), { status: 200, data: { ok: true, result: { message_id: 9 } } }, { status: 200, data: { ok: true, result: [] } });
+        const Z7 = fake(zl, zlMe('zbot-2', 'Siri Nono QA'), { status: 200, data: { ok: true, result: { message_id: 'zm-7' } } }, { status: 200, data: { ok: false, error_code: 408 } });
+        await tg.ensureBot(true);
+        await tg.setupUpdates(true);
+        await zl.ensureBot(true);
+        await zl.setupUpdates(true);
+        tg.applyUpdates([tgUpd(970001, 6071, await code7('telegram'))]);
+        zl.applyUpdates([zlUpd('m-700', 'u-700', await code7('zalo'))]);
+        await setMode7('zalo');
+        const linked7 = (await st7('zalo')).linked === true && (await st7('telegram')).linked === true;
+        const realNow = Date.now;
+
+        // no answer in time or a cut connection may have arrived: not sent again, not handed over, not requeued;
+        // a connection refused before sending is tried again
+        const sendOnce = async (ch, step) => {
+          const o = await order();
+          (ch === 'zalo' ? Z7 : T7).script = [step];
+          await (ch === 'zalo' ? zl : tg).processOutbox();
+          return o;
+        };
+        const oT = await sendOnce('zalo', Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        const oN = await sendOnce('zalo', new Error('socket hang up'));
+        const oC = await sendOnce('zalo', { status: 200, data: { ok: false, error_code: 200, result: { message_id: 'zm-x' } } });
+        const oU = await sendOnce('zalo', { status: 200, data: {} });
+        const oR = await sendOnce('zalo', Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
+        await req('/api/admin/zalo/requeue', { method: 'POST', headers: admH });
+        await zl.processOutbox();
+        const unsure = (o, re) => { const r = rowOf('zalo', o); return r.status === 'DEAD' && r.maybeSent === true && r.attempts === 1 && re.test(r.lastError) && !rowOf('telegram', o); };
+        const rR = rowOf('zalo', oR);
+        await setMode7('telegram');
+        const oG = await sendOnce('telegram', { status: 200, data: { ok: true, result: {} } });
+        const rG = rowOf('telegram', oG);
+        await setMode7('zalo');
+        const unsureOk = linked7 && unsure(oT, /UNSURE 0 TIMEOUT/) && unsure(oN, /UNSURE 0 NETWORK/) && unsure(oU, /UNSURE 200 unclear/) && rowOf('zalo', oC).status === 'PENDING' && rowOf('zalo', oC).attempts === 1 && rR.status === 'PENDING' && rR.attempts === 1 && !rR.maybeSent &&
+          rG.status === 'DEAD' && rG.maybeSent === true && !rowOf('zalo', oG);
+        setMeta((m, d) => { d.telegramOutbox.find((x) => x.id === rR.id).nextAt = new Date().toISOString(); });
+        await zl.processOutbox();
+        const retriedOk = rowOf('zalo', oR).status === 'SENT';
+
+        // after a restore Admin enters the month's count from the bot manager before Zalo sends again
+        setMeta((m) => { m.zaloPaused = { reason: 'RESTORED', since: new Date().toISOString(), detail: 'qa' }; });
+        const rs0 = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH, body: '{}' });
+        const rs1 = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH, body: JSON.stringify({ used: 'abc' }) });
+        const rs2 = await req('/api/admin/zalo/resume', { method: 'POST', headers: admH, body: JSON.stringify({ used: 12 }) });
+        const resumeLog = store.loadDb().auditLogs.find((l) => l.action === 'ZALO_RESUMED' && /used \d+ -> 12/.test(l.detail));
+        const resumeOk = rs0.status === 400 && rs0.data.code === 'ZALO_USED_REQUIRED' && rs1.status === 400 && rs2.status === 200 && rs2.data.quota.used === 12 && !rs2.data.paused && !!resumeLog;
+
+        // Admin asks for a check now; a Telegram 401 inside the body stops the bot like an HTTP 401
+        const rc = await req('/api/admin/zalo/recheck', { method: 'POST', headers: admH });
+        const rcLog = store.loadDb().auditLogs.find((l) => l.action === 'ZALO_RECHECK');
+        T7.me = { status: 200, data: { ok: false, error_code: 401, description: 'Unauthorized' } };
+        Date.now = () => realNow() + 11 * 60 * 1000;
+        const tgKeep = await tg.ensureBot();
+        Date.now = realNow;
+        const tgRefused = (await adm('telegram')).botError;
+        T7.me = tgMe(7001, 'qa_siri_bot');
+        await tg.ensureBot(true);
+        await tg.setupUpdates(true);
+        const adminOk = rc.status === 200 && rc.data.ready === true && rcLog && rcLog.detail === 'ready' && tgKeep === false && /getMe 200 Unauthorized/.test(String(tgRefused)) && (await adm('telegram')).ready === true;
+
+        // Zalo's setWebhook answer as documented (verification.ok and/or outcome "webhook.ok") is accepted;
+        // an outcome other than webhook.ok is refused
+        const prevB7 = process.env.PUBLIC_BASE_URL;
+        process.env.PUBLIC_BASE_URL = 'https://qa.example.vn';
+        process.env.ZALO_WEBHOOK_SECRET = 'qa-zalo-secret-0123456789';
+        const url7 = 'https://qa.example.vn/api/zalo/webhook';
+        const ver = (v) => ({ status: 200, data: { ok: true, result: { url: url7, updated_at: 1749538250568, verification: v } } });
+        Z7.hook = ver({ ok: true, url: url7, outcome: 'webhook.ok', hint: 'Your endpoint responded successfully.' });
+        const vOfficial = await zl.setupUpdates(true);
+        Z7.hook = ver({ url: url7, outcome: 'webhook.ok', hint: 'Your endpoint responded successfully.' });
+        const vOutcome = await zl.setupUpdates(true);
+        Z7.hook = ver({ url: url7, outcome: 'webhook.http.403', hint: 'rejected' });
+        const vBad = await zl.setupUpdates(true);
+        const vBadErr = (await adm('zalo')).hookError;
+        Z7.hook = ver({ ok: true, url: url7, outcome: 'webhook.ok', hint: 'ok' });
+        await zl.setupUpdates(true);
+        const verOk = vOfficial === true && vOutcome === true && vBad === false && /webhook\.http\.403 rejected/.test(String(vBadErr)) && (await adm('zalo')).ready === true;
+
+        // every 30 minutes the registered webhook is asked about: changed outside, it is registered again;
+        // no clear answer keeps it
+        const sw0 = Z7.n('setWebhook');
+        Z7.info = { status: 200, data: { ok: true, result: { url: 'https://other.example/hook' } } };
+        Date.now = () => realNow() + 31 * 60 * 1000;
+        const ttl1 = await zl.setupUpdates();
+        Date.now = realNow;
+        const sw1 = Z7.n('setWebhook');
+        Z7.info = { status: 0, data: { description: 'TIMEOUT' } };
+        Date.now = () => realNow() + 62 * 60 * 1000;
+        const ttl2 = await zl.setupUpdates();
+        Date.now = realNow;
+        Z7.info = null;
+        const ttlAdm = await adm('zalo');
+        const ttlOk = ttl1 === true && sw1 === sw0 + 1 && ttl2 === true && Z7.n('setWebhook') === sw1 && Z7.n('getWebhookInfo') >= 2 && ttlAdm.hookChanged >= 1 && ttlAdm.ready === true && !!ttlAdm.hookCheckedAt;
+
+        // the webhook takes nothing from a bot the service has not confirmed for 20 minutes, even while
+        // temporary errors keep it from being refused
+        const hookPost = () => req('/api/zalo/webhook', { method: 'POST', headers: { 'x-bot-api-secret-token': 'qa-zalo-secret-0123456789' }, body: JSON.stringify(zlUpd('m-790', 'u-790', 'xin chao')) });
+        const fresh = await hookPost();
+        Z7.me = { status: 503, data: { ok: false, error_code: 503, description: 'maintenance' } };
+        Date.now = () => realNow() + 11 * 60 * 1000;
+        await zl.ensureBot();
+        Date.now = () => realNow() + 22 * 60 * 1000;
+        await zl.ensureBot();
+        const staleHook = await hookPost();
+        Date.now = realNow;
+        Z7.me = zlMe('zbot-2', 'Siri Nono QA');
+        await zl.ensureBot(true);
+        const freshAgain = await hookPost();
+        const freshOk = fresh.status === 200 && staleHook.status === 503 && freshAgain.status === 200;
+        delete process.env.ZALO_WEBHOOK_SECRET;
+        if (prevB7 === undefined) delete process.env.PUBLIC_BASE_URL; else process.env.PUBLIC_BASE_URL = prevB7;
+        Z7.hook = { status: 200, data: { ok: true, result: true } };
+        await zl.setupUpdates(true);
+
+        // another bot with nowhere to hand the alert to: kept as failed for Admin, not silently cancelled
+        setMeta((m, d) => { d.telegramLinks = d.telegramLinks.filter((l) => (l.channel || 'telegram') !== 'telegram'); });
+        const oX = await order();
+        Z7.me = zlMe('zbot-3', 'Siri Nono QA');
+        await zl.ensureBot(true);
+        await zl.processOutbox();
+        const rX = rowOf('zalo', oX);
+        const keepOk = rX.status === 'DEAD' && rX.lastError === 'BOT_CHANGED' && !rowOf('telegram', oX) && (await adm('zalo')).failures.some((f) => f.orderCode === oX.data.order.orderCode);
+
+        tg.setTransport(null);
+        zl.setTransport(null);
+        if (process.env.QA_DBG || !(unsureOk && retriedOk && resumeOk && adminOk && verOk && ttlOk && freshOk && keepOk)) console.log('DBG197', JSON.stringify({ unsureOk, retriedOk, resumeOk, adminOk, verOk, ttlOk, freshOk, keepOk, rs2q: rs2.data.quota, resumeLog, rc: rc.status, rcReady: rc.data.ready, rcLog, tgKeep, tgRefused, rs0: rs0.data, rs2: rs2.status, vBadErr, sw0, sw1, ttlAdm: { c: ttlAdm.hookChanged, r: ttlAdm.ready }, fresh: fresh.status, staleHook: staleHook.status, rX }));
+        assert(
+          unsureOk && retriedOk && resumeOk && adminOk && verOk && ttlOk && freshOk && keepOk,
+          '197. V4.8.7: a send that may have arrived (timeout, cut connection, unclear HTTP 200, accepted without message id, on Zalo and Telegram) is neither resent, handed over nor requeued, while a refused connection is retried; Admin enters the month\'s Zalo count to resume after a restore (audited) and can recheck bot and webhook; a 401 in a Telegram body stops the bot; Zalo\'s documented setWebhook answer is accepted and other outcomes refused; the webhook is re-asked every 30 minutes and registered again when changed outside; the webhook refuses updates when the bot has not been confirmed for 20 minutes; an alert of a replaced bot with no other app stays failed for Admin'
+        );
+      }
     }
 
-    const EXPECTED_ASSERTS = 196;
+    const EXPECTED_ASSERTS = 197;
     if (passedCount !== EXPECTED_ASSERTS) throw new Error(`ASSERT COUNT MISMATCH: ${passedCount} passed, expected ${EXPECTED_ASSERTS}`);
     console.log(`=== ALL ${passedCount}/${EXPECTED_ASSERTS} SELF-CONTAINED P0 QA TESTS PASSED ===`);
   } finally {

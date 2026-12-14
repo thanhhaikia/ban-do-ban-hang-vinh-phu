@@ -2,6 +2,33 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.7
+
+Sửa các lỗi B, C, D nêu ở V4.8.6 cho thông báo Zalo/Telegram. Vẫn chỉ kiểm bằng bot giả lập, chưa gửi tin thật.
+
+**Tin có thể đã tới: không gửi lại (sửa sai lệch giữa code và ghi chú V4.8.6)**
+- Không trả lời kịp, mất kết nối giữa chừng, HTTP 200 không nói rõ được/không được, hoặc nhận tin mà không trả mã tin nhắn (cả Zalo và Telegram): ghi "có thể đã tới", không gửi lại, không chuyển sang ứng dụng kia, Admin không đưa lại hàng chờ. Shop vẫn thấy đơn trong Kênh Chủ Shop.
+- Chỉ lỗi chắc chắn chưa gửi đi (từ chối kết nối, không tìm thấy máy chủ, HTTP 5xx, `ok: false`) mới được thử lại.
+- Zalo trả `error_code: 200` kèm `ok: false` không còn bị tính là đã gửi.
+
+**Webhook**
+- Kết quả `setWebhook` của Zalo được chấp nhận khi `verification.ok` là `true` hoặc `verification.outcome` là `webhook.ok` (đúng mẫu trong tài liệu Zalo); `ok: false` hoặc outcome khác thì từ chối, Admin thấy outcome và gợi ý của Zalo.
+- Webhook đã đăng ký được hỏi lại 30 phút một lần (`getWebhookInfo`). Bị đổi hoặc xóa bên ngoài thì đăng ký lại ngay, `/admin` đếm số lần; không hỏi được thì giữ nguyên và hỏi lại sau 1 phút.
+- Webhook chỉ tính là sẵn sàng cho đúng bot đã đăng ký nó.
+- Webhook từ chối tin khi bot chưa được nhà cung cấp xác nhận trong 20 phút (lỗi tạm thời không còn kéo dài hạn xác nhận). Gọi webhook sai khóa bí mật có giới hạn tần suất riêng.
+- `/admin` có nút "Kiểm tra lại bot và webhook" (ghi nhật ký `*_RECHECK`) và hiện lần kiểm webhook gần nhất.
+
+**Bot, hạn mức, đổi bot**
+- Telegram trả mã lỗi 401/404 trong nội dung (không chỉ mã HTTP) cũng dừng kênh. Dừng kênh xong không hỏi `getMe` thêm lần nữa.
+- Mở lại Zalo sau khôi phục dữ liệu: Admin phải nhập số tin đã dùng trong tháng (xem trong Zalo Bot Manager); khi tạm dừng vì hạn mức thì có thể sửa số này. Ghi nhật ký số cũ → số mới.
+- Đổi bot: tin đang chờ chỉ bị hủy khi đã chuyển được sang ứng dụng kia; không chuyển được thì giữ là "lỗi" (`BOT_CHANGED`) để Admin thấy.
+- Kết quả hỏi tin (`getUpdates`) của bot cũ không còn làm tính lỗi cho bot mới; Telegram yêu cầu chờ lâu được tôn trọng tới 24 giờ.
+- Hộp thư Admin bỏ qua kênh máy chủ không dùng (khôi phục dữ liệu không còn báo "Zalo tạm dừng" khi Zalo chưa bật).
+
+**Kiểm thử**: thêm test 197 (gửi không chắc chắn, mẫu `setWebhook` chính thức, hỏi lại webhook, hạn xác nhận bot, nhập số tin khi mở lại, đổi bot không có ứng dụng dự phòng). Test 189 dùng lỗi "từ chối kết nối" cho trường hợp thử lại.
+
+**Chưa làm**: phân biệt 429 quá tải chung với hết hạn mức tháng của Zalo (cần phản hồi thật); ràng buộc duy nhất ở mức database; chạy nhiều máy chủ.
+
 ## V4.8.6
 
 Sửa các lỗi B, C, D nêu ở V4.8.5 cho thông báo Zalo/Telegram. Vẫn chỉ kiểm bằng bot giả lập, chưa gửi tin thật.

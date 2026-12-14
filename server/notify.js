@@ -30,6 +30,7 @@ const HTTP_TIMEOUT_MS = 8000;
 const SEEN_KEEP_MS = 8 * 24 * 3600 * 1000;
 const SEEN_MAX = 1000;
 const RECHECK_MS = 10 * 60 * 1000;
+const HOOK_RECHECK_MS = 30 * 60 * 1000;
 const MAX_COOLDOWN_MS = 24 * 3600 * 1000;
 // what a restore makes the server forget about a bot; the month's message count is kept (it can only be too low)
 const META_KEYS = ['SeenUpdates', 'LastUpdateId', 'LastUpdateAt', 'PollError', 'CooldownUntil', '429', 'Paused'];
@@ -126,7 +127,11 @@ function createChannel(a) {
     try {
       return (await httpCall(method, payload)) || { status: 0, data: { description: 'NO_RESPONSE' } };
     } catch (err) {
-      return { status: 0, data: { description: err && err.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK' } };
+      // refused before anything was sent (no route, no such host, connection refused): safe to try again.
+      // Anything else (no answer in time, connection cut) may have reached the service.
+      const code = String((err && err.cause && err.cause.code) || (err && err.code) || '');
+      const notSent = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(code);
+      return { status: 0, data: { description: err && err.name === 'AbortError' ? 'TIMEOUT' : notSent ? 'NOT_SENT' : 'NETWORK' } };
     }
   }
 
@@ -134,8 +139,9 @@ function createChannel(a) {
   // The bot name shown to shops comes from the service (getMe), never from configuration alone: a wrong
   // name would send shops, and their one-time codes, to somebody else's bot.
   const errText = (res) => (a.errText ? a.errText(res) : `${res.status} ${String((res.data && res.data.description) || '')}`.trim());
-  let bot = { id: null, username: null, checkedAt: 0, error: null };
-  let hookState = { ok: false, error: null, checkedAt: 0 };
+  // verifiedAt: the last time the service itself confirmed the bot (checkedAt also moves when it could not be asked)
+  let bot = { id: null, username: null, checkedAt: 0, verifiedAt: 0, error: null };
+  let hookState = { ok: false, error: null, checkedAt: 0, botId: null };
   // one getMe at a time: callers that arrive together share its answer
   let botP = null;
   const ensureBot = (force) => botP || (botP = checkBot(force).finally(() => { botP = null; }));
@@ -148,7 +154,7 @@ function createChannel(a) {
       const again = await safeCall('getMe', {});
       const who = a.botInfo(again);
       if (who && String(who.id) === bot.id) {
-        bot.checkedAt = Date.now();
+        Object.assign(bot, { checkedAt: Date.now(), verifiedAt: Date.now(), username: who.name });
         return true;
       }
       // only "token refused / no such bot" or another bot ends what is known; anything else (maintenance,
@@ -159,6 +165,7 @@ function createChannel(a) {
         return true;
       }
       halt(who ? 'getMe: token này thuộc bot khác' : `getMe ${errText(again)}`);
+      if (!who) return false;
       bot.checkedAt = 0;
     }
     if (!force && Date.now() - bot.checkedAt < 55 * 1000) return false;
@@ -176,9 +183,9 @@ function createChannel(a) {
       bot = { id: null, username: null, checkedAt: bot.checkedAt, error: `${ENV}_BOT_USERNAME khác với bot của ${ENV}_BOT_TOKEN` };
       return false;
     }
-    bot = { id: String(info.id), username: name, checkedAt: bot.checkedAt, error: null };
+    bot = { id: String(info.id), username: name, checkedAt: bot.checkedAt, verifiedAt: Date.now(), error: null };
     // another bot now: what the old one had queued goes to the shop's other app (see stale())
-    if (before && before !== bot.id) hookState = { ok: false, error: null, checkedAt: 0 };
+    if (before && before !== bot.id) hookState = { ok: false, error: null, checkedAt: 0, botId: null };
     return true;
   }
 
@@ -186,7 +193,19 @@ function createChannel(a) {
   // Only ever called for a bot that getMe has confirmed.
   async function setupUpdates(force) {
     if (!bot.username) return false;
-    if (!force && hookState.ok) return true;
+    if (!force && hookState.ok && hookState.botId === bot.id) {
+      // a registered webhook is asked about every 30 minutes (getWebhookInfo): changed or removed from outside,
+      // it is registered again at once; no clear answer keeps it and asks again in a minute
+      if (!webhookSecret() || Date.now() - hookState.checkedAt < HOOK_RECHECK_MS) return true;
+      const info = await safeCall('getWebhookInfo', {});
+      const url = info.status === 200 && info.data && info.data.ok === true && info.data.result ? String(info.data.result.url || '') : null;
+      if (url === null || url === `${baseUrl()}${a.hookPath}`) {
+        hookState.checkedAt = url === null ? Date.now() - HOOK_RECHECK_MS + 60 * 1000 : Date.now();
+        return true;
+      }
+      hookState = { ok: false, error: `webhook đã bị đổi hoặc xóa bên ngoài (${url.slice(0, 80) || 'trống'}), đang đăng ký lại`, checkedAt: 0, botId: null };
+      hookChanged += 1;
+    }
     if (!force && Date.now() - hookState.checkedAt < 55 * 1000) return false;
     const secret = webhookSecret();
     const at = Date.now();
@@ -209,14 +228,14 @@ function createChannel(a) {
     const ok = a.hookOk(res, what);
     // the bot was refused or replaced meanwhile: this answer is about the old one
     if (bot.id !== idAtStart) return false;
-    hookState = { ok, checkedAt: at, error: ok ? null : `${what} ${(a.hookDetail && secret && res.status === 200 ? a.hookDetail(res) : errText(res)).slice(0, 200)}` };
+    hookState = { ok, checkedAt: at, botId: ok ? bot.id : null, error: ok ? null : `${what} ${(a.hookDetail && secret && res.status === 200 && res.data && res.data.ok === true ? a.hookDetail(res) : errText(res)).slice(0, 200)}` };
     return ok;
   }
   // nothing is sent and nothing is polled before both steps succeeded; each is retried about once a minute
   // one check at a time: callers that arrive together share its answer
   let readyP = null;
   const ready = () => readyP || (readyP = (async () => (await ensureBot()) && (await setupUpdates()))().finally(() => { readyP = null; }));
-  const isReady = () => canSend() && !!bot.username && hookState.ok;
+  const isReady = () => canSend() && !!bot.username && hookState.ok && hookState.botId === bot.id;
 
   // ---- linking ----
   function createLinkCode(db, shopId) {
@@ -448,8 +467,8 @@ function createChannel(a) {
   }
   // the service no longer accepts this bot (token revoked, wrong address): stop everything until getMe passes again
   function halt(why) {
-    bot = { id: null, username: null, checkedAt: Date.now(), error: why };
-    hookState = { ok: false, error: null, checkedAt: 0 };
+    bot = { id: null, username: null, checkedAt: Date.now(), verifiedAt: 0, error: why };
+    hookState = { ok: false, error: null, checkedAt: 0, botId: null };
   }
 
   // The one place a message leaves the server (alerts, test messages, answers). What the service says about
@@ -466,10 +485,15 @@ function createChannel(a) {
       saveDb(db);
     }
     const res = await safeCall('sendMessage', a.sendPayload(chatId, text));
-    const r = a.classify(res);
-    // no answer in time: the service may have it
-    if (res.status === 0 && /TIMEOUT/.test(String(res.data && res.data.description))) r.unsure = true;
-    const err = (a.errText ? a.errText(res) : `${res.status} ${String(r.desc || '')}`.trim()).slice(0, 140);
+    let r = a.classify(res);
+    // May have arrived: no answer in time, connection cut, an HTTP 200 that says neither yes nor no, or a yes
+    // without a message id. Such an alert is not sent again, handed over or requeued (no double alerts);
+    // the shop still has it in the shop channel and Admin sees it marked.
+    const how = String((res.data && res.data.description) || '');
+    if ((res.status === 0 && how !== 'NOT_SENT') || (res.status === 200 && r.kind === 'retry' && !(res.data && res.data.ok === false)) || (r.kind === 'sent' && r.messageId == null)) {
+      r = { kind: 'unsure', desc: res.status === 0 ? how : r.kind === 'sent' ? 'no message_id' : 'unclear answer' };
+    }
+    const err = (r.kind === 'unsure' ? `${res.status} ${r.desc}` : a.errText ? a.errText(res) : `${res.status} ${String(r.desc || '')}`.trim()).slice(0, 140);
     if (r.kind === 'rate' || r.kind === 'quota') {
       const db = loadDb();
       db.meta = db.meta || {};
@@ -524,8 +548,10 @@ function createChannel(a) {
         }
         const why = stale(db, m);
         if (why) {
-          if (why === 'BOT_CHANGED') giveUp(db, m);
-          close(m, 'CANCELLED', why);
+          // another bot: handed to the other app, or kept as failed for Admin when it could not be
+          const moved = why === 'BOT_CHANGED' && giveUp(db, m);
+          if (why === 'BOT_CHANGED') close(m, moved ? 'CANCELLED' : 'DEAD', moved ? 'BOT_CHANGED · FAILOVER' : 'BOT_CHANGED');
+          else close(m, 'CANCELLED', why);
           out.cancelled += 1;
           continue;
         }
@@ -549,8 +575,9 @@ function createChannel(a) {
         // the shop may have been suspended or unlinked a moment ago
         const why = stale(db, m);
         if (why) {
-          if (why === 'BOT_CHANGED') giveUp(db, m);
-          Object.assign(m, { status: 'CANCELLED', lastError: why, leaseUntil: null, updatedAt: nowIso() });
+          const moved = why === 'BOT_CHANGED' && giveUp(db, m);
+          if (why === 'BOT_CHANGED') Object.assign(m, { status: moved ? 'CANCELLED' : 'DEAD', lastError: moved ? 'BOT_CHANGED · FAILOVER' : 'BOT_CHANGED', leaseUntil: null, updatedAt: nowIso() });
+          else Object.assign(m, { status: 'CANCELLED', lastError: why, leaseUntil: null, updatedAt: nowIso() });
           out.cancelled += 1;
           saveDb(db);
           continue;
@@ -570,7 +597,6 @@ function createChannel(a) {
           if (['rate', 'quota', 'halt', 'held'].includes(r.kind)) break;
           continue;
         }
-        if (r.unsure) m.maybeSent = true;
         const linkNow = linkOf(db, m.shopId);
         const sameLink = !!linkNow && linkNow.chatId === sentTo.chatId && ver(linkNow) === sentTo.version;
         const dead = (why2) => {
@@ -666,6 +692,7 @@ function createChannel(a) {
 
   let polling = false;
   // after failed polls the next one waits: as told (429 retry_after), else 5 s doubling up to 10 minutes
+  let hookChanged = 0;
   let pollFails = 0;
   let pollWaitUntil = 0;
   async function pollOnce() {
@@ -676,16 +703,16 @@ function createChannel(a) {
       const askedFor = bot.id;
       const res = await safeCall('getUpdates', a.pollRequest(loadDb().meta || {}));
       const p = a.pollResult(res);
+      // the bot changed or was refused while the answer was on its way: neither its updates nor its errors count
+      if (bot.id !== askedFor) return 0;
       pollFails = p.ok ? 0 : pollFails + 1;
       // (one failure on its own is retried at the normal pace)
-      pollWaitUntil = p.ok ? 0 : Date.now() + (p.wait ? Math.min(p.wait, 3600) * 1000 : pollFails < 2 ? 0 : Math.min(10 * 60 * 1000, 5000 * 2 ** Math.min(pollFails - 2, 7)));
+      pollWaitUntil = p.ok ? 0 : Date.now() + (p.wait ? Math.min(p.wait, 24 * 3600) * 1000 : pollFails < 2 ? 0 : Math.min(10 * 60 * 1000, 5000 * 2 ** Math.min(pollFails - 2, 7)));
       // e.g. 401 (token revoked) or 409 (a webhook is still registered): linking is dead until fixed, so Admin must see it
       notePollError(p.ok ? null : errText(res).slice(0, 140));
-      // the bot changed or was refused while the answer was on its way: what it brought is not for this bot
-      if (bot.id !== askedFor) return 0;
       // a webhook is registered after all: set the update channel up again on the next round
       if (!p.ok && p.resetHook) hookState = { ok: false, error: null, checkedAt: 0 };
-      if (!p.ok && p.halt) halt(`getUpdates ${res.status}`);
+      if (!p.ok && p.halt) halt(`getUpdates ${errText(res).slice(0, 120)}`);
       if (!p.list.length) return 0;
       for (const r of applyUpdates(p.list)) await sendReply(r);
       return p.list.length;
@@ -716,6 +743,9 @@ function createChannel(a) {
       // botError: either step failed; hookError tells the two apart
       botError: canSend() ? bot.error || hookState.error || null : null,
       hookError: canSend() ? hookState.error || null : null,
+      // webhook: when it was last registered or confirmed, and how often it had been changed from outside
+      hookCheckedAt: webhookSecret() && hookState.ok ? new Date(hookState.checkedAt).toISOString() : null,
+      hookChanged,
       pollError: (!webhookSecret() && meta[mk('PollError')]) || null,
       cooldownUntil: cooling(db) ? meta[mk('CooldownUntil')] : null,
       mode: webhookSecret() ? 'webhook' : 'polling',
@@ -741,6 +771,7 @@ function createChannel(a) {
     audit = recordAuditLog;
     const linkLimiter = createRateLimiter(Number(env('LINK_LIMIT')) || 10, 15 * 60 * 1000);
     const hookLimiter = createRateLimiter(600, 60 * 1000);
+    const badHookLimiter = createRateLimiter(60, 60 * 1000);
     const lastTest = new Map();
     const testEveryMs = a.testEveryMs || 60 * 1000;
     const testsToday = new Map();
@@ -811,10 +842,33 @@ function createChannel(a) {
     app.post(`/api/admin/${NAME}/resume`, requireAdmin, (req, res) => {
       const db = loadDb();
       db.meta = db.meta || {};
-      if (!pausedInfo(db) && !cooling(db)) return res.status(409).json({ error: `Kênh ${a.label} không ở trạng thái tạm dừng.`, code: `${ENV}_NOT_PAUSED` });
+      const was = pausedInfo(db);
+      if (!was && !cooling(db)) return res.status(409).json({ error: `Kênh ${a.label} không ở trạng thái tạm dừng.`, code: `${ENV}_NOT_PAUSED` });
+      // the month's count as the service shows it (Zalo Bot Manager): required after a restore, optional otherwise
+      const body = req.body || {};
+      const given = body.used;
+      const has = given !== undefined && given !== null && given !== '';
+      if (a.quota && (has || (was && was.reason === 'RESTORED'))) {
+        if (!has || !Number.isSafeInteger(Number(given)) || Number(given) < 0 || Number(given) > 10000000 || typeof given === 'boolean') {
+          return res.status(400).json({ error: `Nhập số tin ${a.label} đã dùng trong tháng này (số nguyên từ 0), xem trong trang quản lý bot.`, code: `${ENV}_USED_REQUIRED` });
+        }
+      }
+      const before = quotaOf(db).used;
+      if (a.quota && has) db.meta[mk('Quota')] = { month: monthNow(), used: Number(given) };
       db.meta[mk('Paused')] = null;
       db.meta[mk('CooldownUntil')] = null;
-      recordAuditLog(db, { actor: 'admin', action: `${ENV}_RESUMED`, detail: 'by admin' });
+      recordAuditLog(db, { actor: 'admin', action: `${ENV}_RESUMED`, detail: a.quota && has ? `by admin; used ${before} -> ${Number(given)}` : 'by admin' });
+      saveDb(db);
+      res.json(adminSummary(db));
+    });
+
+    // Admin asks for the bot and the webhook to be checked now (getMe, then setWebhook / deleteWebhook)
+    app.post(`/api/admin/${NAME}/recheck`, requireAdmin, async (req, res) => {
+      if (!canSend()) return res.status(409).json({ error: `Kênh ${a.label} chưa bật.`, code: `${ENV}_NOT_CONFIGURED` });
+      await ensureBot(true);
+      const ok = bot.username ? await setupUpdates(true) : false;
+      const db = loadDb();
+      recordAuditLog(db, { actor: 'admin', action: `${ENV}_RECHECK`, detail: ok ? 'ready' : String(bot.error || hookState.error || 'not ready').slice(0, 120) });
       saveDb(db);
       res.json(adminSummary(db));
     });
@@ -846,7 +900,8 @@ function createChannel(a) {
       const given = String(req.headers[a.hookHeader] || '');
       const x = crypto.createHash('sha256').update(given).digest();
       const y = crypto.createHash('sha256').update(secret).digest();
-      if (!secret || !enabled() || !crypto.timingSafeEqual(x, y)) return res.status(404).json({ error: 'Không tìm thấy API endpoint.' });
+      // calls without the secret have a small limit of their own
+      if (!secret || !enabled() || !crypto.timingSafeEqual(x, y)) return badHookLimiter(req, res, () => res.status(404).json({ error: 'Không tìm thấy API endpoint.' }));
       return next();
     };
     app.post(a.hookPath, hookSecretOk, hookLimiter, (req, res) => {
@@ -854,7 +909,7 @@ function createChannel(a) {
       // is asked to come back later. The update channel itself may still be being set up: some services call
       // this address once while they register it.
       // The bot must also have been confirmed recently (getMe is asked again every 10 minutes).
-      if (!bot.id || bot.error || !canSend() || Date.now() - bot.checkedAt > 2 * RECHECK_MS) return res.status(503).json({ ok: false });
+      if (!bot.id || bot.error || !canSend() || Date.now() - bot.verifiedAt > 2 * RECHECK_MS) return res.status(503).json({ ok: false });
       const replies = applyUpdates([req.body || {}]);
       res.json({ ok: true });
       replies.reduce((p, r) => p.then(() => sendReply(r)), Promise.resolve());
