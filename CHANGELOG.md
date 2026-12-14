@@ -2,6 +2,16 @@
 
 Mỗi phiên bản đều có Git tag và GitHub Release cùng tên.
 
+## V4.8.1
+
+Đóng kín thời hạn mã theo dõi đơn theo góp ý của B, C, D ở V4.8.0 (D chưa duyệt V4.8.0 vì hai điểm đầu).
+
+- **Mở ví điểm bằng đơn cũ (D, C)**: mã theo dõi đã hết hạn không còn mở được ví điểm. Khách vẫn mở ví bằng OTP số điện thoại.
+- **Cách tính thời hạn (B, C, D)**: chỉ đọc các mốc thời gian do máy chủ ghi (lịch sử trạng thái, thanh toán, hoàn tiền, khiếu nại). Ghi chú, địa chỉ, tên món do khách hoặc shop gõ không còn kéo dài được thời hạn. Đơn đã đóng mà không có mốc thời gian đọc được, hoặc có trạng thái lạ, được coi là hết hạn. `TRACKING_TOKEN_DAYS` phải là số nguyên 1–3650, sai thì dùng 90.
+- **Thông báo trực tiếp của khách (C)**: kết nối đang mở tự đóng khi mã theo dõi hết hạn. Phần này chưa có test tự động.
+
+QA 188/188 và 10/10 test trình duyệt, 3 lần liên tiếp.
+
 ## V4.8.0
 
 Ba mục gia cố B, C, D thống nhất, cùng các lỗi nhỏ của V4.7.10.

@@ -2,29 +2,33 @@
 
 /**
  * The customer's tracking token (kept on the device that placed the order) stops working
- * TRACKING_TOKEN_DAYS days (default 90) after the last thing that happened on a closed order.
+ * TRACKING_TOKEN_DAYS days (whole number 1-3650, default 90) after the last thing that happened on a closed order.
  * Open orders and orders with an open dispute never expire. Shop and Admin logins are not affected.
  */
-const CLOSED = ['COMPLETED', 'CANCELLED', 'REJECTED'];
+const OPEN = ['PENDING', 'CONFIRMED', 'SHIPPING', 'REQUESTED', 'QUOTED', 'ACCEPTED', 'BUYING', 'DELIVERING'];
 const DAY_MS = 24 * 60 * 60 * 1000;
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+// timestamps the server itself writes; text typed by a customer or a shop is never read as a date
+const STAMP_KEYS = new Set(['createdAt', 'updatedAt', 'at', 'paidAt', 'customerConfirmedAt', 'customerConfirmedPaidAt', 'refundedFullyAt', 'paymentRevokedAt', 'openedAt', 'resolvedAt', 'quotedAt', 'requestedAt', 'rejectedAt', 'markedAt', 'recordedAt', 'verifiedAt', 'releasedAt']);
+const SKIP = new Set(['items', 'shop', 'voucher', 'vietqr']);
 
 function tokenDays() {
-  const n = Number(process.env.TRACKING_TOKEN_DAYS);
-  return Number.isFinite(n) && n >= 1 ? n : 90;
+  const raw = String(process.env.TRACKING_TOKEN_DAYS || '').trim();
+  const n = Number(raw);
+  return /^\d{1,4}$/.test(raw) && n >= 1 && n <= 3650 ? n : 90;
 }
 
-// newest timestamp anywhere on the record (status history, payments, refunds, dispute), never in the future
+// newest server-written timestamp on the record (status history, payments, refunds, dispute), never in the future
 function lastActivity(rec, now) {
   let latest = 0;
   const walk = (v, depth) => {
-    if (typeof v === 'string') {
-      if (v.length <= 30 && ISO.test(v)) {
-        const t = Date.parse(v);
-        if (t <= now && t > latest) latest = t;
-      }
-    } else if (v && typeof v === 'object' && depth < 6) {
-      for (const k of Object.keys(v)) walk(v[k], depth + 1);
+    if (!v || typeof v !== 'object' || depth > 5) return;
+    for (const k of Object.keys(v)) {
+      const x = v[k];
+      if (typeof x === 'string') {
+        if (!STAMP_KEYS.has(k) || x.length > 40) continue;
+        const t = Date.parse(x);
+        if (Number.isFinite(t) && t <= now && t > latest) latest = t;
+      } else if (!SKIP.has(k)) walk(x, depth + 1);
     }
   };
   walk(rec, 0);
@@ -33,11 +37,11 @@ function lastActivity(rec, now) {
 
 function trackingLive(rec, now = Date.now()) {
   if (!rec) return false;
-  if (!CLOSED.includes(rec.status)) return true;
+  if (OPEN.includes(rec.status)) return true;
   if (rec.dispute && rec.dispute.status === 'OPEN') return true;
+  // anything that is not a known open status counts as closed; a closed record without a readable date is expired
   const last = lastActivity(rec, now);
-  if (!last) return true; // no readable date on an old record: it is not locked out by guesswork
-  return now - last <= tokenDays() * DAY_MS;
+  return last > 0 && now - last <= tokenDays() * DAY_MS;
 }
 
 // One answer for "no such order", "wrong token" and "token expired": the reply never tells which order codes exist.

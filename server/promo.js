@@ -280,6 +280,8 @@ function verifyLoyaltyProof(db, shopId, phone, proof) {
   // Only an order that was actually handed over and paid proves the phone belongs to the
   // requester; a fresh order typed with someone else's phone must not open their wallet.
   if (order.status !== 'COMPLETED' || order.paymentStatus !== 'PAID') return false;
+  // an expired tracking token no longer opens the points wallet either (phone OTP still does)
+  if (!require('./utils/tracking').trackingLive(order)) return false;
   return safeEqual(proof.trackingToken, order.trackingToken);
 }
 

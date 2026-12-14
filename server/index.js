@@ -2755,6 +2755,15 @@ app.get('/api/notifications/stream', sseStreamLimiter, (req, res) => {
         unregisterSseClient(channelKey, res);
         return res.end();
       }
+      if (recipientType === 'CUSTOMER') {
+        // the customer's stream ends when the tracking token of the order expires
+        const o = findOrderByCodeOrId(loadDb(), recipientId);
+        if (!o || !tracking.trackingLive(o)) {
+          clearInterval(heartbeat);
+          unregisterSseClient(channelKey, res);
+          return res.end();
+        }
+      }
       if (sseTv !== null) {
         const s = loadDb().shops.find((x) => `SHOP:${x.id}` === channelKey);
         if (!s || s.active === false || ['suspended', 'rejected'].includes(s.verificationStatus) || !shopTokenUsable(s, { tv: sseTv })) {

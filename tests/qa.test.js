@@ -2543,6 +2543,26 @@ function assert(cond, msg) {
       } finally {
         Date.now = realNow;
       }
+      const recent = new Date(realNow() - 2 * 86400000).toISOString();
+      const P = require('../server/promo');
+      const paid = Object.assign({}, closed, { status: 'COMPLETED', paymentStatus: 'PAID', customerPhone: '0911000187' });
+      const proofDb = { orders: [paid] };
+      const proof = { orderCode: paid.orderCode, trackingToken: paid.trackingToken };
+      const proofLive = P.verifyLoyaltyProof(proofDb, paid.shopId, '0911000187', proof);
+      let proofLate;
+      try {
+        Date.now = () => realNow() + 91 * 86400000;
+        proofLate = P.verifyLoyaltyProof(proofDb, paid.shopId, '0911000187', proof);
+      } finally {
+        Date.now = realNow;
+      }
+      const daysFor = (v) => {
+        process.env.TRACKING_TOKEN_DAYS = v;
+        const d = T.tokenDays();
+        delete process.env.TRACKING_TOKEN_DAYS;
+        return d;
+      };
+      const daysOk = daysFor('30') === 30 && daysFor('0') === 90 && daysFor('1.5') === 90 && daysFor('99999') === 90 && daysFor('abc') === 90 && T.tokenDays() === 90;
       const same = (r) => r.status === 404 && JSON.stringify(r.data) === JSON.stringify(T.NOT_FOUND);
       const old = new Date(realNow() - 200 * 86400000).toISOString();
       assert(
@@ -2551,8 +2571,15 @@ function assert(cond, msg) {
           T.trackingLive({ status: 'COMPLETED', createdAt: old, dispute: { status: 'OPEN', openedAt: old } }) === true &&
           T.trackingLive({ status: 'COMPLETED', createdAt: old, refunds: [{ at: new Date(realNow() - 5 * 86400000).toISOString() }] }) === true &&
           T.trackingLive({ status: 'CANCELLED', createdAt: old, note: new Date(realNow() + 9e9).toISOString() }) === false &&
-          T.trackingLive({ status: 'SHIPPING', createdAt: old }) === true,
-        '187. V4.8.0: tracking token of a closed order expires after 90 quiet days; unknown order, wrong token and expired token get the identical 404; open orders and open disputes never expire'
+          T.trackingLive({ status: 'SHIPPING', createdAt: old }) === true &&
+          // V4.8.1: fail closed, and only server-written timestamps count
+          T.trackingLive({ status: 'COMPLETED' }) === false &&
+          T.trackingLive({ createdAt: old }) === false &&
+          T.trackingLive({ status: 'SOMETHING_ELSE', createdAt: old }) === false &&
+          T.trackingLive({ status: 'COMPLETED', createdAt: old, note: recent, customerNote: recent, items: [{ note: recent, at: recent }], shop: { updatedAt: recent } }) === false &&
+          T.trackingLive({ status: 'COMPLETED', createdAt: old, history: [{ at: recent.replace('Z', '+00:00') }] }) === true &&
+          proofLive === true && proofLate === false && daysOk,
+        '187. V4.8.0: tracking token of a closed order expires after 90 quiet days; unknown order, wrong token and expired token get the identical 404; open orders and open disputes never expire; only server timestamps count, records without one are expired, the points-wallet proof expires too'
       );
     }
 
