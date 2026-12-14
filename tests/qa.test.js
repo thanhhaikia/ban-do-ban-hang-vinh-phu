@@ -2929,7 +2929,7 @@ function assert(cond, msg) {
       await tg.ensureBot(true);
       const botOk = wrongBot.status === 503 && wrongBot.data.code === 'TELEGRAM_BOT_UNVERIFIED' && /TELEGRAM_BOT_USERNAME/.test(admWrong.botError) && okBot.status === 201 && okBot.data.botUsername === 'qa_siri_bot' && deadToken.status === 503;
 
-      tg.applyUpdates([{ update_id: 910001, message: { chat: { id: 333, type: 'private' }, text: okBot.data.code } }]);
+      tg.applyUpdates([{ update_id: 910001, message: { chat: { id: 771100553, type: 'private' }, text: okBot.data.code } }]);
 
       // sending switched off: the order goes through and nothing is queued for later
       process.env.TELEGRAM_ENABLED = '0';
@@ -2951,15 +2951,15 @@ function assert(cond, msg) {
       const noAuth = await req('/api/admin/telegram/requeue', { method: 'POST' });
       const rq = await req('/api/admin/telegram/requeue', { method: 'POST', headers: admH });
       const r2 = await tg.processOutbox();
-      const requeueOk = dead && noAuth.status === 401 && rq.status === 200 && rq.data.requeued >= 1 && r2.sent >= 1 && row1.status === 'SENT' && sent.some((x) => x.chat_id === 333 && x.text === row1.text);
+      const requeueOk = dead && noAuth.status === 401 && rq.status === 200 && rq.data.requeued >= 1 && r2.sent >= 1 && row1.status === 'SENT' && sent.some((x) => x.chat_id === 771100553 && x.text === row1.text);
 
       const waits = [1, 2, 3, 4, 5, 6, 7].map((k) => tg.backoffMs(k));
       const total = waits.reduce((a, b) => a + b, 0);
       const backoffOk = waits[0] >= 10000 && waits[6] >= 3 * 3600 * 1000 && total > 4 * 3600 * 1000 && total < 24 * 3600 * 1000;
 
-      tg.applyUpdates([{ update_id: 910002, message: { chat: { id: 333, type: 'private' }, text: '/stop' } }]);
+      tg.applyUpdates([{ update_id: 910002, message: { chat: { id: 771100553, type: 'private' }, text: '/stop' } }]);
       const acts = store.loadDb().auditLogs.filter((a) => a.shopId === v44Shop || a.action === 'TELEGRAM_REQUEUE').map((a) => a.action);
-      const auditOk = ['TELEGRAM_LINKED', 'TELEGRAM_UNLINKED', 'TELEGRAM_LINK_CODE', 'TELEGRAM_REQUEUE'].every((a) => acts.includes(a)) && !/333/.test(JSON.stringify(store.loadDb().auditLogs.filter((a) => /^TELEGRAM/.test(a.action))));
+      const auditOk = ['TELEGRAM_LINKED', 'TELEGRAM_UNLINKED', 'TELEGRAM_LINK_CODE', 'TELEGRAM_REQUEUE'].every((a) => acts.includes(a)) && !/771100553/.test(JSON.stringify(store.loadDb().auditLogs.filter((a) => /^TELEGRAM/.test(a.action))));
       tg.setTransport(null);
       // printed when it fails: this test failed once on GitHub without a known cause
       if (process.env.QA_DBG || !(botOk && noQueue && named && requeueOk && backoffOk && auditOk)) console.log('DBG192', JSON.stringify({ botOk, noQueue, named, requeueOk, backoffOk, auditOk, w: [wrongBot.status, wrongBot.data, admWrong.botError, okBot.status, okBot.data, deadToken.status], rq: [dead, noAuth.status, rq.status, rq.data && rq.data.requeued, r2, row1.status, row1.lastError] }));
